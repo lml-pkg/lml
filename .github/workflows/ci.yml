@@ -62,7 +62,7 @@ jobs:
             & $lml init demo
             if ($LASTEXITCODE -ne 0) { throw "lml init failed" }
             Set-Location (Join-Path $tmp "demo")
-            & $lml add lml/core github:lml-pkg/std@main#core
+            & $lml add lml/core github:lml-pkg/lml-std@main#core
             if ($LASTEXITCODE -ne 0) { throw "lml add failed" }
             & $lml decls -o build\deps.decls.ll
             if ($LASTEXITCODE -ne 0) { throw "lml decls failed" }
@@ -127,7 +127,7 @@ jobs:
           cd "$TMP_DIR"
           "$LML" init demo
           cd "$TMP_DIR/demo"
-          "$LML" add lml/core github:lml-pkg/std@main#core
+          "$LML" add lml/core github:lml-pkg/lml-std@main#core
           "$LML" decls -o build/deps.decls.ll
           grep -q "@lml_buf_push_cstr" build/deps.decls.ll
           "$LML" build
@@ -137,7 +137,7 @@ jobs:
           "$LML" test
           "$LML" clean
 
-          if "$LML" add lml/win github:lml-pkg/std@main#win 2>err.txt; then
+          if "$LML" add lml/win github:lml-pkg/lml-std@main#win 2>err.txt; then
             echo "ERROR: expected lml add lml/win to fail on Linux!"
             exit 1
           fi
@@ -189,7 +189,7 @@ jobs:
           cd "$TMP_DIR"
           "$LML" init demo
           cd "$TMP_DIR/demo"
-          "$LML" add lml/core github:lml-pkg/std@main#core
+          "$LML" add lml/core github:lml-pkg/lml-std@main#core
           "$LML" decls -o build/deps.decls.ll
           grep -q "@lml_buf_push_cstr" build/deps.decls.ll
           "$LML" build
@@ -199,7 +199,7 @@ jobs:
           "$LML" test
           "$LML" clean
 
-          if "$LML" add lml/win github:lml-pkg/std@main#win 2>err.txt; then
+          if "$LML" add lml/win github:lml-pkg/lml-std@main#win 2>err.txt; then
             echo "ERROR: expected lml add lml/win to fail on macOS!"
             exit 1
           fi

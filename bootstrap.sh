@@ -2,8 +2,8 @@
 # bootstrap.sh -- Minimal one-time bootstrap to build build/lml on:
 #   - Linux (x86_64 or aarch64): static ELF via direct kernel syscalls
 #   - macOS (arm64 or x86_64):   Mach-O linking /usr/lib/libSystem.B.dylib
-# Discovers lml-pkg/std via $LML_STD_DIR / ../lml-std / ../std, or clones
-# https://github.com/lml-pkg/std.git into build/std.
+# Discovers lml-pkg/lml-std via $LML_STD_DIR / ../lml-std / ../std, or clones
+# https://github.com/lml-pkg/lml-std.git into build/std.
 
 set -eu
 
@@ -83,9 +83,9 @@ done
 
 if [ -z "$STD_DIR" ]; then
   STD_DIR="$ROOT_DIR/build/std"
-  echo "  [git]  cloning lml-pkg/std -> build/std"
+  echo "  [git]  cloning lml-pkg/lml-std -> build/std"
   mkdir -p "$ROOT_DIR/build"
-  git clone --depth 1 https://github.com/lml-pkg/std.git "$STD_DIR"
+  git clone --depth 1 https://github.com/lml-pkg/lml-std.git "$STD_DIR"
 fi
 
 OBJ_DIR="$ROOT_DIR/build/bootstrap-obj"

@@ -1,7 +1,7 @@
 ; tests/test_all.ll -- Cross-platform CLI unit tests covering
 ; path/slist helpers, native IR linter, decls extractor, plus OS backend tests
 ; via @test_platform_extra (tests/test_win.ll, tests/test_linux.ll, or tests/test_macos.ll).
-; Standard library package tests live in https://github.com/lml-pkg/std.
+; Standard library package tests live in https://github.com/lml-pkg/lml-std.
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 %struct.LmlStrList = type { ptr, i32, i32 }

@@ -15,11 +15,11 @@
     "cli/cli_main.ll"
   ],
   "dependencies": {
-    "lml/core": "github:lml-pkg/std@main#core",
-    "lml/json": "github:lml-pkg/std@main#json"
+    "lml/core": "github:lml-pkg/lml-std@main#core",
+    "lml/json": "github:lml-pkg/lml-std@main#json"
   },
   "devDependencies": {
-    "lml/test": "github:lml-pkg/std@main#test"
+    "lml/test": "github:lml-pkg/lml-std@main#test"
   },
   "targets": {
     "windows": {

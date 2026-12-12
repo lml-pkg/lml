@@ -1,7 +1,7 @@
 # bootstrap.ps1 -- Minimal one-time bootstrap to build build\lml.exe
 # on Windows x64 or Windows ARM64.
-# Discovers lml-pkg/std via -StdDir / $env:LML_STD_DIR / ..\lml-std / ..\std,
-# or clones https://github.com/lml-pkg/std.git into build\std.
+# Discovers lml-pkg/lml-std via -StdDir / $env:LML_STD_DIR / ..\lml-std / ..\std,
+# or clones https://github.com/lml-pkg/lml-std.git into build\std.
 # Once built, `lml` builds, tests, and lints itself (`.\build\lml.exe build`).
 
 param(
@@ -57,9 +57,9 @@ function Resolve-StdDir([string]$Root, [string]$Explicit) {
         }
     }
     $cloneDir = Join-Path $Root "build\std"
-    Write-Host "  [git]  cloning lml-pkg/std -> build\std"
-    git clone --depth 1 https://github.com/lml-pkg/std.git $cloneDir
-    if ($LASTEXITCODE -ne 0) { throw "git clone lml-pkg/std failed (pass -StdDir or set LML_STD_DIR)" }
+    Write-Host "  [git]  cloning lml-pkg/lml-std -> build\std"
+    git clone --depth 1 https://github.com/lml-pkg/lml-std.git $cloneDir
+    if ($LASTEXITCODE -ne 0) { throw "git clone lml-pkg/lml-std failed (pass -StdDir or set LML_STD_DIR)" }
     return (Resolve-Path $cloneDir).Path
 }
 

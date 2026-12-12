@@ -1,6 +1,6 @@
 # lml Manifest, Target & Zero-CRT Conventions
 
-This document defines the target contract, manifest schemas, and LLVM IR linting rules enforced by [`lml-pkg/lml`](https://github.com/lml-pkg/lml). Standard library package layouts live in [`lml-pkg/std`](https://github.com/lml-pkg/std).
+This document defines the target contract, manifest schemas, and LLVM IR linting rules enforced by [`lml-pkg/lml`](https://github.com/lml-pkg/lml). Standard library package layouts live in [`lml-pkg/lml-std`](https://github.com/lml-pkg/lml-std).
 
 ## Targets & Linking Contract
 
@@ -35,11 +35,11 @@ Top-level fields apply to all targets; optional `"platforms"` restricts supporte
   "platforms": ["windows", "linux", "macos"],
   "sources": ["src/app.ll"],
   "dependencies": {
-    "lml/core": "github:lml-pkg/std@main#core",
-    "lml/json": "github:lml-pkg/std@main#json"
+    "lml/core": "github:lml-pkg/lml-std@main#core",
+    "lml/json": "github:lml-pkg/lml-std@main#json"
   },
   "devDependencies": {
-    "lml/test": "github:lml-pkg/std@main#test"
+    "lml/test": "github:lml-pkg/lml-std@main#test"
   },
   "targets": {
     "windows": {

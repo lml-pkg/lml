@@ -2,7 +2,7 @@
 
 Cross-platform zero-CRT / zero-libc LLVM IR package manager, build tool, and linter — written in pure LLVM IR.
 
-Standard library packages live in [**`lml-pkg/std`**](https://github.com/lml-pkg/std).
+Standard library packages live in [**`lml-pkg/lml-std`**](https://github.com/lml-pkg/lml-std).
 
 ## Supported Targets
 

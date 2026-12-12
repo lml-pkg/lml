@@ -2,15 +2,15 @@
   "version": 1,
   "packages": {
     "lml/core": {
-      "spec": "github:lml-pkg/std@main#core",
+      "spec": "github:lml-pkg/lml-std@main#core",
       "commit": "16c116e2d5606ca87460915480d6b2a77323ec7a"
     },
     "lml/json": {
-      "spec": "github:lml-pkg/std@main#json",
+      "spec": "github:lml-pkg/lml-std@main#json",
       "commit": "16c116e2d5606ca87460915480d6b2a77323ec7a"
     },
     "lml/test": {
-      "spec": "github:lml-pkg/std@main#test",
+      "spec": "github:lml-pkg/lml-std@main#test",
       "commit": "16c116e2d5606ca87460915480d6b2a77323ec7a"
     }
   }
