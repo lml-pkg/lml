@@ -7,7 +7,7 @@ Standard library packages live in [**`lml-pkg/lml-std`**](https://github.com/lml
 ## Supported Targets
 
 - **Windows** (`x64`, `arm64`): `/NODEFAULTLIB` via `lld-link` (`KERNEL32.dll` minimum)
-- **Linux** (`x86_64`, `aarch64`): static zero-libc ELF via `ld.lld -static`
+- **Linux** (`x86_64`, `aarch64`): static zero-libc ELF via `ld.lld -static` (falls back to `clang -nostdlib -static`; links dynamically via `clang` when `allowCrt: true` or `libs` are set)
 - **macOS** (`arm64`, `x86_64`): `-nostdlib -lSystem` via Apple `clang` (`/usr/lib/libSystem.B.dylib` only)
 
 ## Quick Start
@@ -23,7 +23,7 @@ Requires LLVM (`clang`, `lld-link`, `ld.lld`, `llvm-readobj`), Windows 10/11 SDK
 ```
 
 ### Linux & macOS
-Requires LLVM (`clang`, `ld.lld`, `llvm-readobj`) on Linux, or Xcode Command Line Tools (`clang`, `otool`) on macOS, plus `git`.
+Requires LLVM (`clang`, optional `ld.lld`, `llvm-readobj`) on Linux, or Xcode Command Line Tools (`clang`, `otool`) on macOS, plus `git`.
 
 ```sh
 ./bootstrap.sh

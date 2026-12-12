@@ -15,7 +15,7 @@ Portable `.ll` modules omit hardcoded `target datalayout` and `target triple` he
 | `macos-arm64` | `arm64-apple-macos11` | `clang -nostdlib -Wl,-dead_strip -lSystem` | `/usr/lib/libSystem.B.dylib` only (macOS blocks raw user syscalls) | `otool -L` rejects `libc++`, `libstdc++`, `libgcc`, `/opt/homebrew`, `/usr/local` |
 | `macos-x64` | `x86_64-apple-macos11` | `clang -nostdlib -Wl,-dead_strip -lSystem` | `/usr/lib/libSystem.B.dylib` only (64-bit `$INODE64` ABI) | `otool -L` rejects `libc++`, `libstdc++`, `libgcc`, `/opt/homebrew`, `/usr/local` |
 
-Set `"allowCrt": true` in `lml.json` (or pass `--no-check`) only when intentionally linking a C runtime.
+Set `"allowCrt": true` in `lml.json` (or pass `--no-check`) only when intentionally linking a C runtime. On Linux, setting `"allowCrt": true` or declaring shared `"libs"` links dynamically via `clang` instead of static zero-libc `ld.lld -static`.
 
 ## LLVM 20+ Compatibility Rules (`lml lint`)
 

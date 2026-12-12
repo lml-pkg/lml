@@ -35,7 +35,7 @@ case "$OS" in
         exit 1
         ;;
     esac
-    REQ_TOOLS="clang ld.lld llvm-readobj"
+    REQ_TOOLS="clang llvm-readobj"
     ;;
   Darwin)
     case "$ARCH" in
@@ -131,8 +131,13 @@ if [ "$OS" = "Darwin" ]; then
   SIZE=$(wc -c < "$OUT_BIN" | tr -d ' ')
   echo "bootstrap: built build/lml ($SIZE bytes, libSystem-only OK)"
 else
-  # shellcheck disable=SC2086
-  ld.lld -static --gc-sections --icf=all --strip-all -e _start -o "$OUT_BIN" $BCS
+  if command -v ld.lld >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    ld.lld -static --gc-sections --icf=all --strip-all -e _start -o "$OUT_BIN" $BCS
+  else
+    # shellcheck disable=SC2086
+    clang -target "$TRIPLE" -nostdlib -static -flto -Wl,--gc-sections,-s -Wl,-e,_start -o "$OUT_BIN" $BCS
+  fi
 
   # Zero-libc verification
   NEEDED=$(llvm-readobj --needed-libs "$OUT_BIN" | awk '/NeededLibraries/,0' | tr '[:upper:]' '[:lower:]')
