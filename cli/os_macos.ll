@@ -1,6 +1,6 @@
-; cli/01_os_linux.ll -- Linux OS, filesystem, path, process runner
-; (clone + execve + pipe2 + wait4), and toolchain discovery (arch-independent;
-; uses @lml_sys1..6 from lml/core).
+; cli/os_macos.ll -- macOS OS, filesystem, path, process runner
+; (fork + execve + pipe + waitpid), and toolchain discovery
+; (arch-independent; uses cli_darwin_stat/opendir/readdir from *_arm64/_x64.ll).
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 %struct.LmlStrList = type { ptr, i32, i32 }
@@ -17,21 +17,39 @@ declare i32 @lml_str_copy(ptr, i32, ptr)
 declare i32 @lml_str_append(ptr, i32, ptr)
 declare void @lml_exit(i32)
 
-; lml/core Linux syscall & startup imports
+; lml/core macOS arch & startup imports
 declare ptr @lml_arch_name()
-declare ptr @lml_arch_linux_triple()
-declare i64 @lml_sys_o_directory()
-declare void @lml_linux_save_startup(i64, ptr, ptr)
+declare ptr @lml_arch_macos_triple()
+declare void @lml_macos_save_startup(i32, ptr, ptr)
 declare i32 @lml_os_argc()
 declare ptr @lml_os_argv()
 declare ptr @lml_os_envp()
-declare i64 @lml_sys1(i32, i64)
-declare i64 @lml_sys2(i32, i64, i64)
-declare i64 @lml_sys3(i32, i64, i64, i64)
-declare i64 @lml_sys4(i32, i64, i64, i64, i64)
-declare i64 @lml_sys5(i32, i64, i64, i64, i64, i64)
 
-; cli/01_os_common imports
+; cli/os_macos_arm64/x64 imports
+declare i32 @cli_darwin_stat(ptr, ptr)
+declare ptr @cli_darwin_opendir(ptr)
+declare ptr @cli_darwin_readdir(ptr)
+
+; libSystem.B.dylib POSIX imports
+declare ptr @__error()
+declare ptr @getcwd(ptr, i64)
+declare i32 @chdir(ptr)
+declare i32 @open(ptr, i32, ...)
+declare i64 @read(i32, ptr, i64)
+declare i64 @write(i32, ptr, i64)
+declare i32 @close(i32)
+declare i32 @mkdir(ptr, i16 zeroext)
+declare i32 @unlink(ptr)
+declare i32 @rmdir(ptr)
+declare i32 @rename(ptr, ptr)
+declare i32 @closedir(ptr)
+declare i32 @pipe(ptr)
+declare i32 @fork()
+declare i32 @dup2(i32, i32)
+declare i32 @execve(ptr, ptr, ptr)
+declare i32 @waitpid(i32, ptr, i32)
+
+; cli/os_common imports
 declare void @cli_slist_init(ptr)
 declare void @cli_slist_free(ptr)
 declare i32 @cli_slist_push(ptr, ptr)
@@ -39,11 +57,11 @@ declare ptr @cli_slist_get(ptr, i32)
 declare i32 @cli_should_skip_dir(ptr)
 declare void @cli_split_cmdline(ptr, ptr)
 
-; Entry point implemented by cli/04_cli_main.ll or tests/test_all.ll
+; Entry point implemented by cli/cli_main.ll or tests/test_all.ll
 declare i32 @lml_entry()
 
 ; String constants
-@s_host_os = private unnamed_addr constant [6 x i8] c"linux\00", align 1
+@s_host_os = private unnamed_addr constant [6 x i8] c"macos\00", align 1
 @s_dot = private unnamed_addr constant [2 x i8] c".\00", align 1
 @s_dotdot = private unnamed_addr constant [3 x i8] c"..\00", align 1
 @s_slash = private unnamed_addr constant [2 x i8] c"/\00", align 1
@@ -51,14 +69,15 @@ declare i32 @lml_entry()
 @s_env_path = private unnamed_addr constant [5 x i8] c"PATH\00", align 1
 @s_usr_bin = private unnamed_addr constant [10 x i8] c"/usr/bin/\00", align 1
 @s_usr_local_bin = private unnamed_addr constant [16 x i8] c"/usr/local/bin/\00", align 1
+@s_brew_bin = private unnamed_addr constant [19 x i8] c"/opt/homebrew/bin/\00", align 1
 
 ; ============================================================================
 ; Entry Point & Host Identity
 ; ============================================================================
 
-define dso_local void @lml_linux_start(i64 %argc, ptr %argv, ptr %envp) minsize optsize {
+define dso_local i32 @main(i32 %argc, ptr %argv, ptr %envp) minsize optsize {
 entry:
-  call void @lml_linux_save_startup(i64 %argc, ptr %argv, ptr %envp)
+  call void @lml_macos_save_startup(i32 %argc, ptr %argv, ptr %envp)
   %rc = call i32 @lml_entry()
   call void @lml_exit(i32 %rc)
   unreachable
@@ -77,7 +96,7 @@ entry:
 
 define dso_local ptr @cli_host_triple() minsize optsize {
 entry:
-  %r = call ptr @lml_arch_linux_triple()
+  %r = call ptr @lml_arch_macos_triple()
   ret ptr %r
 }
 
@@ -88,7 +107,7 @@ entry:
 
 define dso_local i32 @cli_is_case_insensitive_fs() minsize optsize {
 entry:
-  ret i32 0
+  ret i32 1
 }
 
 ; ============================================================================
@@ -157,7 +176,7 @@ chk_eq:
   %nl64 = zext i32 %nlen to i64
   %eqp = getelementptr i8, ptr %ent, i64 %nl64
   %eqc = load i8, ptr %eqp, align 1
-  %is_eq = icmp eq i8 %eqc, 61 ; '='
+  %is_eq = icmp eq i8 %eqc, 61
   br i1 %is_eq, label %found, label %enext
 enext:
   %i1 = add nuw i64 %i, 1
@@ -185,13 +204,11 @@ entry:
 define dso_local i32 @cli_get_cwd(ptr %out_u8, i32 %cap) minsize optsize {
 entry:
   %bad = icmp sle i32 %cap, 1
-  br i1 %bad, label %fail, label %do_sys
-do_sys:
-  %p_i = ptrtoint ptr %out_u8 to i64
+  br i1 %bad, label %fail, label %do_call
+do_call:
   %c64 = zext i32 %cap to i64
-  ; sys id 9 = getcwd(buf, size)
-  %r = call i64 @lml_sys2(i32 9, i64 %p_i, i64 %c64)
-  %ok = icmp sgt i64 %r, 0
+  %r = call ptr @getcwd(ptr %out_u8, i64 %c64)
+  %ok = icmp ne ptr %r, null
   br i1 %ok, label %good, label %fail
 good:
   %n = call i32 @lml_str_len(ptr %out_u8)
@@ -214,10 +231,10 @@ loop:
   %end = icmp eq i8 %c, 0
   br i1 %end, label %trim, label %chk_bs
 chk_bs:
-  %is_bs = icmp eq i8 %c, 92 ; '\'
+  %is_bs = icmp eq i8 %c, 92
   br i1 %is_bs, label %rep, label %next
 rep:
-  store i8 47, ptr %cp, align 1 ; '/'
+  store i8 47, ptr %cp, align 1
   br label %next
 next:
   %i1 = add nuw i64 %i, 1
@@ -251,8 +268,6 @@ entry:
   ret i32 %res
 }
 
-; Joins base + rel (or uses rel if absolute), prepends CWD if relative, and
-; lexically resolves '.' and '..' segments into canonical POSIX path.
 define dso_local void @cli_path_join(ptr %base, ptr %rel, ptr %out, i32 %cap) minsize optsize {
 entry:
   %cwd = alloca [1024 x i8], align 1
@@ -332,7 +347,6 @@ seg_adv:
   br label %find_seg_end
 eval_seg:
   %slen = sub i32 %q, %p0
-  ; Check "."
   %is_1 = icmp eq i32 %slen, 1
   br i1 %is_1, label %chk_dot1, label %chk_2
 chk_dot1:
@@ -458,30 +472,20 @@ use_dot:
 }
 
 ; ============================================================================
-; File & Directory Operations (Linux Syscalls via @lml_sys1..5)
+; File & Directory Operations (macOS libSystem.B.dylib, 64-bit inode ABI)
+; struct stat (144 B): st_mode @ 4 (u16), st_mtimespec @ 48 (i64,i64), st_size @ 96 (i64)
+; struct dirent: d_type @ 20 (u8), d_name @ 21
 ; ============================================================================
-
-; statx(AT_FDCWD=-100, path, flags=0, mask=STATX_BASIC_STATS(2047), stx_256)
-define internal i32 @cli_statx(ptr %path_u8, ptr %stx_buf) minsize optsize {
-entry:
-  %pi = ptrtoint ptr %path_u8 to i64
-  %bi = ptrtoint ptr %stx_buf to i64
-  ; sys id 19 = statx
-  %r = call i64 @lml_sys5(i32 19, i64 -100, i64 %pi, i64 0, i64 2047, i64 %bi)
-  %ok = icmp eq i64 %r, 0
-  %res = zext i1 %ok to i32
-  ret i32 %res
-}
 
 define dso_local i32 @cli_file_exists(ptr %path_u8) minsize optsize {
 entry:
-  %stx = alloca [256 x i8], align 8
-  %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
-  %is_ok = icmp ne i32 %ok, 0
-  br i1 %is_ok, label %chk_mode, label %ret0
+  %st = alloca [144 x i8], align 8
+  %r = call i32 @cli_darwin_stat(ptr %path_u8, ptr %st)
+  %ok = icmp eq i32 %r, 0
+  br i1 %ok, label %chk_mode, label %ret0
 chk_mode:
-  %mp = getelementptr i8, ptr %stx, i64 28
-  %mode = load i16, ptr %mp, align 4
+  %mp = getelementptr i8, ptr %st, i64 4
+  %mode = load i16, ptr %mp, align 2
   %ft = and i16 %mode, -4096 ; 0xF000 (S_IFMT)
   %is_dir = icmp eq i16 %ft, 16384 ; 0x4000 (S_IFDIR)
   %not_dir = xor i1 %is_dir, true
@@ -493,15 +497,15 @@ ret0:
 
 define dso_local i32 @cli_dir_exists(ptr %path_u8) minsize optsize {
 entry:
-  %stx = alloca [256 x i8], align 8
-  %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
-  %is_ok = icmp ne i32 %ok, 0
-  br i1 %is_ok, label %chk_mode, label %ret0
+  %st = alloca [144 x i8], align 8
+  %r = call i32 @cli_darwin_stat(ptr %path_u8, ptr %st)
+  %ok = icmp eq i32 %r, 0
+  br i1 %ok, label %chk_mode, label %ret0
 chk_mode:
-  %mp = getelementptr i8, ptr %stx, i64 28
-  %mode = load i16, ptr %mp, align 4
-  %ft = and i16 %mode, -4096 ; 0xF000
-  %is_dir = icmp eq i16 %ft, 16384 ; 0x4000
+  %mp = getelementptr i8, ptr %st, i64 4
+  %mode = load i16, ptr %mp, align 2
+  %ft = and i16 %mode, -4096
+  %is_dir = icmp eq i16 %ft, 16384
   %res = zext i1 %is_dir to i32
   ret i32 %res
 ret0:
@@ -533,9 +537,7 @@ inspect:
   br i1 %at_bound, label %do_mk, label %next
 do_mk:
   store i8 0, ptr %cp, align 1
-  %bi = ptrtoint ptr %buf to i64
-  ; sys id 14 = mkdirat(AT_FDCWD=-100, path, 0755=493)
-  %mk = call i64 @lml_sys3(i32 14, i64 -100, i64 %bi, i64 493)
+  %mk = call i32 @mkdir(ptr %buf, i16 zeroext 493) ; 0755
   store i8 %c, ptr %cp, align 1
   br label %next
 next:
@@ -548,21 +550,19 @@ ret1:
   ret i32 1
 }
 
-; Returns mtime in nanoseconds since Unix epoch (at least 1 if exists), or 0 if missing.
 define dso_local i64 @cli_file_mtime(ptr %path_u8) minsize optsize {
 entry:
-  %stx = alloca [256 x i8], align 8
-  %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
-  %is_ok = icmp ne i32 %ok, 0
-  br i1 %is_ok, label %pack, label %ret0
+  %st = alloca [144 x i8], align 8
+  %r = call i32 @cli_darwin_stat(ptr %path_u8, ptr %st)
+  %ok = icmp eq i32 %r, 0
+  br i1 %ok, label %pack, label %ret0
 pack:
-  %sp = getelementptr i8, ptr %stx, i64 112
-  %np = getelementptr i8, ptr %stx, i64 120
+  %sp = getelementptr i8, ptr %st, i64 48
+  %np = getelementptr i8, ptr %st, i64 56
   %sec = load i64, ptr %sp, align 8
-  %nsec = load i32, ptr %np, align 4
-  %ns64 = zext i32 %nsec to i64
+  %nsec = load i64, ptr %np, align 8
   %s_ns = mul i64 %sec, 1000000000
-  %tot = add i64 %s_ns, %ns64
+  %tot = add i64 %s_ns, %nsec
   %is_z = icmp eq i64 %tot, 0
   %res = select i1 %is_z, i64 1, i64 %tot
   ret i64 %res
@@ -572,12 +572,12 @@ ret0:
 
 define dso_local i32 @cli_file_size(ptr %path_u8) minsize optsize {
 entry:
-  %stx = alloca [256 x i8], align 8
-  %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
-  %is_ok = icmp ne i32 %ok, 0
-  br i1 %is_ok, label %load_sz, label %ret0
+  %st = alloca [144 x i8], align 8
+  %r = call i32 @cli_darwin_stat(ptr %path_u8, ptr %st)
+  %ok = icmp eq i32 %r, 0
+  br i1 %ok, label %load_sz, label %ret0
 load_sz:
-  %psz = getelementptr i8, ptr %stx, i64 40
+  %psz = getelementptr i8, ptr %st, i64 96
   %sz64 = load i64, ptr %psz, align 8
   %sz = trunc i64 %sz64 to i32
   ret i32 %sz
@@ -588,33 +588,32 @@ ret0:
 define dso_local i32 @cli_read_file(ptr %path_u8, ptr %out_buf) minsize optsize {
 entry:
   %chunk = alloca [8192 x i8], align 1
-  %pi = ptrtoint ptr %path_u8 to i64
-  ; sys id 13 = openat(AT_FDCWD=-100, path, O_RDONLY|O_CLOEXEC=524288, 0)
-  %fd = call i64 @lml_sys4(i32 13, i64 -100, i64 %pi, i64 524288, i64 0)
-  %bad = icmp slt i64 %fd, 0
+  ; O_RDONLY = 0
+  %fd = call i32 (ptr, i32, ...) @open(ptr %path_u8, i32 0)
+  %bad = icmp slt i32 %fd, 0
   br i1 %bad, label %ret0, label %rloop
 rloop:
-  %ci = ptrtoint ptr %chunk to i64
-  ; sys id 0 = read(fd, chunk, 8192)
-  %n = call i64 @lml_sys3(i32 0, i64 %fd, i64 %ci, i64 8192)
-  %eintr = icmp eq i64 %n, -4
-  br i1 %eintr, label %rloop, label %chk_n
-chk_n:
+  %n = call i64 @read(i32 %fd, ptr %chunk, i64 8192)
   %eof = icmp eq i64 %n, 0
   br i1 %eof, label %ok_close, label %chk_err
 chk_err:
   %err = icmp slt i64 %n, 0
-  br i1 %err, label %fail_close, label %push
+  br i1 %err, label %chk_eintr, label %push
+chk_eintr:
+  %ep = call ptr @__error()
+  %ev = load i32, ptr %ep, align 4
+  %eintr = icmp eq i32 %ev, 4
+  br i1 %eintr, label %rloop, label %fail_close
 push:
   %n32 = trunc i64 %n to i32
   %pb = call i32 @lml_buf_push_bytes(ptr %out_buf, ptr %chunk, i32 %n32)
   %pb_ok = icmp ne i32 %pb, 0
   br i1 %pb_ok, label %rloop, label %fail_close
 ok_close:
-  %c1 = call i64 @lml_sys1(i32 2, i64 %fd)
+  %c1 = call i32 @close(i32 %fd)
   ret i32 1
 fail_close:
-  %c0 = call i64 @lml_sys1(i32 2, i64 %fd)
+  %c0 = call i32 @close(i32 %fd)
   ret i32 0
 ret0:
   ret i32 0
@@ -625,13 +624,12 @@ entry:
   %dir = alloca [1024 x i8], align 1
   call void @cli_path_dirname(ptr %path_u8, ptr %dir, i32 1024)
   %mk = call i32 @cli_mkdir_p(ptr %dir)
-  %pi = ptrtoint ptr %path_u8 to i64
-  ; sys id 13 = openat(-100, path, O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC=524865, 0644=420)
-  %fd = call i64 @lml_sys4(i32 13, i64 -100, i64 %pi, i64 524865, i64 420)
-  %bad = icmp slt i64 %fd, 0
+  ; macOS Darwin: O_WRONLY(1) | O_CREAT(512) | O_TRUNC(1024) = 1537, mode 0644 = 420
+  %fd = call i32 (ptr, i32, ...) @open(ptr %path_u8, i32 1537, i32 420)
+  %bad = icmp slt i32 %fd, 0
   br i1 %bad, label %ret0, label %wloop
 wloop:
-  %off = phi i32 [ 0, %entry ], [ %off_next, %w_adv ]
+  %off = phi i32 [ 0, %entry ], [ %off_next, %w_adv ], [ %off, %chk_eintr ]
   %done = icmp sge i32 %off, %len
   br i1 %done, label %ok_close, label %do_w
 do_w:
@@ -639,23 +637,26 @@ do_w:
   %o64 = zext i32 %off to i64
   %r64 = zext i32 %rem to i64
   %dp = getelementptr i8, ptr %data, i64 %o64
-  %di = ptrtoint ptr %dp to i64
-  ; sys id 1 = write(fd, dp, rem)
-  %n = call i64 @lml_sys3(i32 1, i64 %fd, i64 %di, i64 %r64)
-  %eintr = icmp eq i64 %n, -4
-  br i1 %eintr, label %do_w, label %w_chk
-w_chk:
+  %n = call i64 @write(i32 %fd, ptr %dp, i64 %r64)
   %prog = icmp sgt i64 %n, 0
-  br i1 %prog, label %w_adv, label %fail_close
+  br i1 %prog, label %w_adv, label %chk_err
+chk_err:
+  %neg = icmp slt i64 %n, 0
+  br i1 %neg, label %chk_eintr, label %fail_close
+chk_eintr:
+  %ep = call ptr @__error()
+  %ev = load i32, ptr %ep, align 4
+  %eintr = icmp eq i32 %ev, 4
+  br i1 %eintr, label %wloop, label %fail_close
 w_adv:
   %n32 = trunc i64 %n to i32
   %off_next = add i32 %off, %n32
   br label %wloop
 ok_close:
-  %c1 = call i64 @lml_sys1(i32 2, i64 %fd)
+  %c1 = call i32 @close(i32 %fd)
   ret i32 1
 fail_close:
-  %c0 = call i64 @lml_sys1(i32 2, i64 %fd)
+  %c0 = call i32 @close(i32 %fd)
   ret i32 0
 ret0:
   ret i32 0
@@ -663,58 +664,39 @@ ret0:
 
 define dso_local i32 @cli_delete_file(ptr %path_u8) minsize optsize {
 entry:
-  %pi = ptrtoint ptr %path_u8 to i64
-  ; sys id 15 = unlinkat(AT_FDCWD=-100, path, flags=0)
-  %r = call i64 @lml_sys3(i32 15, i64 -100, i64 %pi, i64 0)
-  %ok = icmp eq i64 %r, 0
+  %r = call i32 @unlink(ptr %path_u8)
+  %ok = icmp eq i32 %r, 0
   %res = zext i1 %ok to i32
   ret i32 %res
 }
 
 define dso_local i32 @cli_move_file_replace(ptr %src_u8, ptr %dst_u8) minsize optsize {
 entry:
-  %si = ptrtoint ptr %src_u8 to i64
-  %di = ptrtoint ptr %dst_u8 to i64
-  ; sys id 18 = renameat2(-100, src, -100, dst, 0)
-  %r = call i64 @lml_sys5(i32 18, i64 -100, i64 %si, i64 -100, i64 %di, i64 0)
-  %ok = icmp eq i64 %r, 0
+  %r = call i32 @rename(ptr %src_u8, ptr %dst_u8)
+  %ok = icmp eq i32 %r, 0
   %res = zext i1 %ok to i32
   ret i32 %res
 }
 
 define dso_local i32 @cli_remove_dir_recursive(ptr %dir_u8) minsize optsize {
 entry:
-  %dbuf = alloca [4096 x i8], align 8
   %child = alloca [1024 x i8], align 1
-  %odir = call i64 @lml_sys_o_directory()
-  %flags = or i64 524288, %odir
-  %di = ptrtoint ptr %dir_u8 to i64
-  %fd = call i64 @lml_sys4(i32 13, i64 -100, i64 %di, i64 %flags, i64 0)
-  %bad = icmp slt i64 %fd, 0
-  br i1 %bad, label %rm_self, label %dloop
-dloop:
-  %bi = ptrtoint ptr %dbuf to i64
-  ; sys id 11 = getdents64(fd, dbuf, 4096)
-  %n = call i64 @lml_sys3(i32 11, i64 %fd, i64 %bi, i64 4096)
-  %more = icmp sgt i64 %n, 0
-  br i1 %more, label %eloop, label %close_d
-eloop:
-  %pos = phi i64 [ 0, %dloop ], [ %pos_next, %enext ]
-  %at_end = icmp sge i64 %pos, %n
-  br i1 %at_end, label %dloop, label %eproc
-eproc:
-  %ep = getelementptr i8, ptr %dbuf, i64 %pos
-  %rlp = getelementptr i8, ptr %ep, i64 16
-  %tp = getelementptr i8, ptr %ep, i64 18
-  %np = getelementptr i8, ptr %ep, i64 19
-  %reclen16 = load i16, ptr %rlp, align 2
-  %reclen = zext i16 %reclen16 to i64
+  %dp = call ptr @cli_darwin_opendir(ptr %dir_u8)
+  %bad = icmp eq ptr %dp, null
+  br i1 %bad, label %rm_self, label %loop
+loop:
+  %ent = call ptr @cli_darwin_readdir(ptr %dp)
+  %done = icmp eq ptr %ent, null
+  br i1 %done, label %close_d, label %proc
+proc:
+  %tp = getelementptr i8, ptr %ent, i64 20
+  %np = getelementptr i8, ptr %ent, i64 21
   %dtype = load i8, ptr %tp, align 1
   %d1 = call i32 @lml_str_eq(ptr %np, ptr @s_dot)
   %d2 = call i32 @lml_str_eq(ptr %np, ptr @s_dotdot)
   %skip = or i32 %d1, %d2
   %is_sk = icmp ne i32 %skip, 0
-  br i1 %is_sk, label %enext, label %mk_child
+  br i1 %is_sk, label %loop, label %mk_child
 mk_child:
   %j1 = call i32 @lml_str_copy(ptr %child, i32 1024, ptr %dir_u8)
   %j2 = call i32 @lml_str_append(ptr %child, i32 1024, ptr @s_slash)
@@ -730,56 +712,39 @@ stat_unk:
   br i1 %is_sd, label %rm_sub, label %rm_file
 rm_sub:
   %rs = call i32 @cli_remove_dir_recursive(ptr %child)
-  br label %enext
+  br label %loop
 rm_file:
   %rf = call i32 @cli_delete_file(ptr %child)
-  br label %enext
-enext:
-  %pos_next = add i64 %pos, %reclen
-  br label %eloop
+  br label %loop
 close_d:
-  %cf = call i64 @lml_sys1(i32 2, i64 %fd)
+  %cd = call i32 @closedir(ptr %dp)
   br label %rm_self
 rm_self:
-  ; sys id 15 = unlinkat(-100, dir_u8, AT_REMOVEDIR=512)
-  %rm = call i64 @lml_sys3(i32 15, i64 -100, i64 %di, i64 512)
-  %ok = icmp eq i64 %rm, 0
+  %rm = call i32 @rmdir(ptr %dir_u8)
+  %ok = icmp eq i32 %rm, 0
   %res = zext i1 %ok to i32
   ret i32 %res
 }
 
 define dso_local void @cli_scan_files_ext(ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist) minsize optsize {
 entry:
-  %dbuf = alloca [4096 x i8], align 8
   %child = alloca [1024 x i8], align 1
-  %odir = call i64 @lml_sys_o_directory()
-  %flags = or i64 524288, %odir
-  %di = ptrtoint ptr %dir_u8 to i64
-  %fd = call i64 @lml_sys4(i32 13, i64 -100, i64 %di, i64 %flags, i64 0)
-  %bad = icmp slt i64 %fd, 0
-  br i1 %bad, label %done, label %dloop
-dloop:
-  %bi = ptrtoint ptr %dbuf to i64
-  %n = call i64 @lml_sys3(i32 11, i64 %fd, i64 %bi, i64 4096)
-  %more = icmp sgt i64 %n, 0
-  br i1 %more, label %eloop, label %close_d
-eloop:
-  %pos = phi i64 [ 0, %dloop ], [ %pos_next, %enext ]
-  %at_end = icmp sge i64 %pos, %n
-  br i1 %at_end, label %dloop, label %eproc
-eproc:
-  %ep = getelementptr i8, ptr %dbuf, i64 %pos
-  %rlp = getelementptr i8, ptr %ep, i64 16
-  %tp = getelementptr i8, ptr %ep, i64 18
-  %np = getelementptr i8, ptr %ep, i64 19
-  %reclen16 = load i16, ptr %rlp, align 2
-  %reclen = zext i16 %reclen16 to i64
+  %dp = call ptr @cli_darwin_opendir(ptr %dir_u8)
+  %bad = icmp eq ptr %dp, null
+  br i1 %bad, label %done, label %loop
+loop:
+  %ent = call ptr @cli_darwin_readdir(ptr %dp)
+  %end = icmp eq ptr %ent, null
+  br i1 %end, label %close_d, label %proc
+proc:
+  %tp = getelementptr i8, ptr %ent, i64 20
+  %np = getelementptr i8, ptr %ent, i64 21
   %dtype = load i8, ptr %tp, align 1
   %d1 = call i32 @lml_str_eq(ptr %np, ptr @s_dot)
   %d2 = call i32 @lml_str_eq(ptr %np, ptr @s_dotdot)
   %skip = or i32 %d1, %d2
   %is_sk = icmp ne i32 %skip, 0
-  br i1 %is_sk, label %enext, label %mk_child
+  br i1 %is_sk, label %loop, label %mk_child
 mk_child:
   %j1 = call i32 @lml_str_copy(ptr %child, i32 1024, ptr %dir_u8)
   %j2 = call i32 @lml_str_append(ptr %child, i32 1024, ptr @s_slash)
@@ -797,46 +762,43 @@ stat_unk:
   br i1 %is_sd, label %on_dir, label %on_file
 on_dir:
   %do_rec = icmp ne i32 %recursive, 0
-  br i1 %do_rec, label %chk_skip, label %enext
+  br i1 %do_rec, label %chk_skip, label %loop
 chk_skip:
   %skd = call i32 @cli_should_skip_dir(ptr %np)
   %is_skd = icmp ne i32 %skd, 0
-  br i1 %is_skd, label %enext, label %rec_call
+  br i1 %is_skd, label %loop, label %rec_call
 rec_call:
   call void @cli_scan_files_ext(ptr %child, ptr %ext_u8, i32 1, ptr %out_slist)
-  br label %enext
+  br label %loop
 on_file:
   %ew = call i32 @lml_str_ends_with(ptr %np, ptr %ext_u8)
   %match = icmp ne i32 %ew, 0
-  br i1 %match, label %push_f, label %enext
+  br i1 %match, label %push_f, label %loop
 push_f:
   %ps = call i32 @cli_slist_push(ptr %out_slist, ptr %child)
-  br label %enext
-enext:
-  %pos_next = add i64 %pos, %reclen
-  br label %eloop
+  br label %loop
 close_d:
-  %cf = call i64 @lml_sys1(i32 2, i64 %fd)
+  %cd = call i32 @closedir(ptr %dp)
   br label %done
 done:
   ret void
 }
 
 ; ============================================================================
-; Toolchain Discovery (PATH scan + /usr/bin + /usr/local/bin)
+; Toolchain Discovery (PATH + /usr/bin + /usr/local/bin + /opt/homebrew/bin)
 ; ============================================================================
 
 define internal i32 @cli_is_exec_file(ptr %path_u8) minsize optsize {
 entry:
-  %stx = alloca [256 x i8], align 8
-  %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
-  %is_ok = icmp ne i32 %ok, 0
-  br i1 %is_ok, label %chk, label %ret0
+  %st = alloca [144 x i8], align 8
+  %r = call i32 @cli_darwin_stat(ptr %path_u8, ptr %st)
+  %ok = icmp eq i32 %r, 0
+  br i1 %ok, label %chk, label %ret0
 chk:
-  %mp = getelementptr i8, ptr %stx, i64 28
-  %mode = load i16, ptr %mp, align 4
-  %ft = and i16 %mode, -4096 ; 0xF000
-  %is_reg = icmp eq i16 %ft, -32768 ; 0x8000 (S_IFREG)
+  %mp = getelementptr i8, ptr %st, i64 4
+  %mode = load i16, ptr %mp, align 2
+  %ft = and i16 %mode, -4096
+  %is_reg = icmp eq i16 %ft, -32768 ; S_IFREG
   %xb = and i16 %mode, 73 ; 0111
   %has_x = icmp ne i16 %xb, 0
   %good = and i1 %is_reg, %has_x
@@ -897,7 +859,7 @@ chk_col:
   %q64 = zext i32 %q to i64
   %qp = getelementptr i8, ptr %path_env, i64 %q64
   %qc = load i8, ptr %qp, align 1
-  %is_col = icmp eq i8 %qc, 58 ; ':'
+  %is_col = icmp eq i8 %qc, 58
   br i1 %is_col, label %try_seg, label %col_adv
 col_adv:
   %q1 = add i32 %q, 1
@@ -937,7 +899,13 @@ fallback_local:
   %l2 = call i32 @lml_str_append(ptr %cand, i32 1024, ptr %name_u8)
   %lx = call i32 @cli_is_exec_file(ptr %cand)
   %lhit = icmp ne i32 %lx, 0
-  br i1 %lhit, label %found_cand, label %ret0
+  br i1 %lhit, label %found_cand, label %fallback_brew
+fallback_brew:
+  %b1 = call i32 @lml_str_copy(ptr %cand, i32 1024, ptr @s_brew_bin)
+  %b2 = call i32 @lml_str_append(ptr %cand, i32 1024, ptr %name_u8)
+  %bx = call i32 @cli_is_exec_file(ptr %cand)
+  %bhit = icmp ne i32 %bx, 0
+  br i1 %bhit, label %found_cand, label %ret0
 ret0:
   ret i32 0
 }
@@ -948,7 +916,7 @@ entry:
 }
 
 ; ============================================================================
-; Process Runner (clone + execve + pipe2 + wait4)
+; Process Runner (fork + execve + pipe + waitpid)
 ; ============================================================================
 
 define dso_local i32 @cli_run_proc(ptr %cmdline_u8, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code) minsize optsize {
@@ -992,30 +960,25 @@ fill_argv:
   store ptr null, ptr %end_slot, align 8
 
   %do_cap = icmp ne ptr %capture_buf, null
-  br i1 %do_cap, label %mk_pipe, label %do_clone
+  br i1 %do_cap, label %mk_pipe, label %do_fork
 mk_pipe:
-  %pfi = ptrtoint ptr %pipefds to i64
-  ; sys id 17 = pipe2(pipefds, 0)
-  %pr = call i64 @lml_sys2(i32 17, i64 %pfi, i64 0)
-  %pok = icmp eq i64 %pr, 0
-  br i1 %pok, label %do_clone, label %fail_argv
-do_clone:
-  ; sys id 6 = clone(SIGCHLD=17, 0, 0, 0, 0) -- portable across x86_64 & aarch64
-  %pid = call i64 @lml_sys5(i32 6, i64 17, i64 0, i64 0, i64 0, i64 0)
-  %is_err = icmp slt i64 %pid, 0
+  %pr = call i32 @pipe(ptr %pipefds)
+  %pok = icmp eq i32 %pr, 0
+  br i1 %pok, label %do_fork, label %fail_argv
+do_fork:
+  %pid = call i32 @fork()
+  %is_err = icmp slt i32 %pid, 0
   br i1 %is_err, label %fail_pipe, label %chk_child
 chk_child:
-  %is_child = icmp eq i64 %pid, 0
+  %is_child = icmp eq i32 %pid, 0
   br i1 %is_child, label %child_proc, label %parent_proc
 
 child_proc:
   %has_cwd = icmp ne ptr %cwd_u8, null
   br i1 %has_cwd, label %child_chdir, label %child_redir
 child_chdir:
-  %cwdi = ptrtoint ptr %cwd_u8 to i64
-  ; sys id 10 = chdir(cwd_u8)
-  %cdr = call i64 @lml_sys1(i32 10, i64 %cwdi)
-  %cd_bad = icmp slt i64 %cdr, 0
+  %cdr = call i32 @chdir(ptr %cwd_u8)
+  %cd_bad = icmp slt i32 %cdr, 0
   br i1 %cd_bad, label %child_fail_cd, label %child_redir
 child_fail_cd:
   call void @lml_exit(i32 126)
@@ -1027,34 +990,17 @@ child_dup:
   %wr_p = getelementptr [2 x i32], ptr %pipefds, i64 0, i64 1
   %rdfd = load i32, ptr %rd_p, align 4
   %wrfd = load i32, ptr %wr_p, align 4
-  %rdfd64 = sext i32 %rdfd to i64
-  %wrfd64 = sext i32 %wrfd to i64
-  %c_rd = call i64 @lml_sys1(i32 2, i64 %rdfd64)
-  %ne1 = icmp ne i32 %wrfd, 1
-  br i1 %ne1, label %dup_out, label %chk_dup2
-dup_out:
-  ; sys id 16 = dup3(wrfd, 1, 0) -- flags=0 clears O_CLOEXEC
-  %d1 = call i64 @lml_sys3(i32 16, i64 %wrfd64, i64 1, i64 0)
-  br label %chk_dup2
-chk_dup2:
-  %ne2 = icmp ne i32 %wrfd, 2
-  br i1 %ne2, label %dup_err, label %chk_close_wr
-dup_err:
-  %d2 = call i64 @lml_sys3(i32 16, i64 %wrfd64, i64 2, i64 0)
-  br label %chk_close_wr
-chk_close_wr:
+  %c_rd = call i32 @close(i32 %rdfd)
+  %d1 = call i32 @dup2(i32 %wrfd, i32 1)
+  %d2 = call i32 @dup2(i32 %wrfd, i32 2)
   %gt2 = icmp sgt i32 %wrfd, 2
   br i1 %gt2, label %close_wr_c, label %child_exec
 close_wr_c:
-  %cw_c = call i64 @lml_sys1(i32 2, i64 %wrfd64)
+  %cw_c = call i32 @close(i32 %wrfd)
   br label %child_exec
 child_exec:
-  %exi = ptrtoint ptr %exe_path to i64
-  %avi = ptrtoint ptr %argv_arr to i64
   %envp = call ptr @lml_os_envp()
-  %evi = ptrtoint ptr %envp to i64
-  ; sys id 7 = execve(exe_path, argv_arr, envp)
-  %er = call i64 @lml_sys3(i32 7, i64 %exi, i64 %avi, i64 %evi)
+  %er = call i32 @execve(ptr %exe_path, ptr %argv_arr, ptr %envp)
   call void @lml_exit(i32 127)
   unreachable
 
@@ -1065,32 +1011,37 @@ parent_cap:
   %pwr_p = getelementptr [2 x i32], ptr %pipefds, i64 0, i64 1
   %prdfd = load i32, ptr %prd_p, align 4
   %pwrfd = load i32, ptr %pwr_p, align 4
-  %prdfd64 = sext i32 %prdfd to i64
-  %pwrfd64 = sext i32 %pwrfd to i64
-  %cpw = call i64 @lml_sys1(i32 2, i64 %pwrfd64)
+  %cpw = call i32 @close(i32 %pwrfd)
   br label %cap_loop
 cap_loop:
-  %chi = ptrtoint ptr %chunk to i64
-  %rn = call i64 @lml_sys3(i32 0, i64 %prdfd64, i64 %chi, i64 4096)
-  %reintr = icmp eq i64 %rn, -4
-  br i1 %reintr, label %cap_loop, label %cap_chk
-cap_chk:
+  %rn = call i64 @read(i32 %prdfd, ptr %chunk, i64 4096)
   %rpos = icmp sgt i64 %rn, 0
-  br i1 %rpos, label %cap_push, label %cap_close
+  br i1 %rpos, label %cap_push, label %cap_chk_err
+cap_chk_err:
+  %rneg = icmp slt i64 %rn, 0
+  br i1 %rneg, label %cap_eintr, label %cap_close
+cap_eintr:
+  %cep = call ptr @__error()
+  %cev = load i32, ptr %cep, align 4
+  %is_ce = icmp eq i32 %cev, 4
+  br i1 %is_ce, label %cap_loop, label %cap_close
 cap_push:
   %rn32 = trunc i64 %rn to i32
   %pb = call i32 @lml_buf_push_bytes(ptr %capture_buf, ptr %chunk, i32 %rn32)
   br label %cap_loop
 cap_close:
-  %cpr = call i64 @lml_sys1(i32 2, i64 %prdfd64)
+  %cpr = call i32 @close(i32 %prdfd)
   br label %wait_loop
 wait_loop:
   store i32 0, ptr %wstatus, align 4
-  %wsi = ptrtoint ptr %wstatus to i64
-  ; sys id 8 = wait4(pid, &wstatus, 0, NULL)
-  %wr = call i64 @lml_sys4(i32 8, i64 %pid, i64 %wsi, i64 0, i64 0)
-  %weintr = icmp eq i64 %wr, -4
-  br i1 %weintr, label %wait_loop, label %decode_st
+  %wr = call i32 @waitpid(i32 %pid, ptr %wstatus, i32 0)
+  %wneg = icmp slt i32 %wr, 0
+  br i1 %wneg, label %w_eintr, label %decode_st
+w_eintr:
+  %wep = call ptr @__error()
+  %wev = load i32, ptr %wep, align 4
+  %is_we = icmp eq i32 %wev, 4
+  br i1 %is_we, label %wait_loop, label %decode_st
 decode_st:
   br i1 %has_ec, label %st_ec, label %ok_free
 st_ec:
@@ -1115,10 +1066,8 @@ cl_pf:
   %fwr_p = getelementptr [2 x i32], ptr %pipefds, i64 0, i64 1
   %frd = load i32, ptr %frd_p, align 4
   %fwr = load i32, ptr %fwr_p, align 4
-  %frd64 = sext i32 %frd to i64
-  %fwr64 = sext i32 %fwr to i64
-  %cf1 = call i64 @lml_sys1(i32 2, i64 %frd64)
-  %cf2 = call i64 @lml_sys1(i32 2, i64 %fwr64)
+  %cf1 = call i32 @close(i32 %frd)
+  %cf2 = call i32 @close(i32 %fwr)
   br label %fail_argv
 fail_argv:
   call void @lml_free(ptr %argv_arr)

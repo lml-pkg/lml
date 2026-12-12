@@ -1,4 +1,4 @@
-; cli/03_lint_decls.ll -- Native LLVM IR linter (IEEE-754 exact float
+; cli/lint_decls.ll -- Native LLVM IR linter (IEEE-754 exact float
 ; check for LLVM 20+ compatibility + hex float check + non-entry alloca check)
 ; and automatic `declare` generator (`lml decls`).
 
@@ -18,7 +18,7 @@ declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_starts_with(ptr, ptr)
 declare i32 @lml_str_copy(ptr, i32, ptr)
 
-; cli/01_os_fs.ll imports
+; cli/os_* imports
 declare void @cli_slist_init(ptr)
 declare void @cli_slist_free(ptr)
 declare i32 @cli_slist_push_unique(ptr, ptr, i32)

@@ -1,4 +1,4 @@
-; cli/04_cli_main.ll -- Cross-platform lml CLI subcommands:
+; cli/cli_main.ll -- Cross-platform lml CLI subcommands:
 ; help, version, init, add, remove, install, build, test, lint, decls, clean.
 ; Supports 6 targets: windows-x64, windows-arm64, linux-x64, linux-arm64,
 ; macos-arm64, macos-x64. Zero OS-specific imports.
@@ -30,7 +30,7 @@ declare i32 @lml_str_copy(ptr, i32, ptr)
 declare i32 @lml_str_append(ptr, i32, ptr)
 declare i8 @lml_ascii_lower(i8)
 
-; cli/01_os_* imports
+; cli/os_* imports
 declare void @cli_slist_init(ptr)
 declare void @cli_slist_free(ptr)
 declare i32 @cli_slist_push(ptr, ptr)
@@ -63,7 +63,7 @@ declare i32 @cli_run_proc(ptr, ptr, ptr, ptr)
 declare i32 @cli_find_tool(ptr, ptr, i32)
 declare i32 @cli_find_winsdk(ptr, ptr, i32, ptr, i32)
 
-; cli/02_manifest_lock.ll imports
+; cli/manifest_lock.ll imports
 declare void @cli_manifest_init(ptr)
 declare void @cli_manifest_free(ptr)
 declare i32 @cli_manifest_add_dep(ptr, ptr, ptr, i32)
@@ -74,7 +74,7 @@ declare i32 @cli_lock_save(ptr, ptr)
 declare void @cli_resolved_free(ptr)
 declare i32 @cli_resolve_all(ptr, ptr, ptr, ptr, i32, i32, ptr)
 
-; cli/03_lint_decls.ll imports
+; cli/lint_decls.ll imports
 declare i32 @cli_cmd_lint(ptr)
 declare i32 @cli_cmd_decls(ptr, ptr)
 
@@ -1880,7 +1880,7 @@ entry:
 }
 
 ; ============================================================================
-; Portable Entry Point (invoked by cli/01_os_win/linux/macos.ll)
+; Portable Entry Point (invoked by cli/os_win/linux/macos.ll)
 ; ============================================================================
 
 define dso_local i32 @lml_entry() minsize optsize {

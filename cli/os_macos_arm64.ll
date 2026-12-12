@@ -1,4 +1,4 @@
-; cli/01_os_macos_arm64.ll -- macOS arm64 (64-bit inode default) stat/dir wrappers.
+; cli/os_macos_arm64.ll -- macOS arm64 (64-bit inode default) stat/dir wrappers.
 
 declare i32 @stat(ptr, ptr)
 declare ptr @opendir(ptr)

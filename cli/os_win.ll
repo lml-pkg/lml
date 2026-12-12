@@ -1,4 +1,4 @@
-; cli/01_os_win.ll -- Windows OS, filesystem, path, process runner
+; cli/os_win.ll -- Windows OS, filesystem, path, process runner
 ; (with pipe capture), LLVM / Windows SDK discovery, and mainCRTStartup entry.
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
@@ -22,12 +22,12 @@ declare ptr @lml_arch_name()
 declare ptr @lml_arch_win_triple()
 declare void @lml_exit(i32)
 
-; cli/01_os_common imports
+; cli/os_common imports
 declare i32 @cli_slist_push(ptr, ptr)
 declare i32 @cli_should_skip_dir(ptr)
 declare void @cli_split_cmdline(ptr, ptr)
 
-; Entry point implemented by cli/04_cli_main.ll or tests/test_all.ll
+; Entry point implemented by cli/cli_main.ll or tests/test_all.ll
 declare i32 @lml_entry()
 
 ; Win32 kernel32 imports

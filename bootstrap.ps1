@@ -92,11 +92,11 @@ $sources = @(
     (Join-Path $stdRoot "core\core_win.ll"),
     (Join-Path $stdRoot $coreArch),
     (Join-Path $stdRoot "json\json.ll"),
-    (Join-Path $root "cli\01_os_common.ll"),
-    (Join-Path $root "cli\01_os_win.ll"),
-    (Join-Path $root "cli\02_manifest_lock.ll"),
-    (Join-Path $root "cli\03_lint_decls.ll"),
-    (Join-Path $root "cli\04_cli_main.ll")
+    (Join-Path $root "cli\os_common.ll"),
+    (Join-Path $root "cli\os_win.ll"),
+    (Join-Path $root "cli\manifest_lock.ll"),
+    (Join-Path $root "cli\lint_decls.ll"),
+    (Join-Path $root "cli\cli_main.ll")
 )
 
 $bcs = @()

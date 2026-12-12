@@ -1,4 +1,4 @@
-; cli/01_os_macos_x64.ll -- macOS x86_64 ($INODE64) stat/dir wrappers matching
+; cli/os_macos_x64.ll -- macOS x86_64 ($INODE64) stat/dir wrappers matching
 ; the 144-byte struct stat and 64-bit struct dirent layout.
 
 declare i32 @"stat$INODE64"(ptr, ptr)

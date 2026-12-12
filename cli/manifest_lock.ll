@@ -1,4 +1,4 @@
-; cli/02_manifest_lock.ll -- Manifest (lml.json / lml-pkg.json), lockfile (lml.lock),
+; cli/manifest_lock.ll -- Manifest (lml.json / lml-pkg.json), lockfile (lml.lock),
 ; and target-aware recursive dependency resolver (path:, github:, git:) using lml/json.
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
@@ -58,7 +58,7 @@ declare i32 @lml_json_parse_string_cstr(ptr, ptr, i32)
 declare i32 @lml_json_parse_bool(ptr, ptr)
 declare i32 @lml_json_skip_value(ptr, i32)
 
-; cli/01_os_* imports
+; cli/os_* imports
 declare void @cli_slist_init(ptr)
 declare void @cli_slist_free(ptr)
 declare i32 @cli_slist_push(ptr, ptr)

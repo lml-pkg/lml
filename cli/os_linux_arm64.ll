@@ -1,4 +1,4 @@
-; cli/01_os_linux_arm64.ll -- Linux aarch64 ELF entry point (_start).
+; cli/os_linux_arm64.ll -- Linux aarch64 ELF entry point (_start).
 
 declare void @lml_linux_start(i64, ptr, ptr)
 

@@ -20,15 +20,15 @@ case "$OS" in
         TRIPLE="x86_64-unknown-linux-gnu"
         CORE_OS="core/core_linux.ll"
         CORE_ARCH="core/core_linux_x64.ll"
-        CLI_OS="cli/01_os_linux.ll"
-        CLI_ARCH="cli/01_os_linux_x64.ll"
+        CLI_OS="cli/os_linux.ll"
+        CLI_ARCH="cli/os_linux_x64.ll"
         ;;
       aarch64|arm64)
         TRIPLE="aarch64-unknown-linux-gnu"
         CORE_OS="core/core_linux.ll"
         CORE_ARCH="core/core_linux_arm64.ll"
-        CLI_OS="cli/01_os_linux.ll"
-        CLI_ARCH="cli/01_os_linux_arm64.ll"
+        CLI_OS="cli/os_linux.ll"
+        CLI_ARCH="cli/os_linux_arm64.ll"
         ;;
       *)
         echo "bootstrap: unsupported Linux architecture: $ARCH" >&2
@@ -43,15 +43,15 @@ case "$OS" in
         TRIPLE="arm64-apple-macos11"
         CORE_OS="core/core_macos.ll"
         CORE_ARCH="core/core_macos_arm64.ll"
-        CLI_OS="cli/01_os_macos.ll"
-        CLI_ARCH="cli/01_os_macos_arm64.ll"
+        CLI_OS="cli/os_macos.ll"
+        CLI_ARCH="cli/os_macos_arm64.ll"
         ;;
       x86_64|amd64)
         TRIPLE="x86_64-apple-macos11"
         CORE_OS="core/core_macos.ll"
         CORE_ARCH="core/core_macos_x64.ll"
-        CLI_OS="cli/01_os_macos.ll"
-        CLI_ARCH="cli/01_os_macos_x64.ll"
+        CLI_OS="cli/os_macos.ll"
+        CLI_ARCH="cli/os_macos_x64.ll"
         ;;
       *)
         echo "bootstrap: unsupported macOS architecture: $ARCH" >&2
@@ -97,12 +97,12 @@ $STD_DIR/core/core.ll
 $STD_DIR/$CORE_OS
 $STD_DIR/$CORE_ARCH
 $STD_DIR/json/json.ll
-$ROOT_DIR/cli/01_os_common.ll
+$ROOT_DIR/cli/os_common.ll
 $ROOT_DIR/$CLI_OS
 $ROOT_DIR/$CLI_ARCH
-$ROOT_DIR/cli/02_manifest_lock.ll
-$ROOT_DIR/cli/03_lint_decls.ll
-$ROOT_DIR/cli/04_cli_main.ll
+$ROOT_DIR/cli/manifest_lock.ll
+$ROOT_DIR/cli/lint_decls.ll
+$ROOT_DIR/cli/cli_main.ll
 "
 
 BCS=""

@@ -1,4 +1,4 @@
-; cli/01_os_common.ll -- Cross-platform CLI helpers: dynamic string list
+; cli/os_common.ll -- Cross-platform CLI helpers: dynamic string list
 ; (LmlStrList), stdout/stderr output, OS-neutral path utilities, and quoted
 ; command-line tokenizer. Zero OS-specific imports.
 
