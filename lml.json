@@ -1,0 +1,80 @@
+{
+  "name": "lml",
+  "version": "0.0.1",
+  "platforms": ["windows", "linux", "macos"],
+  "sources": [
+    "cli/01_os_common.ll",
+    "cli/02_manifest_lock.ll",
+    "cli/03_lint_decls.ll",
+    "cli/04_cli_main.ll"
+  ],
+  "testSources": [
+    "tests/test_all.ll"
+  ],
+  "testExclude": [
+    "cli/04_cli_main.ll"
+  ],
+  "dependencies": {
+    "lml/core": "github:lml-pkg/std@main#core",
+    "lml/json": "github:lml-pkg/std@main#json"
+  },
+  "devDependencies": {
+    "lml/test": "github:lml-pkg/std@main#test"
+  },
+  "targets": {
+    "windows": {
+      "subsystem": "console",
+      "entry": "mainCRTStartup",
+      "out": "build/lml.exe",
+      "sources": [
+        "cli/01_os_win.ll"
+      ],
+      "testSources": [
+        "tests/test_win.ll"
+      ],
+      "winLibs": [
+        "kernel32.lib"
+      ]
+    },
+    "linux": {
+      "entry": "_start",
+      "out": "build/lml",
+      "sources": [
+        "cli/01_os_linux.ll"
+      ],
+      "testSources": [
+        "tests/test_linux.ll"
+      ]
+    },
+    "linux-x86_64": {
+      "sources": [
+        "cli/01_os_linux_x64.ll"
+      ]
+    },
+    "linux-aarch64": {
+      "sources": [
+        "cli/01_os_linux_arm64.ll"
+      ]
+    },
+    "macos": {
+      "entry": "main",
+      "out": "build/lml",
+      "sources": [
+        "cli/01_os_macos.ll"
+      ],
+      "testSources": [
+        "tests/test_macos.ll"
+      ]
+    },
+    "macos-aarch64": {
+      "sources": [
+        "cli/01_os_macos_arm64.ll"
+      ]
+    },
+    "macos-x86_64": {
+      "sources": [
+        "cli/01_os_macos_x64.ll"
+      ]
+    }
+  }
+}

@@ -1,0 +1,57 @@
+# lml
+
+Cross-platform zero-CRT / zero-libc LLVM IR package manager, build tool, and linter — written in pure LLVM IR.
+
+Standard library packages live in [**`lml-pkg/std`**](https://github.com/lml-pkg/std).
+
+## Supported Targets
+
+- **Windows** (`x64`, `arm64`): `/NODEFAULTLIB` via `lld-link` (`KERNEL32.dll` minimum)
+- **Linux** (`x86_64`, `aarch64`): static zero-libc ELF via `ld.lld -static`
+- **macOS** (`arm64`, `x86_64`): `-nostdlib -lSystem` via Apple `clang` (`/usr/lib/libSystem.B.dylib` only)
+
+## Quick Start
+
+### Windows (`x64` / `arm64`)
+Requires LLVM (`clang`, `lld-link`, `ld.lld`, `llvm-readobj`), Windows 10/11 SDK, and `git`.
+
+```powershell
+.\bootstrap.ps1
+.\build\lml.exe lint
+.\build\lml.exe test
+.\build\lml.exe build
+```
+
+### Linux & macOS
+Requires LLVM (`clang`, `ld.lld`, `llvm-readobj`) on Linux, or Xcode Command Line Tools (`clang`, `otool`) on macOS, plus `git`.
+
+```sh
+./bootstrap.sh
+./build/lml lint
+./build/lml test
+./build/lml build
+```
+
+## Commands
+
+```text
+lml init [name] [--windows]                   Scaffold a new project
+lml add <name> <spec> [--dev]                 Add dependency (path: / github: / git:)
+lml remove <name> [--dev]                     Remove dependency
+lml install [--update]                        Resolve dependencies & update lml.lock
+lml build [--target <t>|--debug|--rebuild|--no-check|-o <path>]
+                                              Incremental LTO build + runtime check
+lml test                                      Build & run unit tests
+lml lint [path]                               Check float exactness & entry-only allocas
+lml decls [-o file] [--dev] [--target <t>]    Emit %struct.* and declare signatures
+lml clean                                     Remove build/ artifacts
+lml version                                   Print version & host target
+```
+
+`--target`: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`.
+
+See [docs/ABI.md](docs/ABI.md) for manifest schemas and conventions.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
