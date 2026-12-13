@@ -59,7 +59,7 @@ declare i32 @cli_file_exists(ptr)
 ; Character & Number Parsing Helpers
 ; ============================================================================
 
-define internal i32 @is_ws(i8 %c) minsize optsize {
+define internal i32 @is_ws(i8 %c) minsize optsize nounwind {
 entry:
   %a = icmp eq i8 %c, 32
   %b = icmp eq i8 %c, 9
@@ -70,7 +70,7 @@ entry:
   ret i32 %r
 }
 
-define internal i32 @is_ident_ch(i8 %c) minsize optsize {
+define internal i32 @is_ident_ch(i8 %c) minsize optsize nounwind {
 entry:
   %d1 = icmp uge i8 %c, 48
   %d2 = icmp ule i8 %c, 57
@@ -93,7 +93,7 @@ entry:
   ret i32 %r
 }
 
-define internal i32 @hex_nibble(i8 %c) minsize optsize {
+define internal i32 @hex_nibble(i8 %c) minsize optsize nounwind {
 entry:
   %d1 = icmp uge i8 %c, 48
   %d2 = icmp ule i8 %c, 57
@@ -129,7 +129,7 @@ bad:
 
 ; Parses a decimal floating-point literal (s[0..len)) to double.
 ; Returns 1 on valid decimal float (with '.' or 'e'/'E'), 0 otherwise.
-define internal i32 @parse_decimal_double(ptr %s, i32 %len, ptr %out_d) minsize optsize {
+define internal i32 @parse_decimal_double(ptr %s, i32 %len, ptr %out_d) minsize optsize nounwind {
 entry:
   %bad = icmp sle i32 %len, 0
   br i1 %bad, label %ret0, label %chk_sign
@@ -323,7 +323,7 @@ ret0:
 ; Native LLVM IR Linter
 ; ============================================================================
 
-define internal void @emit_lint_loc(ptr %filename, i32 %line_no) minsize optsize {
+define internal void @emit_lint_loc(ptr %filename, i32 %line_no) minsize optsize nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %buf)
@@ -339,7 +339,7 @@ entry:
 
 ; Checks a single candidate float literal token `tp[0..tlen)`.
 ; Returns 1 if an error was found, 0 if valid or not a float literal.
-define internal i32 @lint_check_float_tok(ptr %filename, i32 %line_no, ptr %tp, i32 %tlen, i32 %quiet) minsize optsize {
+define internal i32 @lint_check_float_tok(ptr %filename, i32 %line_no, ptr %tp, i32 %tlen, i32 %quiet) minsize optsize nounwind {
 entry:
   %dval = alloca double, align 8
   %tok = alloca [128 x i8], align 1
@@ -471,7 +471,7 @@ ret0:
 }
 
 ; Scans a token end index starting at %start in line[0..code_len).
-define internal i32 @scan_tok_end(ptr %line, i32 %start, i32 %code_len) minsize optsize {
+define internal i32 @scan_tok_end(ptr %line, i32 %start, i32 %code_len) minsize optsize nounwind {
 entry:
   br label %loop
 loop:
@@ -504,7 +504,7 @@ done:
 
 ; Checks a single line's code portion (comment stripped, len = code_len) for
 ; `float <op1>` and `float <op1>, <op2>` IEEE-754 exactness.
-define internal i32 @lint_line_floats(ptr %filename, i32 %line_no, ptr %line, i32 %code_len, i32 %quiet) minsize optsize {
+define internal i32 @lint_line_floats(ptr %filename, i32 %line_no, ptr %line, i32 %code_len, i32 %quiet) minsize optsize nounwind {
 entry:
   br label %scan
 scan:
@@ -712,7 +712,7 @@ ret_errs:
 }
 
 ; Checks if trimmed code line contains `alloca` instruction (` = alloca ` or starts with `alloca `)
-define internal i32 @line_has_alloca(ptr %s, i32 %len) minsize optsize {
+define internal i32 @line_has_alloca(ptr %s, i32 %len) minsize optsize nounwind {
 entry:
   %short = icmp slt i32 %len, 7
   br i1 %short, label %ret0, label %loop
@@ -781,7 +781,7 @@ ret0:
 
 ; Lints an LLVM IR source buffer in memory. Returns total error count.
 ; Pass quiet=1 in unit tests to suppress stderr messages.
-define dso_local i32 @cli_lint_buffer(ptr %filename, ptr %data, i32 %len, i32 %quiet) minsize optsize {
+define dso_local i32 @cli_lint_buffer(ptr %filename, ptr %data, i32 %len, i32 %quiet) minsize optsize nounwind {
 entry:
   br label %line_loop
 line_loop:
@@ -982,7 +982,7 @@ done:
   ret i32 %errs
 }
 
-define dso_local i32 @cli_lint_file(ptr %path_u8, i32 %quiet) minsize optsize {
+define dso_local i32 @cli_lint_file(ptr %path_u8, i32 %quiet) minsize optsize nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %buf)
@@ -1003,7 +1003,7 @@ ret0:
 }
 
 ; Runs `lml lint` on a target file or directory. Returns 0 if clean, 1 if errors.
-define dso_local i32 @cli_cmd_lint(ptr %target_u8) minsize optsize {
+define dso_local i32 @cli_cmd_lint(ptr %target_u8) minsize optsize nounwind {
 entry:
   %files = alloca %struct.LmlStrList, align 8
   %msg = alloca %struct.LmlByteBuf, align 8
@@ -1064,7 +1064,7 @@ fail_msg:
 ; ============================================================================
 
 ; Strips parameter name (`%foo`) from a single parameter slice and appends its type.
-define internal void @emit_param_type(ptr %out, ptr %param, i32 %plen) minsize optsize {
+define internal void @emit_param_type(ptr %out, ptr %param, i32 %plen) minsize optsize nounwind {
 entry:
   ; Trim leading spaces
   br label %tl
@@ -1143,7 +1143,7 @@ done:
 
 ; Extracts `%struct.* = type ...` and `define dso_local ...` -> `declare ...`
 ; from an LLVM IR buffer, deduplicating types via %seen_types (LmlStrList).
-define dso_local void @cli_decls_extract_buffer(ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls) minsize optsize {
+define dso_local void @cli_decls_extract_buffer(ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls) minsize optsize nounwind {
 entry:
   %tname = alloca [128 x i8], align 1
   br label %line_loop
@@ -1393,7 +1393,7 @@ done:
 
 ; Generates combined declarations from a list of .ll file paths (`src_list`).
 ; Writes to `out_file` if non-null, otherwise prints to stdout. Returns 0 on success.
-define dso_local i32 @cli_cmd_decls(ptr %src_list, ptr %out_file) minsize optsize {
+define dso_local i32 @cli_cmd_decls(ptr %src_list, ptr %out_file) minsize optsize nounwind {
 entry:
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8

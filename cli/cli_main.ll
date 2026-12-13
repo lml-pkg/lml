@@ -189,12 +189,13 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @lf_opt = private unnamed_addr constant [57 x i8] c" /OPT:REF /OPT:ICF /OPT:LLDTAILMERGE /MERGE:.rdata=.text\00", align 1
 @lf_libpath = private unnamed_addr constant [12 x i8] c" /LIBPATH:\22\00", align 1
 @elf_base = private unnamed_addr constant [9 x i8] c" -static\00", align 1
-@elf_opt = private unnamed_addr constant [37 x i8] c" --gc-sections --icf=all --strip-all\00", align 1
+@elf_opt = private unnamed_addr constant [72 x i8] c" --gc-sections --icf=all --strip-all -z noseparate-code --build-id=none\00", align 1
 @elf_entry = private unnamed_addr constant [5 x i8] c" -e \00", align 1
 @elf_out = private unnamed_addr constant [6 x i8] c" -o \22\00", align 1
 @elf_cl_static = private unnamed_addr constant [25 x i8] c" -nostdlib -static -flto\00", align 1
 @elf_cl_dyn = private unnamed_addr constant [7 x i8] c" -flto\00", align 1
-@elf_cl_opt = private unnamed_addr constant [26 x i8] c" -Wl,--gc-sections -Wl,-s\00", align 1
+@elf_cl_opt = private unnamed_addr constant [73 x i8] c" -Oz -Wl,--gc-sections -Wl,-s -Wl,-z,noseparate-code -Wl,--build-id=none\00", align 1
+@elf_cl_dyn_opt = private unnamed_addr constant [117 x i8] c" -Oz -Wl,--gc-sections -Wl,-s -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,--as-needed -Wl,-z,pack-relative-relocs\00", align 1
 @mac_nostdlib = private unnamed_addr constant [11 x i8] c" -nostdlib\00", align 1
 @mac_opt = private unnamed_addr constant [17 x i8] c" -Wl,-dead_strip\00", align 1
 @mac_ent_u = private unnamed_addr constant [10 x i8] c" -Wl,-e,_\00", align 1
@@ -293,7 +294,7 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 ; Target Specifier Resolution & OS Kind (0=windows, 1=linux, 2=macos)
 ; ============================================================================
 
-define internal i32 @os_kind_from_name(ptr %os_name) minsize optsize {
+define internal i32 @os_kind_from_name(ptr %os_name) minsize optsize nounwind {
 entry:
   %il = call i32 @lml_str_eq_icase(ptr %os_name, ptr @s_os_linux)
   %bl = icmp ne i32 %il, 0
@@ -310,7 +311,7 @@ ret0:
   ret i32 0
 }
 
-define internal i32 @resolve_target(ptr %spec_or_null, ptr %out_os, i32 %os_cap, ptr %out_arch, i32 %arch_cap, ptr %out_triple, i32 %tr_cap) minsize optsize {
+define internal i32 @resolve_target(ptr %spec_or_null, ptr %out_os, i32 %os_cap, ptr %out_arch, i32 %arch_cap, ptr %out_triple, i32 %tr_cap) minsize optsize nounwind {
 entry:
   %is_null = icmp eq ptr %spec_or_null, null
   br i1 %is_null, label %use_host, label %chk_wx64
@@ -423,7 +424,7 @@ bad_tgt:
 ; Help & Version
 ; ============================================================================
 
-define internal i32 @cmd_help() minsize optsize {
+define internal i32 @cmd_help() minsize optsize nounwind {
 entry:
   call void @cli_out(ptr @m_help1)
   call void @cli_out(ptr @m_help2)
@@ -441,7 +442,7 @@ entry:
   ret i32 0
 }
 
-define internal i32 @cmd_version() minsize optsize {
+define internal i32 @cmd_version() minsize optsize nounwind {
 entry:
   %ho = call ptr @cli_host_os()
   %ha = call ptr @cli_host_arch()
@@ -458,7 +459,7 @@ entry:
 ; `lml init [name] [--windows]`
 ; ============================================================================
 
-define internal i32 @cmd_init(ptr %args) minsize optsize {
+define internal i32 @cmd_init(ptr %args) minsize optsize nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %dir = alloca [1024 x i8], align 1
@@ -604,7 +605,7 @@ emit_templates:
 ; `lml add`, `lml remove`, `lml install`
 ; ============================================================================
 
-define internal i32 @cmd_add(ptr %args) minsize optsize {
+define internal i32 @cmd_add(ptr %args) minsize optsize nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -662,7 +663,7 @@ fail:
   ret i32 1
 }
 
-define internal i32 @cmd_remove(ptr %args) minsize optsize {
+define internal i32 @cmd_remove(ptr %args) minsize optsize nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -719,7 +720,7 @@ done_ok:
   ret i32 0
 }
 
-define internal i32 @cmd_install(ptr %args) minsize optsize {
+define internal i32 @cmd_install(ptr %args) minsize optsize nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -777,7 +778,7 @@ fail:
 ; Shared Compile / Link / Zero-CRT Verification Engine
 ; ============================================================================
 
-define internal i32 @compile_sources(ptr %clang_exe, ptr %target_triple, ptr %srcs, ptr %obj_dir, i32 %mode, i32 %rebuild, ptr %out_bcs) minsize optsize {
+define internal i32 @compile_sources(ptr %clang_exe, ptr %target_triple, ptr %srcs, ptr %obj_dir, i32 %mode, i32 %rebuild, ptr %out_bcs) minsize optsize nounwind {
 entry:
   %stem = alloca [128 x i8], align 1
   %san = alloca [128 x i8], align 1
@@ -865,7 +866,7 @@ ret1:
 }
 
 ; Helper: checks if haystack contains needle; prints error and returns 0 if found, 1 if clean.
-define internal i32 @reject_substr(ptr %hay, ptr %needle) minsize optsize {
+define internal i32 @reject_substr(ptr %hay, ptr %needle) minsize optsize nounwind {
 entry:
   %f = call i32 @lml_str_find(ptr %hay, ptr %needle)
   %hit = icmp sge i32 %f, 0
@@ -880,7 +881,7 @@ ok:
 }
 
 ; Verifies zero-CRT / zero-libc / libSystem-only contract for os_kind (0=win, 1=linux, 2=macos).
-define internal i32 @verify_zero_crt(ptr %checker_exe, ptr %bin_path, i32 %os_kind) minsize optsize {
+define internal i32 @verify_zero_crt(ptr %checker_exe, ptr %bin_path, i32 %os_kind) minsize optsize nounwind {
 entry:
   %cmd = alloca %struct.LmlByteBuf, align 8
   %cap = alloca %struct.LmlByteBuf, align 8
@@ -988,7 +989,7 @@ cleanup_fail:
 
 ; Links bcs via lld-link (Windows x64/arm64), ld.lld / clang (Linux), or clang -nostdlib (macOS).
 ; elf_mode (Linux only): 0 = ld.lld static, 1 = clang static zero-libc, 2 = clang dynamic (libc/shared libs).
-define internal i32 @link_binary(ptr %lld_exe, ptr %target_triple, ptr %target_arch, ptr %sdk_lib_dir, ptr %bcs, ptr %res_path, ptr %libs, ptr %out_path, i32 %os_kind, i32 %is_windows_sub, ptr %entry_sym, i32 %opt_release, i32 %elf_mode) minsize optsize {
+define internal i32 @link_binary(ptr %lld_exe, ptr %target_triple, ptr %target_arch, ptr %sdk_lib_dir, ptr %bcs, ptr %res_path, ptr %libs, ptr %out_path, i32 %os_kind, i32 %is_windows_sub, ptr %entry_sym, i32 %opt_release, i32 %elf_mode) minsize optsize nounwind {
 entry:
   %cmd = alloca %struct.LmlByteBuf, align 8
   %ec = alloca i32, align 4
@@ -1030,7 +1031,8 @@ elf_clang_flags:
   %ec_opt = icmp ne i32 %opt_release, 0
   br i1 %ec_opt, label %elf_cl_add_opt, label %elf_cl_ent_chk
 elf_cl_add_opt:
-  %ecf4 = call i32 @lml_buf_push_cstr(ptr %cmd, ptr @elf_cl_opt)
+  %eco = select i1 %is_edyn, ptr @elf_cl_dyn_opt, ptr @elf_cl_opt
+  %ecf4 = call i32 @lml_buf_push_cstr(ptr %cmd, ptr %eco)
   br label %elf_cl_ent_chk
 elf_cl_ent_chk:
   br i1 %is_edyn, label %elf_cl_dyn_ent, label %elf_cl_add_ent
@@ -1163,7 +1165,7 @@ ret1:
 }
 
 ; Compiles Windows manifest.rc into build/obj/app.res if specified.
-define internal i32 @compile_rc_if_needed(ptr %cwd, ptr %rc_field, ptr %rc_exe, ptr %out_res_full, i32 %res_cap, ptr %out_has_res) minsize optsize {
+define internal i32 @compile_rc_if_needed(ptr %cwd, ptr %rc_field, ptr %rc_exe, ptr %out_res_full, i32 %res_cap, ptr %out_has_res) minsize optsize nounwind {
 entry:
   %rc_full = alloca [1024 x i8], align 1
   %res_dir = alloca [1024 x i8], align 1
@@ -1222,7 +1224,7 @@ ret1:
 ; `lml build [--target <os-arch>] [--debug] [--rebuild] [--no-check] [-o <p>]`
 ; ============================================================================
 
-define internal i32 @cmd_build(ptr %args) minsize optsize {
+define internal i32 @cmd_build(ptr %args) minsize optsize nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -1600,7 +1602,7 @@ fail_all:
 ; `lml test`
 ; ============================================================================
 
-define internal i32 @is_excluded_src(ptr %cwd, ptr %src_full, ptr %excl_list) minsize optsize {
+define internal i32 @is_excluded_src(ptr %cwd, ptr %src_full, ptr %excl_list) minsize optsize nounwind {
 entry:
   %efull = alloca [1024 x i8], align 1
   %ic_fs = call i32 @cli_is_case_insensitive_fs()
@@ -1634,7 +1636,7 @@ ret0:
   ret i32 0
 }
 
-define internal i32 @cmd_test(ptr %args) minsize optsize {
+define internal i32 @cmd_test(ptr %args) minsize optsize nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -1862,7 +1864,7 @@ fail_all:
 ; `lml decls [-o <file>] [--dev] [--target <os-arch>]` & `lml clean`
 ; ============================================================================
 
-define internal i32 @cmd_decls(ptr %args) minsize optsize {
+define internal i32 @cmd_decls(ptr %args) minsize optsize nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -1953,7 +1955,7 @@ emit:
   ret i32 %rc
 }
 
-define internal i32 @cmd_clean() minsize optsize {
+define internal i32 @cmd_clean() minsize optsize nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %bdir = alloca [1024 x i8], align 1
@@ -1968,7 +1970,7 @@ entry:
 ; Portable Entry Point (invoked by cli/os_win/linux/macos.ll)
 ; ============================================================================
 
-define dso_local i32 @lml_entry() minsize optsize {
+define dso_local i32 @lml_entry() minsize optsize nounwind {
 entry:
   %args = alloca %struct.LmlStrList, align 8
   %cwd = alloca [1024 x i8], align 1

@@ -156,13 +156,13 @@ declare i32 @cli_find_tool(ptr, ptr, i32)
 ; Manifest Lifecycle & Dependency Mutators
 ; ============================================================================
 
-define dso_local void @cli_manifest_init(ptr %m) minsize optsize {
+define dso_local void @cli_manifest_init(ptr %m) minsize optsize nounwind {
 entry:
   %z = call ptr @memset(ptr %m, i32 0, i64 928)
   ret void
 }
 
-define dso_local void @cli_manifest_free(ptr %m) minsize optsize {
+define dso_local void @cli_manifest_free(ptr %m) minsize optsize nounwind {
 entry:
   %p8 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 8
   %p9 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 9
@@ -184,7 +184,7 @@ entry:
   ret void
 }
 
-define dso_local i32 @cli_manifest_add_dep(ptr %m, ptr %name, ptr %spec, i32 %is_dev) minsize optsize {
+define dso_local i32 @cli_manifest_add_dep(ptr %m, ptr %name, ptr %spec, i32 %is_dev) minsize optsize nounwind {
 entry:
   %dev = icmp ne i32 %is_dev, 0
   br i1 %dev, label %ptr_dev, label %ptr_dep
@@ -254,7 +254,7 @@ fail:
   ret i32 0
 }
 
-define dso_local i32 @cli_manifest_remove_dep(ptr %m, ptr %name, i32 %is_dev) minsize optsize {
+define dso_local i32 @cli_manifest_remove_dep(ptr %m, ptr %name, i32 %is_dev) minsize optsize nounwind {
 entry:
   %dev = icmp ne i32 %is_dev, 0
   br i1 %dev, label %ptr_dev, label %ptr_dep
@@ -310,7 +310,7 @@ ret0:
 ; JSON Parsing Helpers for Manifests & Lockfiles
 ; ============================================================================
 
-define internal i32 @parse_string_array(ptr %jc, ptr %slist) minsize optsize {
+define internal i32 @parse_string_array(ptr %jc, ptr %slist) minsize optsize nounwind {
 entry:
   %item = alloca [512 x i8], align 1
   %ok0 = call i32 @lml_json_expect_char(ptr %jc, i32 91) ; '['
@@ -341,7 +341,7 @@ fail:
   ret i32 0
 }
 
-define internal i32 @parse_dep_object(ptr %jc, ptr %m, i32 %is_dev) minsize optsize {
+define internal i32 @parse_dep_object(ptr %jc, ptr %m, i32 %is_dev) minsize optsize nounwind {
 entry:
   %key = alloca [128 x i8], align 1
   %val = alloca [512 x i8], align 1
@@ -382,7 +382,7 @@ fail:
 }
 
 ; Checks if key matches target_os (e.g. "linux") or "<target_os>-<target_arch>" (e.g. "linux-x86_64").
-define internal i32 @target_key_matches(ptr %key, ptr %target_os, ptr %target_arch) minsize optsize {
+define internal i32 @target_key_matches(ptr %key, ptr %target_os, ptr %target_arch) minsize optsize nounwind {
 entry:
   %pair = alloca [64 x i8], align 1
   %has_os = icmp ne ptr %target_os, null
@@ -407,7 +407,7 @@ ret0:
   ret i32 0
 }
 
-define internal i32 @parse_targets_object(ptr %jc, ptr %out_m, ptr %target_os, ptr %target_arch) minsize optsize {
+define internal i32 @parse_targets_object(ptr %jc, ptr %out_m, ptr %target_os, ptr %target_arch) minsize optsize nounwind {
 entry:
   %tkey = alloca [64 x i8], align 1
   %o0 = call i32 @lml_json_expect_char(ptr %jc, i32 123) ; '{'
@@ -455,7 +455,7 @@ fail:
   ret i32 0
 }
 
-define internal i32 @parse_manifest_object(ptr %jc, ptr %out_m, ptr %target_os, ptr %target_arch, i32 %allow_targets) minsize optsize {
+define internal i32 @parse_manifest_object(ptr %jc, ptr %out_m, ptr %target_os, ptr %target_arch, i32 %allow_targets) minsize optsize nounwind {
 entry:
   %key = alloca [64 x i8], align 1
   %bval = alloca i32, align 4
@@ -635,7 +635,7 @@ fail:
   ret i32 0
 }
 
-define dso_local i32 @cli_manifest_load(ptr %path_u8, ptr %target_os, ptr %target_arch, ptr %out_m) minsize optsize {
+define dso_local i32 @cli_manifest_load(ptr %path_u8, ptr %target_os, ptr %target_arch, ptr %out_m) minsize optsize nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   %jc = alloca %struct.LmlJsonCursor, align 8
@@ -669,14 +669,14 @@ fail_free:
 ; Manifest Pretty-Printer (lml.json)
 ; ============================================================================
 
-define internal void @emit_j_str(ptr %buf, ptr %s) minsize optsize {
+define internal void @emit_j_str(ptr %buf, ptr %s) minsize optsize nounwind {
 entry:
   %n = call i32 @lml_str_len(ptr %s)
   %r = call i32 @lml_json_append_escaped_string(ptr %buf, ptr %s, i32 %n)
   ret void
 }
 
-define internal void @emit_j_kv_str(ptr %buf, ptr %first_p, ptr %key, ptr %val) minsize optsize {
+define internal void @emit_j_kv_str(ptr %buf, ptr %first_p, ptr %key, ptr %val) minsize optsize nounwind {
 entry:
   %c0 = load i8, ptr %val, align 1
   %empty = icmp eq i8 %c0, 0
@@ -699,7 +699,7 @@ done:
   ret void
 }
 
-define internal void @emit_j_kv_slist(ptr %buf, ptr %first_p, ptr %key, ptr %slist) minsize optsize {
+define internal void @emit_j_kv_slist(ptr %buf, ptr %first_p, ptr %key, ptr %slist) minsize optsize nounwind {
 entry:
   %lp = getelementptr %struct.LmlStrList, ptr %slist, i64 0, i32 1
   %len = load i32, ptr %lp, align 4
@@ -740,7 +740,7 @@ done:
   ret void
 }
 
-define internal void @emit_j_kv_deps(ptr %buf, ptr %first_p, ptr %key, ptr %arr, i32 %len, i32 %force_empty) minsize optsize {
+define internal void @emit_j_kv_deps(ptr %buf, ptr %first_p, ptr %key, ptr %arr, i32 %len, i32 %force_empty) minsize optsize nounwind {
 entry:
   %empty = icmp sle i32 %len, 0
   %skip_empty = icmp eq i32 %force_empty, 0
@@ -794,7 +794,7 @@ done:
   ret void
 }
 
-define dso_local i32 @cli_manifest_save(ptr %path_u8, ptr %m) minsize optsize {
+define dso_local i32 @cli_manifest_save(ptr %path_u8, ptr %m) minsize optsize nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   %first = alloca i32, align 4
@@ -876,7 +876,7 @@ after_ac:
 ; Lockfile (lml.lock)
 ; ============================================================================
 
-define dso_local void @cli_lock_init(ptr %lf) minsize optsize {
+define dso_local void @cli_lock_init(ptr %lf) minsize optsize nounwind {
 entry:
   %p0 = getelementptr %struct.LmlLockFile, ptr %lf, i64 0, i32 0
   %p1 = getelementptr %struct.LmlLockFile, ptr %lf, i64 0, i32 1
@@ -887,7 +887,7 @@ entry:
   ret void
 }
 
-define dso_local void @cli_lock_free(ptr %lf) minsize optsize {
+define dso_local void @cli_lock_free(ptr %lf) minsize optsize nounwind {
 entry:
   %p0 = getelementptr %struct.LmlLockFile, ptr %lf, i64 0, i32 0
   %arr = load ptr, ptr %p0, align 8
@@ -896,7 +896,7 @@ entry:
   ret void
 }
 
-define dso_local ptr @cli_lock_find(ptr %lf, ptr %name) minsize optsize {
+define dso_local ptr @cli_lock_find(ptr %lf, ptr %name) minsize optsize nounwind {
 entry:
   %p0 = getelementptr %struct.LmlLockFile, ptr %lf, i64 0, i32 0
   %p1 = getelementptr %struct.LmlLockFile, ptr %lf, i64 0, i32 1
@@ -922,7 +922,7 @@ ret_null:
   ret ptr null
 }
 
-define dso_local i32 @cli_lock_upsert(ptr %lf, ptr %name, ptr %spec, ptr %commit, ptr %path) minsize optsize {
+define dso_local i32 @cli_lock_upsert(ptr %lf, ptr %name, ptr %spec, ptr %commit, ptr %path) minsize optsize nounwind {
 entry:
   %ex = call ptr @cli_lock_find(ptr %lf, ptr %name)
   %has = icmp ne ptr %ex, null
@@ -971,7 +971,7 @@ fail:
   ret i32 0
 }
 
-define internal i32 @parse_lock_entry(ptr %jc, ptr %name, ptr %lf) minsize optsize {
+define internal i32 @parse_lock_entry(ptr %jc, ptr %name, ptr %lf) minsize optsize nounwind {
 entry:
   %k = alloca [32 x i8], align 1
   %spec = alloca [512 x i8], align 1
@@ -1040,7 +1040,7 @@ fail:
   ret i32 0
 }
 
-define dso_local i32 @cli_lock_load(ptr %path_u8, ptr %lf) minsize optsize {
+define dso_local i32 @cli_lock_load(ptr %path_u8, ptr %lf) minsize optsize nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   %jc = alloca %struct.LmlJsonCursor, align 8
@@ -1133,7 +1133,7 @@ fail_free:
   ret i32 0
 }
 
-define dso_local i32 @cli_lock_save(ptr %path_u8, ptr %lf) minsize optsize {
+define dso_local i32 @cli_lock_save(ptr %path_u8, ptr %lf) minsize optsize nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %buf)
@@ -1216,7 +1216,7 @@ finish:
 ; Recursive Dependency Resolver (path:, github:, git:)
 ; ============================================================================
 
-define dso_local void @cli_resolved_init(ptr %res) minsize optsize {
+define dso_local void @cli_resolved_init(ptr %res) minsize optsize nounwind {
 entry:
   %p0 = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 0
   %p1 = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 1
@@ -1229,7 +1229,7 @@ entry:
   ret void
 }
 
-define dso_local void @cli_resolved_free(ptr %res) minsize optsize {
+define dso_local void @cli_resolved_free(ptr %res) minsize optsize nounwind {
 entry:
   %p0 = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 0
   %p1 = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 1
@@ -1243,7 +1243,7 @@ entry:
 }
 
 ; Splits "<base>[@<ref>][#<subpath>]" into url/base, ref (default "HEAD"), and subpath (default "").
-define internal void @split_git_spec(ptr %body, ptr %out_base, i32 %base_cap, ptr %out_ref, i32 %ref_cap, ptr %out_sub, i32 %sub_cap) minsize optsize {
+define internal void @split_git_spec(ptr %body, ptr %out_base, i32 %base_cap, ptr %out_ref, i32 %ref_cap, ptr %out_sub, i32 %sub_cap) minsize optsize nounwind {
 entry:
   %tmp = alloca [512 x i8], align 1
   %c0 = call i32 @lml_str_copy(ptr %tmp, i32 512, ptr %body)
@@ -1291,7 +1291,7 @@ copy_base:
   ret void
 }
 
-define internal i32 @resolve_git_dep(ptr %name, ptr %spec, ptr %url, ptr %ref, ptr %subpath, ptr %existing_lock, i32 %update_lock, ptr %out_root, i32 %root_cap, ptr %out_commit, i32 %commit_cap) minsize optsize {
+define internal i32 @resolve_git_dep(ptr %name, ptr %spec, ptr %url, ptr %ref, ptr %subpath, ptr %existing_lock, i32 %update_lock, ptr %out_root, i32 %root_cap, ptr %out_commit, i32 %commit_cap) minsize optsize nounwind {
 entry:
   %prof = alloca [512 x i8], align 1
   %san = alloca [256 x i8], align 1
@@ -1469,7 +1469,7 @@ fail:
   ret i32 0
 }
 
-define internal i32 @pkg_supports_target(ptr %pkg_m, ptr %target_os, ptr %target_arch) minsize optsize {
+define internal i32 @pkg_supports_target(ptr %pkg_m, ptr %target_os, ptr %target_arch) minsize optsize nounwind {
 entry:
   %pair = alloca [64 x i8], align 1
   %pl_p = getelementptr %struct.LmlManifest, ptr %pkg_m, i64 0, i32 18
@@ -1499,7 +1499,7 @@ ret0:
   ret i32 0
 }
 
-define internal i32 @resolve_one_dep(ptr %decl_dir, ptr %dep_name, ptr %spec, ptr %target_os, ptr %target_arch, ptr %existing_lock, i32 %update_lock, ptr %out_res) minsize optsize {
+define internal i32 @resolve_one_dep(ptr %decl_dir, ptr %dep_name, ptr %spec, ptr %target_os, ptr %target_arch, ptr %existing_lock, i32 %update_lock, ptr %out_res) minsize optsize nounwind {
 entry:
   %pkg_root = alloca [1024 x i8], align 1
   %pkg_man_path = alloca [1024 x i8], align 1
@@ -1665,7 +1665,7 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_resolve_all(ptr %project_dir, ptr %manifest, ptr %target_os, ptr %target_arch, i32 %include_dev, i32 %update_lock, ptr %out_res) minsize optsize {
+define dso_local i32 @cli_resolve_all(ptr %project_dir, ptr %manifest, ptr %target_os, ptr %target_arch, i32 %include_dev, i32 %update_lock, ptr %out_res) minsize optsize nounwind {
 entry:
   %lock_path = alloca [1024 x i8], align 1
   %existing_lock = alloca %struct.LmlLockFile, align 8

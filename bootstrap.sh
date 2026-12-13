@@ -133,10 +133,10 @@ if [ "$OS" = "Darwin" ]; then
 else
   if command -v ld.lld >/dev/null 2>&1; then
     # shellcheck disable=SC2086
-    ld.lld -static --gc-sections --icf=all --strip-all -e _start -o "$OUT_BIN" $BCS
+    ld.lld -static --gc-sections --icf=all --strip-all -z noseparate-code --build-id=none -e _start -o "$OUT_BIN" $BCS
   else
     # shellcheck disable=SC2086
-    clang -target "$TRIPLE" -nostdlib -static -flto -Wl,--gc-sections,-s -Wl,-e,_start -o "$OUT_BIN" $BCS
+    clang -target "$TRIPLE" -nostdlib -static -Oz -flto -Wl,--gc-sections,-s,-z,noseparate-code,--build-id=none -Wl,-e,_start -o "$OUT_BIN" $BCS
   fi
 
   # Zero-libc verification

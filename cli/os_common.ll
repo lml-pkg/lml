@@ -35,7 +35,7 @@ declare void @lml_stderr_write(ptr, i32)
 ; Dynamic String List (LmlStrList)
 ; ============================================================================
 
-define dso_local void @cli_slist_init(ptr %list) minsize optsize {
+define dso_local void @cli_slist_init(ptr %list) minsize optsize nounwind {
 entry:
   %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
   %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
@@ -46,7 +46,7 @@ entry:
   ret void
 }
 
-define dso_local void @cli_slist_free(ptr %list) minsize optsize {
+define dso_local void @cli_slist_free(ptr %list) minsize optsize nounwind {
 entry:
   %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
   %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
@@ -74,7 +74,7 @@ done:
   ret void
 }
 
-define dso_local i32 @cli_slist_push(ptr %list, ptr %str_u8) minsize optsize {
+define dso_local i32 @cli_slist_push(ptr %list, ptr %str_u8) minsize optsize nounwind {
 entry:
   %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
   %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
@@ -117,7 +117,7 @@ fail:
   ret i32 0
 }
 
-define dso_local ptr @cli_slist_get(ptr %list, i32 %idx) minsize optsize {
+define dso_local ptr @cli_slist_get(ptr %list, i32 %idx) minsize optsize nounwind {
 entry:
   %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
   %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
@@ -136,7 +136,7 @@ ret_null:
   ret ptr null
 }
 
-define dso_local i32 @cli_slist_contains(ptr %list, ptr %str_u8, i32 %icase) minsize optsize {
+define dso_local i32 @cli_slist_contains(ptr %list, ptr %str_u8, i32 %icase) minsize optsize nounwind {
 entry:
   %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
   %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
@@ -171,7 +171,7 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_slist_push_unique(ptr %list, ptr %str_u8, i32 %icase) minsize optsize {
+define dso_local i32 @cli_slist_push_unique(ptr %list, ptr %str_u8, i32 %icase) minsize optsize nounwind {
 entry:
   %has = call i32 @cli_slist_contains(ptr %list, ptr %str_u8, i32 %icase)
   %is_has = icmp ne i32 %has, 0
@@ -187,27 +187,27 @@ ret1:
 ; Console Output (UTF-8 via lml/core)
 ; ============================================================================
 
-define dso_local void @cli_out_n(ptr %s, i32 %len) minsize optsize {
+define dso_local void @cli_out_n(ptr %s, i32 %len) minsize optsize nounwind {
 entry:
   call void @lml_stdout_write(ptr %s, i32 %len)
   ret void
 }
 
-define dso_local void @cli_out(ptr %s) minsize optsize {
+define dso_local void @cli_out(ptr %s) minsize optsize nounwind {
 entry:
   %n = call i32 @lml_str_len(ptr %s)
   call void @lml_stdout_write(ptr %s, i32 %n)
   ret void
 }
 
-define dso_local void @cli_err(ptr %s) minsize optsize {
+define dso_local void @cli_err(ptr %s) minsize optsize nounwind {
 entry:
   %n = call i32 @lml_str_len(ptr %s)
   call void @lml_stderr_write(ptr %s, i32 %n)
   ret void
 }
 
-define dso_local void @cli_out_u32(i32 %v) minsize optsize {
+define dso_local void @cli_out_u32(i32 %v) minsize optsize nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %buf)
@@ -225,7 +225,7 @@ entry:
 ; OS-Neutral Path Utilities & Command-Line Tokenizer
 ; ============================================================================
 
-define dso_local void @cli_path_basename(ptr %path, ptr %out, i32 %cap) minsize optsize {
+define dso_local void @cli_path_basename(ptr %path, ptr %out, i32 %cap) minsize optsize nounwind {
 entry:
   %len = call i32 @lml_str_len(ptr %path)
   br label %scan
@@ -250,7 +250,7 @@ copy_from:
   ret void
 }
 
-define dso_local void @cli_path_stem(ptr %path, ptr %out, i32 %cap) minsize optsize {
+define dso_local void @cli_path_stem(ptr %path, ptr %out, i32 %cap) minsize optsize nounwind {
 entry:
   call void @cli_path_basename(ptr %path, ptr %out, i32 %cap)
   %len = call i32 @lml_str_len(ptr %out)
@@ -274,7 +274,7 @@ done:
 }
 
 ; Sanitizes arbitrary string/path into safe filename token (alnum, '-', '_' only)
-define dso_local void @cli_path_sanitize_id(ptr %src, ptr %out, i32 %cap) minsize optsize {
+define dso_local void @cli_path_sanitize_id(ptr %src, ptr %out, i32 %cap) minsize optsize nounwind {
 entry:
   %lim = sub i32 %cap, 1
   %bad = icmp sle i32 %lim, 0
@@ -319,7 +319,7 @@ done:
   ret void
 }
 
-define dso_local i32 @cli_should_skip_dir(ptr %name) minsize optsize {
+define dso_local i32 @cli_should_skip_dir(ptr %name) minsize optsize nounwind {
 entry:
   %s1 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_git)
   %s2 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_build)
@@ -336,7 +336,7 @@ entry:
 }
 
 ; Splits a UTF-8 command line string respecting double quotes into out_args.
-define dso_local void @cli_split_cmdline(ptr %cmdline_u8, ptr %out_args) minsize optsize {
+define dso_local void @cli_split_cmdline(ptr %cmdline_u8, ptr %out_args) minsize optsize nounwind {
 entry:
   %tok = alloca %struct.LmlByteBuf, align 8
   call void @cli_slist_init(ptr %out_args)
