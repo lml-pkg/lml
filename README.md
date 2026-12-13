@@ -39,7 +39,7 @@ lml init [name] [--windows]                   Scaffold a new project
 lml add <name> <spec> [--dev]                 Add dependency (path: / github: / git:)
 lml remove <name> [--dev]                     Remove dependency
 lml install [--update]                        Resolve dependencies & update lml.lock
-lml build [--target <t>|--debug|--rebuild|--no-check|-o <path>]
+lml build [--target <t>|--opt <Oz|O2|O3>|--cpu <c>|--native|--debug|--rebuild|--no-check|-o <path>]
                                               Incremental LTO build + runtime check
 lml test                                      Build & run unit tests
 lml lint [path]                               Check float exactness & entry-only allocas

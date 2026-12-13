@@ -5,6 +5,15 @@
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 %struct.LmlStrList = type { ptr, i32, i32 }
+%struct.LmlManifest = type {
+  [128 x i8], [64 x i8], [64 x i8], [32 x i8], [260 x i8], [260 x i8],
+  i32, i32,
+  %struct.LmlStrList, %struct.LmlStrList, %struct.LmlStrList, %struct.LmlStrList,
+  ptr, i32, i32,
+  ptr, i32, i32,
+  %struct.LmlStrList,
+  [16 x i8], [64 x i8]
+}
 
 ; lml/test
 declare void @lml_test_reset()
@@ -27,6 +36,11 @@ declare void @cli_path_stem(ptr, ptr, i32)
 declare void @cli_path_sanitize_id(ptr, ptr, i32)
 declare i32 @cli_lint_buffer(ptr, ptr, i32, i32)
 declare void @cli_decls_extract_buffer(ptr, i32, ptr, ptr, ptr)
+declare i32 @cli_write_file(ptr, ptr, i32)
+declare i32 @cli_delete_file(ptr)
+declare i32 @cli_manifest_load(ptr, ptr, ptr, ptr)
+declare i32 @cli_manifest_save(ptr, ptr)
+declare void @cli_manifest_free(ptr)
 
 ; Platform-specific CLI OS backend tests (tests/test_win.ll or tests/test_linux.ll)
 declare void @test_platform_extra()
@@ -34,6 +48,11 @@ declare void @test_platform_extra()
 @t_cli_pth = private unnamed_addr constant [19 x i8] c"cli/path_and_slist\00", align 1
 @t_cli_lnt = private unnamed_addr constant [22 x i8] c"cli/lint_float_alloca\00", align 1
 @t_cli_dcl = private unnamed_addr constant [20 x i8] c"cli/decls_extractor\00", align 1
+@t_cli_man = private unnamed_addr constant [21 x i8] c"cli/manifest_opt_cpu\00", align 1
+@d_man_f = private unnamed_addr constant [23 x i8] c"build/lml_man_test.tmp\00", align 1
+@d_man_json = private unnamed_addr constant [44 x i8] c"{\22name\22:\22p\22,\22optLevel\22:\22O3\22,\22cpu\22:\22native\22}\00", align 1
+@d_o3 = private unnamed_addr constant [3 x i8] c"O3\00", align 1
+@d_nat = private unnamed_addr constant [7 x i8] c"native\00", align 1
 
 @d_path_in = private unnamed_addr constant [21 x i8] c"C:\\foo\\bar\\hello.ll\00\00", align 1
 @d_base_ex = private unnamed_addr constant [9 x i8] c"hello.ll\00", align 1
@@ -60,6 +79,8 @@ entry:
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8
   %decls = alloca %struct.LmlByteBuf, align 8
+  %man1 = alloca %struct.LmlManifest, align 8
+  %man2 = alloca %struct.LmlManifest, align 8
 
   call void @cli_path_basename(ptr @d_path_in, ptr %base, i32 64)
   call void @cli_path_stem(ptr @d_path_in, ptr %stem, i32 64)
@@ -120,6 +141,31 @@ entry:
   call void @cli_slist_free(ptr %seen)
   call void @lml_buf_free(ptr %types)
   call void @lml_buf_free(ptr %decls)
+
+  %mw = call i32 @cli_write_file(ptr @d_man_f, ptr @d_man_json, i32 43)
+  %ml1 = call i32 @cli_manifest_load(ptr @d_man_f, ptr null, ptr null, ptr %man1)
+  %ms = call i32 @cli_manifest_save(ptr @d_man_f, ptr %man1)
+  %ml2 = call i32 @cli_manifest_load(ptr @d_man_f, ptr null, ptr null, ptr %man2)
+  %md = call i32 @cli_delete_file(ptr @d_man_f)
+  %m2_opt = getelementptr %struct.LmlManifest, ptr %man2, i64 0, i32 19
+  %m2_cpu = getelementptr %struct.LmlManifest, ptr %man2, i64 0, i32 20
+  %me_o = call i32 @lml_str_eq(ptr %m2_opt, ptr @d_o3)
+  %me_c = call i32 @lml_str_eq(ptr %m2_cpu, ptr @d_nat)
+  call void @cli_manifest_free(ptr %man1)
+  call void @cli_manifest_free(ptr %man2)
+  %m1 = icmp ne i32 %mw, 0
+  %m2 = icmp ne i32 %ml1, 0
+  %m3 = icmp ne i32 %ms, 0
+  %m4 = icmp ne i32 %ml2, 0
+  %m5 = icmp ne i32 %me_o, 0
+  %m6 = icmp ne i32 %me_c, 0
+  %ma = and i1 %m1, %m2
+  %mb = and i1 %m3, %m4
+  %mc = and i1 %m5, %m6
+  %mab = and i1 %ma, %mb
+  %mok = and i1 %mab, %mc
+  %moki = zext i1 %mok to i32
+  call void @lml_test_record(ptr @t_cli_man, i32 %moki)
   ret void
 }
 

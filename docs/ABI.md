@@ -26,7 +26,7 @@ Set `"allowCrt": true` in `lml.json` (or pass `--no-check`) only when intentiona
 
 ### Project Manifest (`lml.json`)
 
-Top-level fields apply to all targets; optional `"platforms"` restricts supported OSes (`"windows"`, `"linux"`, `"macos"`), and optional `"targets"` merges OS (`"windows"`, `"linux"`, `"macos"`) or OS-arch (`"windows-x86_64"`, `"windows-aarch64"`, `"linux-x86_64"`, `"linux-aarch64"`, `"macos-aarch64"`, `"macos-x86_64"`) overrides (`sources`, `testSources`, `testExclude`, `libs`, `winLibs`, `entry`, `out`, `rc`, `subsystem`, `dependencies`, `devDependencies`).
+Top-level fields apply to all targets; optional `"platforms"` restricts supported OSes (`"windows"`, `"linux"`, `"macos"`), optional `"optLevel"` (`"Oz"` default, `"O0"`, `"O1"`, `"O2"`, `"O3"`) and `"cpu"` (`"native"` or a Clang `-march`/`-mcpu` target) control code generation, and optional `"targets"` merges OS (`"windows"`, `"linux"`, `"macos"`) or OS-arch (`"windows-x86_64"`, `"windows-aarch64"`, `"linux-x86_64"`, `"linux-aarch64"`, `"macos-aarch64"`, `"macos-x86_64"`) overrides (`sources`, `testSources`, `testExclude`, `libs`, `winLibs`, `entry`, `out`, `optLevel`, `cpu`, `rc`, `subsystem`, `dependencies`, `devDependencies`).
 
 ```json
 {

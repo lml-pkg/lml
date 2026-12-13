@@ -8,20 +8,21 @@
 ; Dependency key/spec pair (640 bytes)
 %struct.LmlDep = type { [128 x i8], [512 x i8] }
 
-; Project or package manifest (928 bytes)
+; Project or package manifest (1008 bytes)
 ; 0: name, 1: version, 2: entry, 3: subsystem, 4: rc, 5: out,
 ; 6: allow_crt, 7: is_pkg,
 ; 8: sources, 9: test_sources, 10: test_exclude, 11: libs (winLibs/libs),
 ; 12: deps, 13: dep_len, 14: dep_cap,
 ; 15: dev_deps, 16: dev_dep_len, 17: dev_dep_cap,
-; 18: platforms
+; 18: platforms, 19: opt_level, 20: cpu
 %struct.LmlManifest = type {
   [128 x i8], [64 x i8], [64 x i8], [32 x i8], [260 x i8], [260 x i8],
   i32, i32,
   %struct.LmlStrList, %struct.LmlStrList, %struct.LmlStrList, %struct.LmlStrList,
   ptr, i32, i32,
   ptr, i32, i32,
-  %struct.LmlStrList
+  %struct.LmlStrList,
+  [16 x i8], [64 x i8]
 }
 
 ; Lockfile entry (1216 bytes): 0: name, 1: spec, 2: commit, 3: path
@@ -87,6 +88,8 @@ declare i32 @cli_find_tool(ptr, ptr, i32)
 @k_subsystem = private unnamed_addr constant [10 x i8] c"subsystem\00", align 1
 @k_rc = private unnamed_addr constant [3 x i8] c"rc\00", align 1
 @k_out = private unnamed_addr constant [4 x i8] c"out\00", align 1
+@k_opt_level = private unnamed_addr constant [9 x i8] c"optLevel\00", align 1
+@k_cpu = private unnamed_addr constant [4 x i8] c"cpu\00", align 1
 @k_allow_crt = private unnamed_addr constant [9 x i8] c"allowCrt\00", align 1
 @k_sources = private unnamed_addr constant [8 x i8] c"sources\00", align 1
 @k_test_sources = private unnamed_addr constant [12 x i8] c"testSources\00", align 1
@@ -158,7 +161,7 @@ declare i32 @cli_find_tool(ptr, ptr, i32)
 
 define dso_local void @cli_manifest_init(ptr %m) minsize optsize nounwind {
 entry:
-  %z = call ptr @memset(ptr %m, i32 0, i64 928)
+  %z = call ptr @memset(ptr %m, i32 0, i64 1008)
   ret void
 }
 
@@ -518,10 +521,26 @@ do_rc:
 chk_out:
   %m_out = call i32 @lml_str_eq(ptr %key, ptr @k_out)
   %is_out = icmp ne i32 %m_out, 0
-  br i1 %is_out, label %do_out, label %chk_crt
+  br i1 %is_out, label %do_out, label %chk_opt
 do_out:
   %f5 = getelementptr %struct.LmlManifest, ptr %out_m, i64 0, i32 5
   %r5 = call i32 @lml_json_parse_string_cstr(ptr %jc, ptr %f5, i32 260)
+  br label %after_val
+chk_opt:
+  %m_opt = call i32 @lml_str_eq(ptr %key, ptr @k_opt_level)
+  %is_opt = icmp ne i32 %m_opt, 0
+  br i1 %is_opt, label %do_opt, label %chk_cpu
+do_opt:
+  %f19 = getelementptr %struct.LmlManifest, ptr %out_m, i64 0, i32 19
+  %r19 = call i32 @lml_json_parse_string_cstr(ptr %jc, ptr %f19, i32 16)
+  br label %after_val
+chk_cpu:
+  %m_cpu = call i32 @lml_str_eq(ptr %key, ptr @k_cpu)
+  %is_cpu = icmp ne i32 %m_cpu, 0
+  br i1 %is_cpu, label %do_cpu, label %chk_crt
+do_cpu:
+  %f20 = getelementptr %struct.LmlManifest, ptr %out_m, i64 0, i32 20
+  %r20 = call i32 @lml_json_parse_string_cstr(ptr %jc, ptr %f20, i32 64)
   br label %after_val
 chk_crt:
   %m_crt = call i32 @lml_str_eq(ptr %key, ptr @k_allow_crt)
@@ -615,7 +634,8 @@ do_skip:
   br label %after_val
 after_val:
   %vok = phi i32 [ %r0, %do_name ], [ %r1, %do_ver ], [ %r2, %do_ent ], [ %r3, %do_sub ],
-                 [ %r4, %do_rc ], [ %r5, %do_out ], [ %r6, %do_crt ], [ %r8, %do_src ],
+                 [ %r4, %do_rc ], [ %r5, %do_out ], [ %r19, %do_opt ], [ %r20, %do_cpu ],
+                 [ %r6, %do_crt ], [ %r8, %do_src ],
                  [ %r9, %do_tsrc ], [ %r10, %do_texc ], [ %r11, %do_libs ], [ %r18, %do_plats ],
                  [ %rtg, %do_tgts ], [ %r12, %do_deps ], [ %r15, %do_ddeps ], [ %rs, %do_skip ]
   %bad_v = icmp eq i32 %vok, 0
@@ -807,6 +827,8 @@ entry:
   %f3 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 3
   %f4 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 4
   %f5 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 5
+  %f19 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 19
+  %f20 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 20
   %f6p = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 6
   %f8 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 8
   %f9 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 9
@@ -823,6 +845,8 @@ entry:
   call void @emit_j_kv_str(ptr %buf, ptr %first, ptr @k_entry, ptr %f2)
   call void @emit_j_kv_str(ptr %buf, ptr %first, ptr @k_rc, ptr %f4)
   call void @emit_j_kv_str(ptr %buf, ptr %first, ptr @k_out, ptr %f5)
+  call void @emit_j_kv_str(ptr %buf, ptr %first, ptr @k_opt_level, ptr %f19)
+  call void @emit_j_kv_str(ptr %buf, ptr %first, ptr @k_cpu, ptr %f20)
 
   %ac = load i32, ptr %f6p, align 4
   %has_ac = icmp ne i32 %ac, 0
