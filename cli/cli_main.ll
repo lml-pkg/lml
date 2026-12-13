@@ -214,6 +214,7 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @elf_out = private unnamed_addr constant [6 x i8] c" -o \22\00", align 1
 @elf_cl_static = private unnamed_addr constant [25 x i8] c" -nostdlib -static -flto\00", align 1
 @elf_cl_dyn = private unnamed_addr constant [7 x i8] c" -flto\00", align 1
+@elf_fuse_lld = private unnamed_addr constant [14 x i8] c" -fuse-ld=lld\00", align 1
 @elf_cl_gc = private unnamed_addr constant [69 x i8] c" -Wl,--gc-sections -Wl,-s -Wl,-z,noseparate-code -Wl,--build-id=none\00", align 1
 @elf_cl_dyn_gc = private unnamed_addr constant [113 x i8] c" -Wl,--gc-sections -Wl,-s -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,--as-needed -Wl,-z,pack-relative-relocs\00", align 1
 @mac_nostdlib = private unnamed_addr constant [11 x i8] c" -nostdlib\00", align 1
@@ -1118,7 +1119,15 @@ elf_clang_flags:
   %ecf1 = call i32 @lml_buf_push_cstr(ptr %cmd, ptr @cf_tgt)
   %ecf2 = call i32 @lml_buf_push_cstr(ptr %cmd, ptr %target_triple)
   call void @push_cpu_flag(ptr %cmd, ptr %target_arch, ptr %cpu_opt)
-  %is_edyn = icmp eq i32 %elf_mode, 2
+  %em_kind = and i32 %elf_mode, 3
+  %em_lld_bit = and i32 %elf_mode, 4
+  %use_flld = icmp ne i32 %em_lld_bit, 0
+  br i1 %use_flld, label %elf_cl_add_lld, label %elf_cl_base
+elf_cl_add_lld:
+  %ecf_lld = call i32 @lml_buf_push_cstr(ptr %cmd, ptr @elf_fuse_lld)
+  br label %elf_cl_base
+elf_cl_base:
+  %is_edyn = icmp eq i32 %em_kind, 2
   %ec_base = select i1 %is_edyn, ptr @elf_cl_dyn, ptr @elf_cl_static
   %ecf3 = call i32 @lml_buf_push_cstr(ptr %cmd, ptr %ec_base)
   br i1 %is_rel, label %elf_cl_add_opt, label %elf_cl_ent_chk
@@ -1695,8 +1704,10 @@ mk_out_dir:
   %hlld_b = icmp ne i32 %hlld, 0
   %no_cpu = xor i1 %has_cpu, true
   %can_lld = and i1 %hlld_b, %no_cpu
-  %elf_st_mode = select i1 %can_lld, i32 0, i32 1
-  %elf_mode = select i1 %is_lin_dyn, i32 2, i32 %elf_st_mode
+  %elf_st_cl = select i1 %hlld_b, i32 5, i32 1
+  %elf_st_mode = select i1 %can_lld, i32 0, i32 %elf_st_cl
+  %elf_dyn_mode = select i1 %hlld_b, i32 6, i32 2
+  %elf_mode = select i1 %is_lin_dyn, i32 %elf_dyn_mode, i32 %elf_st_mode
   %use_cl_lin = icmp ne i32 %elf_mode, 0
   %pick_cl = and i1 %is_lin_t, %use_cl_lin
   %use_lnk = select i1 %pick_cl, ptr %clang_exe, ptr %lld_exe
@@ -2003,7 +2014,8 @@ do_lk_test:
   %thlld = load i32, ptr %has_lld_v, align 4
   %thlld_b = icmp ne i32 %thlld, 0
   %telf_st = select i1 %thlld_b, i32 0, i32 1
-  %telf_mode = select i1 %tis_lin_dyn, i32 2, i32 %telf_st
+  %telf_dyn = select i1 %thlld_b, i32 6, i32 2
+  %telf_mode = select i1 %tis_lin_dyn, i32 %telf_dyn, i32 %telf_st
   %tuse_cl = icmp ne i32 %telf_mode, 0
   %tpick_cl = and i1 %is_lin, %tuse_cl
   %tuse_lnk = select i1 %tpick_cl, ptr %clang_exe, ptr %lld_exe
