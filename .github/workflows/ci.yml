@@ -137,8 +137,8 @@ jobs:
           "$LML" test
           "$LML" clean
 
-          if "$LML" add lml/win github:lml-pkg/lml-std@main#win 2>err.txt; then
-            echo "ERROR: expected lml add lml/win to fail on Linux!"
+          if "$LML" add lml-ext/win github:lml-pkg/lml-ext@main#win 2>err.txt; then
+            echo "ERROR: expected lml add lml-ext/win to fail on Linux!"
             exit 1
           fi
           cat err.txt
@@ -199,8 +199,8 @@ jobs:
           "$LML" test
           "$LML" clean
 
-          if "$LML" add lml/win github:lml-pkg/lml-std@main#win 2>err.txt; then
-            echo "ERROR: expected lml add lml/win to fail on macOS!"
+          if "$LML" add lml-ext/win github:lml-pkg/lml-ext@main#win 2>err.txt; then
+            echo "ERROR: expected lml add lml-ext/win to fail on macOS!"
             exit 1
           fi
           cat err.txt
