@@ -82,11 +82,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "lml test failed" }
             & $lml clean
             if ($LASTEXITCODE -ne 0) { throw "lml clean failed" }
+            $PSNativeCommandUseErrorActionPreference = $false
             & $lml build --unknown-flag 2>$null
             if ($LASTEXITCODE -eq 0) { throw "expected unknown flag to fail" }
+            $global:LASTEXITCODE = 0
           } finally {
             Pop-Location
           }
+          exit 0
 
   linux:
     runs-on: ubuntu-latest
