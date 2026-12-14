@@ -16,7 +16,7 @@ declare i32 @cli_slist_push(ptr, ptr)
 declare ptr @cli_host_os()
 declare i32 @cli_get_pid()
 declare i32 @cli_get_cwd(ptr, i32)
-declare void @cli_path_join(ptr, ptr, ptr, i32)
+declare i32 @cli_path_join(ptr, ptr, ptr, i32)
 declare i32 @cli_file_exists(ptr)
 declare i32 @cli_is_symlink(ptr)
 declare i64 @cli_file_mtime(ptr)
@@ -55,12 +55,20 @@ entry:
   %pid = call i32 @cli_get_pid()
   %clen = call i32 @cli_get_cwd(ptr %cwd, i32 512)
   %c0 = load i8, ptr %cwd, align 1
-  call void @cli_path_join(ptr @d_p_base, ptr @d_p_rel, ptr %joined, i32 128)
+  %pj = call i32 @cli_path_join(ptr @d_p_base, ptr @d_p_rel, ptr %joined, i32 128)
+  %pj_trunc = call i32 @cli_path_join(ptr @d_p_base, ptr @d_p_rel, ptr %joined, i32 4)
+  %pj2 = call i32 @cli_path_join(ptr @d_p_base, ptr @d_p_rel, ptr %joined, i32 128)
   %p_eq = call i32 @lml_str_eq(ptr %joined, ptr @d_p_exp)
   %o1 = icmp ne i32 %os_eq, 0
   %o2 = icmp sgt i32 %clen, 0
   %o3 = icmp eq i8 %c0, 47
-  %o4 = icmp ne i32 %p_eq, 0
+  %o4a = icmp ne i32 %p_eq, 0
+  %o4b = icmp ne i32 %pj, 0
+  %o4c = icmp eq i32 %pj_trunc, 0
+  %o4d = icmp ne i32 %pj2, 0
+  %o4x = and i1 %o4a, %o4b
+  %o4y = and i1 %o4c, %o4d
+  %o4 = and i1 %o4x, %o4y
   %o5 = icmp sgt i32 %pid, 0
   %oa = and i1 %o1, %o2
   %ob = and i1 %o3, %o4

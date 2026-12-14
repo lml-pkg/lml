@@ -11,7 +11,7 @@ declare i32 @lml_str_eq(ptr, ptr)
 declare ptr @cli_host_os()
 declare i32 @cli_get_pid()
 declare i32 @cli_get_cwd(ptr, i32)
-declare void @cli_path_join(ptr, ptr, ptr, i32)
+declare i32 @cli_path_join(ptr, ptr, ptr, i32)
 declare void @cli_path_dirname(ptr, ptr, i32)
 declare i32 @cli_file_exists(ptr)
 declare i32 @cli_is_symlink(ptr)
@@ -46,7 +46,7 @@ entry:
   %os_eq = call i32 @lml_str_eq(ptr %hos, ptr @d_windows)
   %pid = call i32 @cli_get_pid()
   %clen = call i32 @cli_get_cwd(ptr %cwd, i32 512)
-  call void @cli_path_join(ptr @d_p_base, ptr @d_p_rel, ptr %joined, i32 128)
+  %pj = call i32 @cli_path_join(ptr @d_p_base, ptr @d_p_rel, ptr %joined, i32 128)
   %p_eq = call i32 @lml_str_eq(ptr %joined, ptr @d_p_exp)
   call void @cli_path_dirname(ptr @d_short1, ptr %dn1, i32 32)
   call void @cli_path_dirname(ptr @d_short2, ptr %dn2, i32 32)
@@ -54,7 +54,9 @@ entry:
   %de2 = call i32 @lml_str_eq(ptr %dn2, ptr @d_dot)
   %o1 = icmp ne i32 %os_eq, 0
   %o2 = icmp sgt i32 %clen, 2
-  %o3 = icmp ne i32 %p_eq, 0
+  %o3a = icmp ne i32 %p_eq, 0
+  %o3b = icmp ne i32 %pj, 0
+  %o3 = and i1 %o3a, %o3b
   %o4 = icmp sgt i32 %pid, 0
   %o5 = icmp ne i32 %de1, 0
   %o6 = icmp ne i32 %de2, 0

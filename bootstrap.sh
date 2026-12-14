@@ -130,10 +130,32 @@ if [ "$OS" = "Darwin" ]; then
   if [ -z "$MACOS_SDK" ] && command -v xcrun >/dev/null 2>&1; then
     MACOS_SDK=$(xcrun --show-sdk-path 2>/dev/null || true)
   fi
-  if [ -n "$MACOS_SDK" ]; then
-    clang -target "$TRIPLE" -isysroot "$MACOS_SDK" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
+  CLANG_PATH=$(command -v clang)
+  CLANG_DIR=$(dirname -- "$CLANG_PATH")
+  LLVM_LINK=""
+  if [ -x "$CLANG_DIR/llvm-link" ]; then
+    LLVM_LINK="$CLANG_DIR/llvm-link"
+  elif command -v llvm-link >/dev/null 2>&1; then
+    LLVM_LINK=$(command -v llvm-link)
+  fi
+  if [ -n "$LLVM_LINK" ]; then
+    COMB_BC="$OBJ_DIR/combined.bc"
+    COMB_O="$OBJ_DIR/combined.o"
+    "$LLVM_LINK" -o "$COMB_BC" "$@"
+    clang -target "$TRIPLE" -Oz -fno-stack-protector -Wno-override-module -c "$COMB_BC" -o "$COMB_O"
+    rm -f "$COMB_BC"
+    if [ -n "$MACOS_SDK" ]; then
+      clang -target "$TRIPLE" -isysroot "$MACOS_SDK" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$COMB_O" -lSystem
+    else
+      clang -target "$TRIPLE" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$COMB_O" -lSystem
+    fi
+    rm -f "$COMB_O"
   else
-    clang -target "$TRIPLE" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
+    if [ -n "$MACOS_SDK" ]; then
+      clang -target "$TRIPLE" -Oz -isysroot "$MACOS_SDK" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
+    else
+      clang -target "$TRIPLE" -Oz -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
+    fi
   fi
 
   # Fail-closed libSystem.B.dylib-only verification

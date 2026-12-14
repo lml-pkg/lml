@@ -34,3 +34,10 @@ entry:
   %p = trunc i64 %r to i32
   ret i32 %p
 }
+
+define dso_local i64 @cli_linux_clear_cloexec(i64 %fd) minsize optsize nounwind {
+entry:
+  ; __NR_fcntl = 25 on aarch64, F_SETFD = 2, flags = 0
+  %r = call i64 asm sideeffect "svc #0", "={x0},{x8},{x0},{x1},{x2},~{memory}"(i64 25, i64 %fd, i64 2, i64 0)
+  ret i64 %r
+}

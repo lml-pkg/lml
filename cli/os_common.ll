@@ -90,6 +90,9 @@ entry:
   %full = icmp sge i32 %len, %cap
   br i1 %full, label %grow, label %dup_str
 grow:
+  %too_big = icmp sge i32 %cap, 536870912
+  br i1 %too_big, label %fail, label %do_grow
+do_grow:
   %has_cap = icmp sgt i32 %cap, 0
   %c2 = shl i32 %cap, 1
   %ncap = select i1 %has_cap, i32 %c2, i32 8
@@ -105,6 +108,11 @@ save_grow:
 dup_str:
   %arr = phi ptr [ %items, %entry ], [ %nitems, %save_grow ]
   %slen = call i32 @lml_str_len(ptr %str_u8)
+  %s_neg = icmp slt i32 %slen, 0
+  %s_max = icmp sge i32 %slen, 2147483647
+  %s_bad = or i1 %s_neg, %s_max
+  br i1 %s_bad, label %fail, label %alloc_str
+alloc_str:
   %s1 = add i32 %slen, 1
   %s64 = zext i32 %s1 to i64
   %cp = call ptr @lml_alloc_zero(i64 %s64)
@@ -141,7 +149,7 @@ ret_null:
   ret ptr null
 }
 
-define dso_local i32 @cli_slist_contains(ptr captures(none) %list, ptr captures(none) %str_u8, i32 %icase) minsize optsize nounwind memory(read) {
+define dso_local i32 @cli_slist_contains(ptr captures(none) %list, ptr captures(address_is_null) %str_u8, i32 %icase) minsize optsize nounwind memory(read) {
 entry:
   %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
   %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
@@ -259,7 +267,7 @@ emit:
 ; 64-bit Non-Cryptographic Hash (FNV-1a + SplitMix64 finalizer)
 ; ============================================================================
 
-define dso_local i64 @cli_hash64(ptr captures(none) %data, i32 %len) minsize optsize nounwind memory(read) {
+define dso_local i64 @cli_hash64(ptr captures(address_is_null) %data, i32 %len) minsize optsize nounwind memory(read) {
 entry:
   %ok = icmp sgt i32 %len, 0
   %nonnull = icmp ne ptr %data, null
@@ -290,7 +298,7 @@ fin:
   ret i64 %res
 }
 
-define dso_local i64 @cli_hash_cstr(ptr captures(none) %s) minsize optsize nounwind memory(read) {
+define dso_local i64 @cli_hash_cstr(ptr captures(address_is_null) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %empty, label %go
@@ -442,7 +450,7 @@ done:
   ret void
 }
 
-define dso_local i32 @cli_should_skip_dir(ptr captures(none) %name) minsize optsize nounwind memory(read) {
+define dso_local i32 @cli_should_skip_dir(ptr captures(address_is_null) %name) minsize optsize nounwind memory(read) {
 entry:
   %s1 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_git)
   %s2 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_build)
@@ -657,25 +665,45 @@ bs_chk_qt:
 bs_before_qt:
   %half = lshr i32 %nb, 1
   %pr_h = call i32 @buf_push_rep(ptr %tok, i8 92, i32 %half)
+  %pr_h_ok = icmp ne i32 %pr_h, 0
+  br i1 %pr_h_ok, label %bs_after_rep, label %oom
+bs_after_rep:
   %odd = and i32 %nb, 1
   %is_odd = icmp ne i32 %odd, 0
   %bj_p1 = add i32 %bj, 1
-  br i1 %is_odd, label %bs_lit_qt, label %bs_tog_qt
+  br i1 %is_odd, label %bs_lit_qt, label %handle_quote
 bs_lit_qt:
   %plq = call i32 @lml_buf_push_u8(ptr %tok, i8 34)
-  br label %tstep
-bs_tog_qt:
-  %binv = xor i32 %inq, 1
-  br label %tstep
+  %plq_ok = icmp ne i32 %plq, 0
+  br i1 %plq_ok, label %tstep, label %oom
 bs_plain:
   %pr_p = call i32 @buf_push_rep(ptr %tok, i8 92, i32 %nb)
-  br label %tstep
+  %pr_p_ok = icmp ne i32 %pr_p, 0
+  br i1 %pr_p_ok, label %tstep, label %oom
 chk_q:
   %is_q = icmp eq i8 %jc, 34
-  br i1 %is_q, label %tog_q, label %chk_sp
+  br i1 %is_q, label %handle_quote, label %chk_sp
+handle_quote:
+  ; Modern UCRT CommandLineToArgvW rule: "" inside quotes yields literal '"' and stays in quotes.
+  %qpos = phi i32 [ %bj, %bs_after_rep ], [ %j, %chk_q ]
+  %qnext = add i32 %qpos, 1
+  %in_q_now = icmp ne i32 %inq, 0
+  %has_qnext = icmp slt i32 %qnext, %len
+  %chk_dbl = and i1 %in_q_now, %has_qnext
+  br i1 %chk_dbl, label %chk_dbl_rd, label %tog_q
+chk_dbl_rd:
+  %qn64 = zext i32 %qnext to i64
+  %qnp = getelementptr i8, ptr %cmdline_u8, i64 %qn64
+  %qnc = load i8, ptr %qnp, align 1
+  %is_dbl_q = icmp eq i8 %qnc, 34
+  br i1 %is_dbl_q, label %emit_dbl_q, label %tog_q
+emit_dbl_q:
+  %pdq = call i32 @lml_buf_push_u8(ptr %tok, i8 34)
+  %pdq_ok = icmp ne i32 %pdq, 0
+  %qnext2 = add i32 %qpos, 2
+  br i1 %pdq_ok, label %tstep, label %oom
 tog_q:
   %inv = xor i32 %inq, 1
-  %jq = add i32 %j, 1
   br label %tstep
 chk_sp:
   %not_q = icmp eq i32 %inq, 0
@@ -686,11 +714,12 @@ chk_sp:
   br i1 %stop, label %push_tok, label %push_ch
 push_ch:
   %pb = call i32 @lml_buf_push_u8(ptr %tok, i8 %jc)
+  %pb_ok = icmp ne i32 %pb, 0
   %jc_n = add i32 %j, 1
-  br label %tstep
+  br i1 %pb_ok, label %tstep, label %oom
 tstep:
-  %j_n = phi i32 [ %bj_p1, %bs_lit_qt ], [ %bj_p1, %bs_tog_qt ], [ %bj, %bs_plain ], [ %jq, %tog_q ], [ %jc_n, %push_ch ]
-  %inq_n = phi i32 [ %inq, %bs_lit_qt ], [ %binv, %bs_tog_qt ], [ %inq, %bs_plain ], [ %inv, %tog_q ], [ %inq, %push_ch ]
+  %j_n = phi i32 [ %bj_p1, %bs_lit_qt ], [ %bj, %bs_plain ], [ %qnext2, %emit_dbl_q ], [ %qnext, %tog_q ], [ %jc_n, %push_ch ]
+  %inq_n = phi i32 [ %inq, %bs_lit_qt ], [ %inq, %bs_plain ], [ 1, %emit_dbl_q ], [ %inv, %tog_q ], [ %inq, %push_ch ]
   br label %tloop
 push_tok:
   %tdp = getelementptr %struct.LmlByteBuf, ptr %tok, i64 0, i32 0
@@ -699,15 +728,18 @@ push_tok:
   br i1 %has_ts, label %do_push, label %push_empty
 do_push:
   %ps1 = call i32 @cli_slist_push(ptr %out_args, ptr %ts0)
-  br label %next_tok
+  %ps1_ok = icmp ne i32 %ps1, 0
+  br i1 %ps1_ok, label %next_tok, label %oom
 push_empty:
-  %pe0 = call i32 @lml_buf_push_u8(ptr %tok, i8 0)
-  %ts1 = load ptr, ptr %tdp, align 8
-  %ps2 = call i32 @cli_slist_push(ptr %out_args, ptr %ts1)
-  br label %next_tok
+  %ps2 = call i32 @cli_slist_push(ptr %out_args, ptr @oc_empty)
+  %ps2_ok = icmp ne i32 %ps2, 0
+  br i1 %ps2_ok, label %next_tok, label %oom
 next_tok:
   %i_next = add i32 %j, 0
   br label %loop
+oom:
+  call void @cli_slist_free(ptr %out_args)
+  br label %done
 done:
   call void @lml_buf_free(ptr %tok)
   ret void
@@ -717,6 +749,7 @@ done:
 ; Shared Security Validators, Opt Parser, & Zero-CRT Verifier Parser (C2 / H2 / M5 / M6)
 ; ============================================================================
 
+@oc_empty = private unnamed_addr constant [1 x i8] c"\00", align 1
 @oc_dot = private unnamed_addr constant [2 x i8] c".\00", align 1
 @oc_dotdot = private unnamed_addr constant [3 x i8] c"..\00", align 1
 @oc_framework = private unnamed_addr constant [11 x i8] c"-framework\00", align 1
@@ -767,7 +800,7 @@ entry:
   ret i1 %r
 }
 
-define dso_local i32 @cli_validate_cpu_arg(ptr captures(none) %s) minsize optsize nounwind memory(read) {
+define dso_local i32 @cli_validate_cpu_arg(ptr captures(address_is_null) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %ok, label %chk_len
@@ -812,7 +845,7 @@ bad:
   ret i32 0
 }
 
-define dso_local i32 @cli_validate_entry_sym(ptr captures(none) %s) minsize optsize nounwind memory(read) {
+define dso_local i32 @cli_validate_entry_sym(ptr captures(address_is_null) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %ok, label %chk_emp
@@ -861,7 +894,7 @@ bad:
   ret i32 0
 }
 
-define dso_local i32 @cli_validate_proj_name(ptr captures(none) %s) minsize optsize nounwind memory(read) {
+define dso_local i32 @cli_validate_proj_name(ptr captures(address_is_null) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %bad, label %chk_emp
@@ -905,7 +938,7 @@ bad:
   ret i32 0
 }
 
-define internal i32 @oc_is_valid_dash_l(ptr captures(none) %s) minsize optsize nounwind memory(read) {
+define internal i32 @oc_is_valid_dash_l(ptr captures(address_is_null) %s) minsize optsize nounwind memory(read) {
 entry:
   %len = call i32 @lml_str_len(ptr %s)
   %lo = icmp slt i32 %len, 3
@@ -953,7 +986,7 @@ bad:
   ret i32 0
 }
 
-define internal i32 @oc_is_valid_fw_name(ptr captures(none) %s) minsize optsize nounwind memory(read) {
+define internal i32 @oc_is_valid_fw_name(ptr captures(address_is_null) %s) minsize optsize nounwind memory(read) {
 entry:
   %len = call i32 @lml_str_len(ptr %s)
   %lo = icmp sle i32 %len, 0
@@ -993,7 +1026,7 @@ bad:
   ret i32 0
 }
 
-define internal i32 @oc_is_valid_win_lib(ptr captures(none) %s) minsize optsize nounwind memory(read) {
+define internal i32 @oc_is_valid_win_lib(ptr captures(address_is_null) %s) minsize optsize nounwind memory(read) {
 entry:
   %len = call i32 @lml_str_len(ptr %s)
   %lo = icmp slt i32 %len, 5
@@ -1114,7 +1147,7 @@ bad:
   ret i32 %i
 }
 
-define dso_local i32 @cli_parse_opt_mode(ptr captures(none) %s) minsize optsize nounwind memory(read) {
+define dso_local i32 @cli_parse_opt_mode(ptr captures(address_is_null) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %ret_oz, label %chk_empty
@@ -1156,7 +1189,7 @@ ret_bad:
   ret i32 -1
 }
 
-define internal i32 @oc_reject_if_contains(ptr captures(none) %hay, ptr captures(none) %needle) minsize optsize nounwind memory(read) {
+define internal i32 @oc_reject_if_contains(ptr captures(address_is_null) %hay, ptr captures(address_is_null) %needle) minsize optsize nounwind memory(read) {
 entry:
   %f = call i32 @lml_str_find(ptr %hay, ptr %needle)
   %hit = icmp sge i32 %f, 0
