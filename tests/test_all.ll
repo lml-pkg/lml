@@ -17,7 +17,8 @@
   [16 x i8], [64 x i8],
   %struct.LmlStrList,
   ptr,
-  %struct.LmlStrList, %struct.LmlStrList
+  %struct.LmlStrList, %struct.LmlStrList,
+  [16 x i8], [260 x i8]
 }
 %struct.LmlLockEntry = type { [128 x i8], [512 x i8], [64 x i8], [512 x i8] }
 %struct.LmlLockFile = type { ptr, i32, i32 }
@@ -52,6 +53,8 @@ declare i32 @cli_validate_entry_sym(ptr)
 declare i32 @cli_validate_proj_name(ptr)
 declare i32 @cli_validate_lib_entries(ptr, i32)
 declare i32 @cli_parse_opt_mode(ptr)
+declare i32 @cli_parse_lto_mode(ptr)
+declare i32 @cli_parse_pos_int(ptr)
 declare i32 @cli_verify_zero_crt_output(ptr, i32, i32, i32, i32)
 
 ; cli/os_*.ll
@@ -265,6 +268,23 @@ declare void @test_platform_extra()
 @t_aud_dcl = private unnamed_addr constant [15 x i8] c"audit/decls_v2\00", align 1
 @t_aud_uqp = private unnamed_addr constant [21 x i8] c"audit/url_quote_path\00", align 1
 @t_aud_lkj = private unnamed_addr constant [20 x i8] c"audit/lock_and_json\00", align 1
+@t_opt_lpj = private unnamed_addr constant [21 x i8] c"cli/lto_profile_jobs\00", align 1
+@d_lto_full = private unnamed_addr constant [5 x i8] c"full\00", align 1
+@d_lto_thin = private unnamed_addr constant [5 x i8] c"THIN\00", align 1
+@d_lto_bad = private unnamed_addr constant [5 x i8] c"fast\00", align 1
+@d_j_ok1 = private unnamed_addr constant [2 x i8] c"1\00", align 1
+@d_j_ok16 = private unnamed_addr constant [3 x i8] c"16\00", align 1
+@d_j_bad0 = private unnamed_addr constant [2 x i8] c"0\00", align 1
+@d_j_badn = private unnamed_addr constant [3 x i8] c"-2\00", align 1
+@d_j_bada = private unnamed_addr constant [4 x i8] c"abc\00", align 1
+@d_j_badb = private unnamed_addr constant [7 x i8] c"999999\00", align 1
+@d_lp_f = private unnamed_addr constant [22 x i8] c"build/lml_lp_test.tmp\00", align 1
+@d_lp_json = private unnamed_addr constant [111 x i8] c"{\22name\22:\22lp\22,\22lto\22:\22thin\22,\22profile\22:\22p.afdo\22,\22targets\22:{\22linux-x86_64\22:{\22lto\22:\22full\22,\22profile\22:\22linux.afdo\22}}}\00", align 1
+@d_lp_thin_lo = private unnamed_addr constant [5 x i8] c"thin\00", align 1
+@d_lp_p1 = private unnamed_addr constant [7 x i8] c"p.afdo\00", align 1
+@d_lp_p2 = private unnamed_addr constant [11 x i8] c"linux.afdo\00", align 1
+@d_k_lto = private unnamed_addr constant [6 x i8] c"\22lto\22\00", align 1
+@d_k_profile = private unnamed_addr constant [10 x i8] c"\22profile\22\00", align 1
 @a_ir_h6 = private unnamed_addr constant [100 x i8] c"define { i32, i32 } @f(\0A  ptr nocapture %p) readonly {\0Aentry:\0A  ret { i32, i32 } zeroinitializer\0A}\0A\00", align 1
 @a_ir_m1 = private unnamed_addr constant [82 x i8] c"define void @f() {\0Aentry:\0A  ret void, !readonly !0, !nocapture !1, !x86_mmx !2\0A}\0A\00", align 1
 @a_ir_m2_ag = private unnamed_addr constant [56 x i8] c"attributes #0 = {\0A  nounwind\0A  readonly\0A  argmemonly\0A}\0A\00", align 1
@@ -1148,6 +1168,95 @@ entry:
   ret void
 }
 
+define internal void @test_lto_profile_jobs() minsize optsize nounwind {
+entry:
+  %m1 = alloca %struct.LmlManifest, align 8
+  %m2 = alloca %struct.LmlManifest, align 8
+  %raw = alloca %struct.LmlByteBuf, align 8
+
+  %l0 = call i32 @cli_parse_lto_mode(ptr null)
+  %l1 = call i32 @cli_parse_lto_mode(ptr @d_lto_full)
+  %l2 = call i32 @cli_parse_lto_mode(ptr @d_lto_thin)
+  %l3 = call i32 @cli_parse_lto_mode(ptr @d_lto_bad)
+
+  %j1 = call i32 @cli_parse_pos_int(ptr @d_j_ok1)
+  %j2 = call i32 @cli_parse_pos_int(ptr @d_j_ok16)
+  %j3 = call i32 @cli_parse_pos_int(ptr @d_j_bad0)
+  %j4 = call i32 @cli_parse_pos_int(ptr @d_j_badn)
+  %j5 = call i32 @cli_parse_pos_int(ptr @d_j_bada)
+  %j6 = call i32 @cli_parse_pos_int(ptr @d_j_badb)
+
+  %jlen = call i32 @lml_str_len(ptr @d_lp_json)
+  %wr = call i32 @cli_write_file(ptr @d_lp_f, ptr @d_lp_json, i32 %jlen)
+  %ld1 = call i32 @cli_manifest_load(ptr @d_lp_f, ptr null, ptr null, ptr %m1)
+  %sv = call i32 @cli_manifest_save(ptr @d_lp_f, ptr %m1)
+  call void @lml_buf_init(ptr %raw)
+  %rd = call i32 @cli_read_file(ptr @d_lp_f, ptr %raw)
+  %rdp = getelementptr %struct.LmlByteBuf, ptr %raw, i64 0, i32 0
+  %rstr = load ptr, ptr %rdp, align 8
+  %f_lto = call i32 @lml_str_find(ptr %rstr, ptr @d_k_lto)
+  %f_prf = call i32 @lml_str_find(ptr %rstr, ptr @d_k_profile)
+  call void @lml_buf_free(ptr %raw)
+  %ld2 = call i32 @cli_manifest_load(ptr @d_lp_f, ptr @d_lin, ptr @d_x64, ptr %m2)
+  %del = call i32 @cli_delete_file(ptr @d_lp_f)
+
+  %m1_lto = getelementptr %struct.LmlManifest, ptr %m1, i64 0, i32 25
+  %m1_prf = getelementptr %struct.LmlManifest, ptr %m1, i64 0, i32 26
+  %m2_lto = getelementptr %struct.LmlManifest, ptr %m2, i64 0, i32 25
+  %m2_prf = getelementptr %struct.LmlManifest, ptr %m2, i64 0, i32 26
+  %e_l1 = call i32 @lml_str_eq(ptr %m1_lto, ptr @d_lp_thin_lo)
+  %e_p1 = call i32 @lml_str_eq(ptr %m1_prf, ptr @d_lp_p1)
+  %e_l2 = call i32 @lml_str_eq(ptr %m2_lto, ptr @d_lto_full)
+  %e_p2 = call i32 @lml_str_eq(ptr %m2_prf, ptr @d_lp_p2)
+  call void @cli_manifest_free(ptr %m1)
+  call void @cli_manifest_free(ptr %m2)
+
+  %k0 = icmp eq i32 %l0, 0
+  %k1 = icmp eq i32 %l1, 0
+  %k2 = icmp eq i32 %l2, 1
+  %k3 = icmp eq i32 %l3, -1
+  %k4 = icmp eq i32 %j1, 1
+  %k5 = icmp eq i32 %j2, 16
+  %k6 = icmp eq i32 %j3, -1
+  %k7 = icmp eq i32 %j4, -1
+  %k8 = icmp eq i32 %j5, -1
+  %k9 = icmp eq i32 %j6, -1
+  %k10 = icmp ne i32 %wr, 0
+  %k11 = icmp ne i32 %ld1, 0
+  %k12 = icmp ne i32 %sv, 0
+  %k13 = icmp ne i32 %rd, 0
+  %k14 = icmp sge i32 %f_lto, 0
+  %k15 = icmp sge i32 %f_prf, 0
+  %k16 = icmp ne i32 %ld2, 0
+  %k17 = icmp ne i32 %e_l1, 0
+  %k18 = icmp ne i32 %e_p1, 0
+  %k19 = icmp ne i32 %e_l2, 0
+  %k20 = icmp ne i32 %e_p2, 0
+  %a0 = and i1 %k0, %k1
+  %a1 = and i1 %k2, %k3
+  %a2 = and i1 %k4, %k5
+  %a3 = and i1 %k6, %k7
+  %a4 = and i1 %k8, %k9
+  %a5 = and i1 %k10, %k11
+  %a6 = and i1 %k12, %k13
+  %a7 = and i1 %k14, %k15
+  %a8 = and i1 %k16, %k17
+  %a9 = and i1 %k18, %k19
+  %x0 = and i1 %a0, %a1
+  %x1 = and i1 %a2, %a3
+  %x2 = and i1 %a4, %a5
+  %x3 = and i1 %a6, %a7
+  %x4 = and i1 %a8, %a9
+  %y0 = and i1 %x0, %x1
+  %y1 = and i1 %x2, %x3
+  %y2 = and i1 %x4, %k20
+  %z0 = and i1 %y0, %y1
+  %ok = and i1 %z0, %y2
+  %oki = zext i1 %ok to i32
+  call void @lml_test_record(ptr @t_opt_lpj, i32 %oki)
+  ret void
+}
+
 define dso_local i32 @lml_entry() minsize optsize nounwind {
 entry:
   call void @lml_test_reset()
@@ -1164,6 +1273,7 @@ entry:
   call void @test_audit_decls_v2()
   call void @test_audit_url_quote_path()
   call void @test_audit_lock_and_json()
+  call void @test_lto_profile_jobs()
   call void @test_platform_extra()
   %rc = call i32 @lml_test_finish()
   ret i32 %rc

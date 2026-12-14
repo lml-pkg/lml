@@ -27,10 +27,16 @@ declare i32 @cli_read_file(ptr, ptr)
 declare i32 @cli_delete_file(ptr)
 declare i32 @cli_find_tool(ptr, ptr, i32)
 declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
+declare i32 @cli_supports_parallel()
+declare i32 @cli_cpu_count()
+declare i64 @cli_spawn_argv(ptr, ptr)
+declare i64 @cli_wait_any(ptr)
 
 @t_lin_os = private unnamed_addr constant [20 x i8] c"linux/host_cwd_path\00", align 1
 @t_lin_fs = private unnamed_addr constant [19 x i8] c"linux/fs_roundtrip\00", align 1
 @t_lin_av = private unnamed_addr constant [17 x i8] c"linux/run_argv\00\00\00", align 1
+@t_lin_pr = private unnamed_addr constant [21 x i8] c"linux/parallel_spawn\00", align 1
+@d_tool_true = private unnamed_addr constant [5 x i8] c"true\00", align 1
 
 @d_linux = private unnamed_addr constant [6 x i8] c"linux\00", align 1
 @d_p_base = private unnamed_addr constant [7 x i8] c"/a/b/c\00", align 1
@@ -134,8 +140,49 @@ run_echo:
   %rok = and i1 %r12, %r3
   %roki = zext i1 %rok to i32
   call void @lml_test_record(ptr @t_lin_av, i32 %roki)
-  ret void
+  br label %test_par
 echo_fail:
   call void @lml_test_record(ptr @t_lin_av, i32 0)
+  br label %test_par
+test_par:
+  %sp_sup = call i32 @cli_supports_parallel()
+  %ncpu = call i32 @cli_cpu_count()
+  %ft = call i32 @cli_find_tool(ptr @d_tool_true, ptr %echo_exe, i32 512)
+  %has_t = icmp ne i32 %ft, 0
+  br i1 %has_t, label %run_par, label %par_fail
+run_par:
+  call void @cli_slist_init(ptr %argv)
+  %tp0 = call i32 @cli_slist_push(ptr %argv, ptr %echo_exe)
+  %p1 = call i64 @cli_spawn_argv(ptr %argv, ptr null)
+  %p2 = call i64 @cli_spawn_argv(ptr %argv, ptr null)
+  call void @cli_slist_free(ptr %argv)
+  %w1 = call i64 @cli_wait_any(ptr %ec)
+  %ec1 = load i32, ptr %ec, align 4
+  %w2 = call i64 @cli_wait_any(ptr %ec)
+  %ec2 = load i32, ptr %ec, align 4
+  %q1 = icmp eq i32 %sp_sup, 1
+  %q2 = icmp sge i32 %ncpu, 1
+  %q3 = icmp sgt i64 %p1, 0
+  %q4 = icmp sgt i64 %p2, 0
+  %q5 = icmp eq i32 %ec1, 0
+  %q6 = icmp eq i32 %ec2, 0
+  %m1 = icmp eq i64 %w1, %p1
+  %m2 = icmp eq i64 %w2, %p2
+  %ord1 = and i1 %m1, %m2
+  %m3 = icmp eq i64 %w1, %p2
+  %m4 = icmp eq i64 %w2, %p1
+  %ord2 = and i1 %m3, %m4
+  %q7 = or i1 %ord1, %ord2
+  %qa = and i1 %q1, %q2
+  %qb = and i1 %q3, %q4
+  %qc = and i1 %q5, %q6
+  %qab = and i1 %qa, %qb
+  %qcd = and i1 %qc, %q7
+  %pok = and i1 %qab, %qcd
+  %poki = zext i1 %pok to i32
+  call void @lml_test_record(ptr @t_lin_pr, i32 %poki)
+  ret void
+par_fail:
+  call void @lml_test_record(ptr @t_lin_pr, i32 0)
   ret void
 }

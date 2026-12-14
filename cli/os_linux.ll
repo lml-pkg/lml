@@ -36,6 +36,7 @@ declare i32 @cli_linux_o_nofollow()
 declare i64 @cli_linux_faccessat(i64, ptr, i64)
 declare i32 @cli_linux_getpid()
 declare i64 @cli_linux_clear_cloexec(i64)
+declare i64 @cli_linux_sched_getaffinity(ptr, i64)
 
 ; cli/os_common imports
 declare void @cli_slist_init(ptr)
@@ -1421,4 +1422,161 @@ entry:
   %r = call i32 @cli_run_argv(ptr %args, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code)
   call void @cli_slist_free(ptr %args)
   ret i32 %r
+}
+
+; ============================================================================
+; Parallel Process Execution & CPU Count (clone + execve + wait4(-1))
+; ============================================================================
+
+define dso_local i32 @cli_supports_parallel() minsize optsize nounwind memory(none) {
+entry:
+  ret i32 1
+}
+
+define dso_local i32 @cli_cpu_count() minsize optsize nounwind {
+entry:
+  %mask = alloca [128 x i8], align 8
+  %n = call i64 @cli_linux_sched_getaffinity(ptr %mask, i64 128)
+  %ok = icmp sgt i64 %n, 0
+  br i1 %ok, label %clamp, label %fallback
+clamp:
+  %gt128 = icmp sgt i64 %n, 128
+  %lim = select i1 %gt128, i64 128, i64 %n
+  br label %bloop
+bloop:
+  %i = phi i64 [ 0, %clamp ], [ %i1, %bnext ]
+  %cnt = phi i32 [ 0, %clamp ], [ %cnt_b, %bnext ]
+  %done = icmp sge i64 %i, %lim
+  br i1 %done, label %fin, label %load_b
+load_b:
+  %bp = getelementptr i8, ptr %mask, i64 %i
+  %b0 = load i8, ptr %bp, align 1
+  br label %pop_loop
+pop_loop:
+  %b = phi i8 [ %b0, %load_b ], [ %b_next, %pop_step ]
+  %c = phi i32 [ %cnt, %load_b ], [ %c1, %pop_step ]
+  %nz = icmp ne i8 %b, 0
+  br i1 %nz, label %pop_step, label %bnext
+pop_step:
+  %bm1 = sub i8 %b, 1
+  %b_next = and i8 %b, %bm1
+  %c1 = add i32 %c, 1
+  br label %pop_loop
+bnext:
+  %cnt_b = phi i32 [ %c, %pop_loop ]
+  %i1 = add nuw i64 %i, 1
+  br label %bloop
+fin:
+  %pos = icmp sgt i32 %cnt, 0
+  %res = select i1 %pos, i32 %cnt, i32 1
+  ret i32 %res
+fallback:
+  ret i32 4
+}
+
+; Spawns a child process without waiting. Returns child pid (>0) on success, 0 on failure.
+define dso_local i64 @cli_spawn_argv(ptr %argv_list, ptr %cwd_u8) minsize optsize nounwind {
+entry:
+  %exe_path = alloca [4096 x i8], align 1
+  %not_null = icmp ne ptr %argv_list, null
+  br i1 %not_null, label %read_argc, label %ret0
+read_argc:
+  %lp = getelementptr %struct.LmlStrList, ptr %argv_list, i64 0, i32 1
+  %argc = load i32, ptr %lp, align 4
+  %has_args = icmp sgt i32 %argc, 0
+  br i1 %has_args, label %resolve_exe, label %ret0
+resolve_exe:
+  %prog0 = call ptr @cli_slist_get(ptr %argv_list, i32 0)
+  %found = call i32 @cli_find_tool(ptr %prog0, ptr %exe_path, i32 4096)
+  %ok_exe = icmp ne i32 %found, 0
+  br i1 %ok_exe, label %build_argv, label %ret0
+build_argv:
+  %argc_ok = icmp slt i32 %argc, 268435456
+  br i1 %argc_ok, label %alloc_argv, label %ret0
+alloc_argv:
+  %n1 = add i32 %argc, 1
+  %n64 = zext i32 %n1 to i64
+  %bytes = shl i64 %n64, 3
+  %argv_arr = call ptr @lml_alloc_zero(i64 %bytes)
+  %av_ok = icmp ne ptr %argv_arr, null
+  br i1 %av_ok, label %fill_argv, label %ret0
+fill_argv:
+  %ip = getelementptr %struct.LmlStrList, ptr %argv_list, i64 0, i32 0
+  %items = load ptr, ptr %ip, align 8
+  %cnt64 = zext i32 %argc to i64
+  %cp_bytes = shl i64 %cnt64, 3
+  %mc = call ptr @memcpy(ptr %argv_arr, ptr %items, i64 %cp_bytes)
+  %end_slot = getelementptr ptr, ptr %argv_arr, i64 %cnt64
+  store ptr null, ptr %end_slot, align 8
+  ; sys id 6 = clone(SIGCHLD=17, 0, 0, 0, 0)
+  %pid = call i64 @lml_sys5(i32 6, i64 17, i64 0, i64 0, i64 0, i64 0)
+  %is_err = icmp slt i64 %pid, 0
+  br i1 %is_err, label %fail_argv, label %chk_child
+chk_child:
+  %is_child = icmp eq i64 %pid, 0
+  br i1 %is_child, label %child_proc, label %parent_ok
+child_proc:
+  %has_cwd = icmp ne ptr %cwd_u8, null
+  br i1 %has_cwd, label %child_chdir, label %child_exec
+child_chdir:
+  %cwdi = ptrtoint ptr %cwd_u8 to i64
+  %cdr = call i64 @lml_sys1(i32 10, i64 %cwdi)
+  %cd_bad = icmp slt i64 %cdr, 0
+  br i1 %cd_bad, label %child_fail_cd, label %child_exec
+child_fail_cd:
+  call void @lml_exit(i32 126)
+  unreachable
+child_exec:
+  %exi = ptrtoint ptr %exe_path to i64
+  %avi = ptrtoint ptr %argv_arr to i64
+  %envp = call ptr @lml_os_envp()
+  %evi = ptrtoint ptr %envp to i64
+  %er = call i64 @lml_sys3(i32 7, i64 %exi, i64 %avi, i64 %evi)
+  call void @lml_exit(i32 127)
+  unreachable
+parent_ok:
+  call void @lml_free(ptr %argv_arr)
+  ret i64 %pid
+fail_argv:
+  call void @lml_free(ptr %argv_arr)
+  br label %ret0
+ret0:
+  ret i64 0
+}
+
+; Waits for any child process (wait4(-1)). Returns reaped pid (>0), or 0 on error.
+define dso_local i64 @cli_wait_any(ptr %out_exit_code) minsize optsize nounwind {
+entry:
+  %wstatus = alloca i32, align 4
+  %has_ec = icmp ne ptr %out_exit_code, null
+  br i1 %has_ec, label %z_ec, label %wait_loop
+z_ec:
+  store i32 -1, ptr %out_exit_code, align 4
+  br label %wait_loop
+wait_loop:
+  store i32 0, ptr %wstatus, align 4
+  %wsi = ptrtoint ptr %wstatus to i64
+  ; sys id 8 = wait4(-1, &wstatus, 0, NULL)
+  %wr = call i64 @lml_sys4(i32 8, i64 -1, i64 %wsi, i64 0, i64 0)
+  %weintr = icmp eq i64 %wr, -4
+  br i1 %weintr, label %wait_loop, label %chk_wait
+chk_wait:
+  %ok = icmp sgt i64 %wr, 0
+  br i1 %ok, label %decode_st, label %ret0
+decode_st:
+  br i1 %has_ec, label %st_ec, label %done
+st_ec:
+  %ws = load i32, ptr %wstatus, align 4
+  %sig = and i32 %ws, 127
+  %exited = icmp eq i32 %sig, 0
+  %code_sh = lshr i32 %ws, 8
+  %code_norm = and i32 %code_sh, 255
+  %code_sig = add i32 %sig, 128
+  %final_ec = select i1 %exited, i32 %code_norm, i32 %code_sig
+  store i32 %final_ec, ptr %out_exit_code, align 4
+  br label %done
+done:
+  ret i64 %wr
+ret0:
+  ret i64 0
 }

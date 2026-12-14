@@ -1116,6 +1116,26 @@ entry:
   ret i32 %r
 }
 
+define dso_local i32 @cli_supports_parallel() minsize optsize nounwind memory(none) {
+entry:
+  ret i32 0
+}
+
+define dso_local i32 @cli_cpu_count() minsize optsize nounwind memory(none) {
+entry:
+  ret i32 1
+}
+
+define dso_local i64 @cli_spawn_argv(ptr captures(none) %argv_list, ptr captures(none) %cwd_u8) minsize optsize nounwind memory(none) {
+entry:
+  ret i64 0
+}
+
+define dso_local i64 @cli_wait_any(ptr captures(none) %out_exit_code) minsize optsize nounwind memory(none) {
+entry:
+  ret i64 0
+}
+
 ; ============================================================================
 ; Toolchain Discovery (Explicit PATH scan without CWD hijack + LLVM + WinSDK)
 ; ============================================================================

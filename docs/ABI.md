@@ -45,10 +45,10 @@ Portable `.ll` modules omit hardcoded `target datalayout` and `target triple` he
 
 ### Project Manifest (`lml.json`) & Package Manifest (`lml-pkg.json`)
 
-- **Top-level fields**: apply to all targets (`name`, `version`, `entry`, `subsystem`, `rc`, `out`, `allowCrt`, `optLevel`, `cpu`, `platforms`, `sources`, `testSources`, `testExclude`, `libs`, `winLibs`, `dependencies`, `devDependencies`).
+- **Top-level fields**: apply to all targets (`name`, `version`, `entry`, `subsystem`, `rc`, `out`, `allowCrt`, `optLevel`, `cpu`, `lto`, `profile`, `platforms`, `sources`, `testSources`, `testExclude`, `libs`, `winLibs`, `dependencies`, `devDependencies`).
 - **`platforms` tags**: accepts both OS tags (`"windows"`, `"linux"`, `"macos"`) and OS-arch tags (`"windows-x86_64"`, `"windows-aarch64"`, `"linux-x86_64"`, `"linux-aarch64"`, `"macos-aarch64"`, `"macos-x86_64"`, plus shorthand aliases `"windows-x64"`, `"windows-arm64"`, `"linux-x64"`, `"linux-arm64"`, `"macos-arm64"`, `"macos-x64"`). Enforced for both the root project manifest and every resolved dependency.
-- **`targets` override precedence**: `"targets"` merges overrides in deterministic order **`top-level` < `<os>` < `<os>-<arch>`** regardless of JSON key ordering (`sources`, `testSources`, `testExclude`, `libs`, `winLibs`, `entry`, `out`, `optLevel`, `cpu`, `rc`, `subsystem`, `allowCrt`, `dependencies`, `devDependencies`).
-- **Code generation**: `"optLevel"` (`"Oz"` default, `"O0"`, `"O1"`, `"O2"`, `"O3"`) and `"cpu"` (`"native"` or a Clang `-march`/`-mcpu` target; propagated to Windows LTO via `/mllvm:-mcpu=<cpu>`). `--cpu native` / `--native` is rejected when cross-compiling to a different architecture.
+- **`targets` override precedence**: `"targets"` merges overrides in deterministic order **`top-level` < `<os>` < `<os>-<arch>`** regardless of JSON key ordering (`sources`, `testSources`, `testExclude`, `libs`, `winLibs`, `entry`, `out`, `optLevel`, `cpu`, `lto`, `profile`, `rc`, `subsystem`, `allowCrt`, `dependencies`, `devDependencies`).
+- **Code generation**: `"optLevel"` (`"Oz"` default, `"O0"`, `"O1"`, `"O2"`, `"O3"`), `"cpu"` (`"native"` or a Clang `-march`/`-mcpu` target; propagated directly to `ld.lld` via `-plugin-opt=mcpu=<cpu>` on Linux and to `lld-link` via `/mllvm:-mcpu=<cpu>` on Windows), `"lto"` (`"full"` default or `"thin"`, emitting `-flto=thin` with isolated `-thin` object subdirs and linker ThinLTO caches), and `"profile"` (AutoFDO / Sample-PGO profile path passed via `-fprofile-sample-use=<path>` and linker LTO profile options, confined inside the project root when declared in `lml.json`). `--cpu native` / `--native` is rejected when cross-compiling to a different architecture.
 
 ```json
 {

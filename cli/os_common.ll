@@ -758,6 +758,8 @@ done:
 @oc_opt_o1 = private unnamed_addr constant [3 x i8] c"O1\00", align 1
 @oc_opt_o2 = private unnamed_addr constant [3 x i8] c"O2\00", align 1
 @oc_opt_o3 = private unnamed_addr constant [3 x i8] c"O3\00", align 1
+@oc_lto_full = private unnamed_addr constant [5 x i8] c"full\00", align 1
+@oc_lto_thin = private unnamed_addr constant [5 x i8] c"thin\00", align 1
 @oc_nl = private unnamed_addr constant [2 x i8] c"\0A\00", align 1
 
 @oc_vp_needed = private unnamed_addr constant [16 x i8] c"neededlibraries\00", align 1
@@ -1186,6 +1188,69 @@ ret_o0:
 ret_oz:
   ret i32 0
 ret_bad:
+  ret i32 -1
+}
+
+; Parses LTO mode: null/""/"full" -> 0, "thin" -> 1, invalid -> -1.
+define dso_local i32 @cli_parse_lto_mode(ptr captures(address_is_null) %s) minsize optsize nounwind memory(read) {
+entry:
+  %is_null = icmp eq ptr %s, null
+  br i1 %is_null, label %ret_full, label %chk_empty
+chk_empty:
+  %c0 = load i8, ptr %s, align 1
+  %emp = icmp eq i8 %c0, 0
+  br i1 %emp, label %ret_full, label %chk_full
+chk_full:
+  %ef = call i32 @lml_str_eq_icase(ptr %s, ptr @oc_lto_full)
+  %bf = icmp ne i32 %ef, 0
+  br i1 %bf, label %ret_full, label %chk_thin
+chk_thin:
+  %et = call i32 @lml_str_eq_icase(ptr %s, ptr @oc_lto_thin)
+  %bt = icmp ne i32 %et, 0
+  br i1 %bt, label %ret_thin, label %ret_bad
+ret_full:
+  ret i32 0
+ret_thin:
+  ret i32 1
+ret_bad:
+  ret i32 -1
+}
+
+; Parses a positive decimal integer (1..65536). Returns -1 on invalid/0/overflow.
+define dso_local i32 @cli_parse_pos_int(ptr captures(address_is_null) %s) minsize optsize nounwind memory(read) {
+entry:
+  %is_null = icmp eq ptr %s, null
+  br i1 %is_null, label %bad, label %chk_emp
+chk_emp:
+  %c0 = load i8, ptr %s, align 1
+  %emp = icmp eq i8 %c0, 0
+  br i1 %emp, label %bad, label %loop
+loop:
+  %i = phi i64 [ 0, %chk_emp ], [ %i1, %step ]
+  %acc = phi i32 [ 0, %chk_emp ], [ %acc2, %step ]
+  %p = getelementptr i8, ptr %s, i64 %i
+  %c = load i8, ptr %p, align 1
+  %end = icmp eq i8 %c, 0
+  br i1 %end, label %fin, label %chk_dig
+chk_dig:
+  %d1 = icmp uge i8 %c, 48
+  %d2 = icmp ule i8 %c, 57
+  %is_d = and i1 %d1, %d2
+  br i1 %is_d, label %step, label %bad
+step:
+  %dig8 = sub i8 %c, 48
+  %dig = zext i8 %dig8 to i32
+  %acc1 = mul i32 %acc, 10
+  %acc2 = add i32 %acc1, %dig
+  %too = icmp sgt i32 %acc2, 65536
+  %i1 = add nuw i64 %i, 1
+  br i1 %too, label %bad, label %loop
+fin:
+  %ok = icmp sgt i32 %acc, 0
+  br i1 %ok, label %ret_val, label %bad
+ret_val:
+  ret i32 %acc
+bad:
   ret i32 -1
 }
 

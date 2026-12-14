@@ -41,9 +41,10 @@ lml init [name] [--windows]                   Scaffold a new project
 lml add <name> <spec> [--dev]                 Add dependency (path: / github: / git:)
 lml remove <name> [--dev]                     Remove dependency
 lml install [--update]                        Resolve dependencies & update lml.lock
-lml build [--target <t>|--opt <Oz|O2|O3>|--cpu <c>|--native|--debug|--rebuild|--no-check|-o <path>]
-                                              Incremental LTO build + runtime check
-lml test                                      Build & run unit tests
+lml build [--target <t>|--opt <Oz|O0..O3>|--cpu <c>|--native|--lto <full|thin>|--profile <p>|-j <n>|--debug|--rebuild|--no-check|-o <path>]
+                                              Parallel incremental LTO build + runtime check (skips no-op relink)
+lml test [--opt <l>|--cpu <c>|--native|--lto <full|thin>|--profile <p>|-j <n>|--debug|--rebuild]
+                                              Build & run unit tests
 lml lint [path]                               Check LLVM 23 IR rules & entry-only allocas
 lml decls [-o file] [--dev] [--target <t>]    Emit %struct.* and declare signatures
 lml clean                                     Remove build/ artifacts

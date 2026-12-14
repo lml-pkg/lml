@@ -41,3 +41,11 @@ entry:
   %r = call i64 asm sideeffect "svc #0", "={x0},{x8},{x0},{x1},{x2},~{memory}"(i64 25, i64 %fd, i64 2, i64 0)
   ret i64 %r
 }
+
+define dso_local i64 @cli_linux_sched_getaffinity(ptr %mask, i64 %sz) minsize optsize nounwind {
+entry:
+  %mi = ptrtoint ptr %mask to i64
+  ; __NR_sched_getaffinity = 123 on aarch64: sched_getaffinity(0, cpusetsize, mask)
+  %r = call i64 asm sideeffect "svc #0", "={x0},{x8},{x0},{x1},{x2},~{memory}"(i64 123, i64 0, i64 %sz, i64 %mi)
+  ret i64 %r
+}
