@@ -115,7 +115,7 @@ entry:
   unreachable
 }
 
-define dso_local ptr @cli_host_os() minsize optsize nounwind {
+define dso_local ptr @cli_host_os() minsize optsize nounwind memory(none) {
 entry:
   ret ptr @s_host_os
 }
@@ -132,12 +132,12 @@ entry:
   ret ptr %r
 }
 
-define dso_local i8 @cli_path_sep() minsize optsize nounwind {
+define dso_local i8 @cli_path_sep() minsize optsize nounwind memory(none) {
 entry:
   ret i8 92
 }
 
-define dso_local i32 @cli_is_case_insensitive_fs() minsize optsize nounwind {
+define dso_local i32 @cli_is_case_insensitive_fs() minsize optsize nounwind memory(none) {
 entry:
   ret i32 1
 }
@@ -266,7 +266,7 @@ done:
   ret void
 }
 
-define dso_local i32 @cli_path_is_abs(ptr %p) minsize optsize nounwind {
+define dso_local i32 @cli_path_is_abs(ptr captures(none) %p) minsize optsize nounwind memory(read) {
 entry:
   %c0 = load i8, ptr %p, align 1
   %z0 = icmp eq i8 %c0, 0

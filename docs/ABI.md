@@ -21,13 +21,25 @@ Portable `.ll` modules omit hardcoded `target datalayout` and `target triple` he
 - **`allowCrt` propagation**: setting `"allowCrt": true` in the root `lml.json` OR in any resolved dependency's `lml-pkg.json` (including target-specific overrides) propagates to the active build and test binary.
 - **Dynamic Linux startup contract**: on Linux, whenever propagated `allowCrt` is `true` OR any `"libs"` entries are present, `lml` links dynamically via `clang` (instead of static zero-libc `ld.lld -static`) and defaults the entry point to `main` (standard C `i32 @main(i32 %argc, ptr %argv, ptr %envp)` ABI) rather than raw `_start`. Dynamic Linux binaries using `lml/core` command-line / environment helpers should invoke `@lml_linux_save_startup(i64 %argc, ptr %argv, ptr %envp)` at startup in `@main`.
 
-## LLVM 20+ Compatibility Rules (`lml lint`)
+## LLVM 23+ Compatibility Rules (`lml lint`)
 
-1. **Exact `float` literals**: Every `float` constant must be either:
-   - a finite exact dyadic decimal (`0.0`, `1.0`, `5.000000e-01`, `1.250000e+00`, integers, with `|exp10| <= 300`), or
-   - an exact IEEE-754 hex double literal (`0x...`) that is finite in `float` (within normal/subnormal single-precision range, round-tripping identically via `fptrunc` + `fpext`, or IEEE-754 Inf/NaN with zero lower 29 bits).
-   Vector element delimiters (`>`, `,`), tabs after `float`, and multiline function headers are handled natively.
+`lml` targets **LLVM/Clang 23+** exclusively (no LLVM 18 backward compatibility). `lml lint` enforces:
+
+1. **Exact & valid LLVM 23 `float` literals**: Every `float` constant must be one of:
+   - a finite exact dyadic decimal (`0.0`, `1.0`, `5.000000e-01`, `1.250000e+00`, with `|exp10| <= 300`),
+   - an exact 64-bit IEEE-754 double-encoded hex literal (`0x` + 16 hex digits) that is representable in `float` (round-tripping identically via `fptrunc` + `fpext`, or IEEE-754 Inf/NaN with zero lower 29 bits),
+   - an LLVM 23 raw 32-bit float hex literal (`f0x` + exactly 8 lowercase/uppercase hex digits, e.g. `f0x400CCCCD`),
+   - an exact IEEE-754 binary32 C99-style hex float (`[+-]?0x<hex>.<hex>*[pP][+-]?<dec>`, e.g. `0x1.8p+0`, `0x1.fffffep+127`, `0x1.0p-149`), or
+   - a valid LLVM 23 signed special float literal (`+inf`, `-inf`, `+qnan`, `-qnan`, `+nan(0x<hex>)`, `-nan(0x<hex>)`, `+snan(0x<hex>)`, `-snan(0x<hex>)`).
+   Vector element delimiters (`>`, `,`), tabs after `float`, balanced `(...)` payloads, and multiline function headers are handled natively.
 2. **Entry-block `alloca` only**: All `alloca` instructions must appear in the function's `entry:` basic block (only real `alloca` opcodes are flagged; SSA names like `%alloca` and string constants are ignored).
+3. **No deprecated pre-LLVM-23 attributes**:
+   - Rejects `nocapture` on `define`/`declare` headers -> use `captures(none)`.
+   - Rejects function-level `readonly`, `readnone`, `writeonly` on `define`/`declare` headers (after the parameter list `)`) and in `attributes #N = { ... }` groups -> use `memory(read)`, `memory(none)`, `memory(write)`. (Parameter-level `ptr readonly` / `ptr writeonly` remain valid LLVM 23 parameter attributes.)
+4. **No removed pre-LLVM-23 intrinsics or types**:
+   - Rejects `@llvm.convert.to.fp16` -> use `fptrunc` to `half` + `bitcast` to `i16`.
+   - Rejects `@llvm.convert.from.fp16` -> use `bitcast` `i16` to `half` + `fpext`.
+   - Rejects `x86_mmx` -> use `<N x iM>` vector types.
 
 ## Manifest Formats
 

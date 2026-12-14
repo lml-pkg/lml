@@ -126,7 +126,15 @@ done
 
 echo "  [link] build/lml ($TRIPLE)"
 if [ "$OS" = "Darwin" ]; then
-  clang -target "$TRIPLE" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
+  MACOS_SDK="${SDKROOT:-}"
+  if [ -z "$MACOS_SDK" ] && command -v xcrun >/dev/null 2>&1; then
+    MACOS_SDK=$(xcrun --show-sdk-path 2>/dev/null || true)
+  fi
+  if [ -n "$MACOS_SDK" ]; then
+    clang -target "$TRIPLE" -isysroot "$MACOS_SDK" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
+  else
+    clang -target "$TRIPLE" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
+  fi
 
   # Fail-closed libSystem.B.dylib-only verification
   if ! RAW_OUT=$(otool -L "$OUT_BIN"); then

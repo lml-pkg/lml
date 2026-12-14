@@ -16,12 +16,33 @@ jobs:
       - name: Checkout lml
         uses: actions/checkout@v7
 
-      - name: Check LLVM toolchain
+      - name: Cache LLVM 23.1.7 (Windows x64)
+        uses: actions/cache@v4
+        with:
+          path: C:\llvm-23
+          key: llvm-23.1.7-win-x64
+
+      - name: Install LLVM 23.1.7 (Windows x64)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\llvm-23\bin\clang.exe")) {
+            New-Item -ItemType Directory -Force -Path "C:\llvm-23" | Out-Null
+            $archive = Join-Path $env:RUNNER_TEMP "llvm-23.1.7-win-x64.tar.xz"
+            curl.exe -fsSL --retry 5 --retry-all-errors -o $archive "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM 23.1.7" }
+            tar.exe -xf $archive --strip-components=1 -C "C:\llvm-23"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract LLVM 23.1.7" }
+            Remove-Item -Force $archive
+          }
+          "C:\llvm-23\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check LLVM 23 toolchain
         shell: pwsh
         run: |
           clang --version
           lld-link --version
           ld.lld --version
+          opt --version
 
       - name: Bootstrap lml.exe
         shell: pwsh
@@ -97,10 +118,32 @@ jobs:
       - name: Checkout lml
         uses: actions/checkout@v7
 
-      - name: Install LLVM toolchain & qemu-user (aarch64)
+      - name: Cache LLVM 23.1.7 (Linux x64)
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/llvm-23
+          key: llvm-23.1.7-linux-x64
+
+      - name: Install LLVM 23.1.7 & qemu-user (aarch64)
         run: |
+          set -eu
+          if [ ! -x "$HOME/.local/llvm-23/bin/clang" ]; then
+            mkdir -p "$HOME/.local/llvm-23"
+            ARCHIVE="$RUNNER_TEMP/llvm-23.1.7-linux-x64.tar.xz"
+            curl -fsSL --retry 5 --retry-all-errors -o "$ARCHIVE" \
+              "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-X64.tar.xz"
+            tar -xJf "$ARCHIVE" --strip-components=1 -C "$HOME/.local/llvm-23"
+            rm -f "$ARCHIVE"
+          fi
+          echo "$HOME/.local/llvm-23/bin" >> "$GITHUB_PATH"
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm qemu-user
+          sudo apt-get install -y qemu-user
+
+      - name: Check LLVM 23 toolchain
+        run: |
+          clang --version
+          ld.lld --version
+          opt --version
 
       - name: Bootstrap zero-libc lml (Linux x86_64)
         run: sh ./bootstrap.sh
@@ -120,10 +163,11 @@ jobs:
           ./build/lml --version
           file ./build/lml
 
-      - name: Cross-compile all IR modules at -O2 across all 6 target triples
+      - name: Verify & cross-compile all IR modules at -O2 across all 6 target triples
         run: |
           set -eu
           for f in cli/*.ll tests/*.ll; do
+            opt -passes=verify -disable-output "$f"
             case "$f" in
               *linux_x64*)   targets="x86_64-unknown-linux-gnu" ;;
               *linux_arm64*) targets="aarch64-unknown-linux-gnu" ;;
@@ -135,7 +179,7 @@ jobs:
               *)             targets="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc arm64-apple-macos11 x86_64-apple-macos11" ;;
             esac
             for t in $targets; do
-              clang -O2 -Wno-override-module -c -target "$t" "$f" -o /dev/null
+              clang -x ir -O2 -Wno-override-module -c -target "$t" "$f" -o /dev/null
             done
           done
 
@@ -196,9 +240,20 @@ jobs:
       - name: Checkout lml
         uses: actions/checkout@v7
 
-      - name: Check Xcode CLT toolchain
+      - name: Install LLVM 23 via Homebrew
         run: |
+          brew install llvm
+          LLVM_PREFIX="$(brew --prefix llvm)"
+          echo "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
+          SDK_PATH="$(xcrun --show-sdk-path)"
+          echo "SDKROOT=$SDK_PATH" >> "$GITHUB_ENV"
+
+      - name: Check LLVM 23 & Xcode CLT toolchain
+        run: |
+          which clang
           clang --version
+          opt --version
+          echo "SDKROOT=$SDKROOT"
           otool -L /usr/bin/true
 
       - name: Bootstrap libSystem-only lml (macOS arm64)

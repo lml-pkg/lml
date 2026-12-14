@@ -8,12 +8,14 @@ Standard library packages live in [**`lml-pkg/lml-std`**](https://github.com/lml
 
 - **Windows** (`x64`, `arm64`): `/NODEFAULTLIB` via `lld-link` (`KERNEL32.dll` minimum)
 - **Linux** (`x86_64`, `aarch64`): static zero-libc ELF via `ld.lld -static` (falls back to `clang -nostdlib -static`; links dynamically via `clang` when `allowCrt: true` or `libs` are set)
-- **macOS** (`arm64`, `x86_64`): `-nostdlib -lSystem` via Apple `clang` (`/usr/lib/libSystem.B.dylib` only)
+- **macOS** (`arm64`, `x86_64`): `-nostdlib -lSystem` via LLVM 23 `clang` + Xcode SDK (`/usr/lib/libSystem.B.dylib` only)
 
 ## Quick Start
 
+Requires **LLVM 23+** (`clang`, `lld-link`/`ld.lld`, `llvm-readobj`) and `git`.
+
 ### Windows (`x64` / `arm64`)
-Requires LLVM (`clang`, `lld-link`, `ld.lld`, `llvm-readobj`), Windows 10/11 SDK, and `git`.
+Requires LLVM 23+ (`clang`, `lld-link`, `ld.lld`, `llvm-readobj`), Windows 10/11 SDK, and `git`.
 
 ```powershell
 .\bootstrap.ps1
@@ -23,7 +25,7 @@ Requires LLVM (`clang`, `lld-link`, `ld.lld`, `llvm-readobj`), Windows 10/11 SDK
 ```
 
 ### Linux & macOS
-Requires LLVM (`clang`, optional `ld.lld`, `llvm-readobj`) on Linux, or Xcode Command Line Tools (`clang`, `otool`) on macOS, plus `git`.
+Requires LLVM 23+ (`clang`, optional `ld.lld`, `llvm-readobj`) on Linux, or Homebrew LLVM 23+ (`brew install llvm`, prepend `$(brew --prefix llvm)/bin` to `PATH`, and set `SDKROOT=$(xcrun --show-sdk-path)` if needed) + Xcode Command Line Tools (`otool`) on macOS, plus `git`.
 
 ```sh
 ./bootstrap.sh
@@ -42,7 +44,7 @@ lml install [--update]                        Resolve dependencies & update lml.
 lml build [--target <t>|--opt <Oz|O2|O3>|--cpu <c>|--native|--debug|--rebuild|--no-check|-o <path>]
                                               Incremental LTO build + runtime check
 lml test                                      Build & run unit tests
-lml lint [path]                               Check float exactness & entry-only allocas
+lml lint [path]                               Check LLVM 23 IR rules & entry-only allocas
 lml decls [-o file] [--dev] [--target <t>]    Emit %struct.* and declare signatures
 lml clean                                     Remove build/ artifacts
 lml version                                   Print version & host target

@@ -40,7 +40,7 @@ declare void @lml_stderr_write(ptr, i32)
 ; Dynamic String List (LmlStrList)
 ; ============================================================================
 
-define dso_local void @cli_slist_init(ptr %list) minsize optsize nounwind {
+define dso_local void @cli_slist_init(ptr captures(none) %list) minsize optsize nounwind memory(argmem: write) {
 entry:
   %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
   %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
@@ -122,7 +122,7 @@ fail:
   ret i32 0
 }
 
-define dso_local ptr @cli_slist_get(ptr %list, i32 %idx) minsize optsize nounwind {
+define dso_local ptr @cli_slist_get(ptr captures(none) %list, i32 %idx) minsize optsize nounwind memory(read) {
 entry:
   %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
   %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
@@ -141,7 +141,7 @@ ret_null:
   ret ptr null
 }
 
-define dso_local i32 @cli_slist_contains(ptr %list, ptr %str_u8, i32 %icase) minsize optsize nounwind {
+define dso_local i32 @cli_slist_contains(ptr captures(none) %list, ptr captures(none) %str_u8, i32 %icase) minsize optsize nounwind memory(read) {
 entry:
   %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
   %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
@@ -259,7 +259,7 @@ emit:
 ; 64-bit Non-Cryptographic Hash (FNV-1a + SplitMix64 finalizer)
 ; ============================================================================
 
-define dso_local i64 @cli_hash64(ptr %data, i32 %len) minsize optsize nounwind {
+define dso_local i64 @cli_hash64(ptr captures(none) %data, i32 %len) minsize optsize nounwind memory(read) {
 entry:
   %ok = icmp sgt i32 %len, 0
   %nonnull = icmp ne ptr %data, null
@@ -290,7 +290,7 @@ fin:
   ret i64 %res
 }
 
-define dso_local i64 @cli_hash_cstr(ptr %s) minsize optsize nounwind {
+define dso_local i64 @cli_hash_cstr(ptr captures(none) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %empty, label %go
@@ -442,7 +442,7 @@ done:
   ret void
 }
 
-define dso_local i32 @cli_should_skip_dir(ptr %name) minsize optsize nounwind {
+define dso_local i32 @cli_should_skip_dir(ptr captures(none) %name) minsize optsize nounwind memory(read) {
 entry:
   %s1 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_git)
   %s2 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_build)
@@ -751,7 +751,7 @@ done:
 @oc_err_crt = private unnamed_addr constant [55 x i8] c"lml: ERROR: binary imports forbidden CRT/libc! Found: \00", align 1
 @oc_err_crt_parse = private unnamed_addr constant [58 x i8] c"lml: ERROR: zero-CRT verifier produced unexpected output\0A\00", align 1
 
-define internal i1 @oc_is_alnum(i8 %c) minsize optsize nounwind {
+define internal i1 @oc_is_alnum(i8 %c) minsize optsize nounwind memory(none) {
 entry:
   %a1 = icmp uge i8 %c, 65
   %a2 = icmp ule i8 %c, 90
@@ -767,7 +767,7 @@ entry:
   ret i1 %r
 }
 
-define dso_local i32 @cli_validate_cpu_arg(ptr %s) minsize optsize nounwind {
+define dso_local i32 @cli_validate_cpu_arg(ptr captures(none) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %ok, label %chk_len
@@ -812,7 +812,7 @@ bad:
   ret i32 0
 }
 
-define dso_local i32 @cli_validate_entry_sym(ptr %s) minsize optsize nounwind {
+define dso_local i32 @cli_validate_entry_sym(ptr captures(none) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %ok, label %chk_emp
@@ -861,7 +861,7 @@ bad:
   ret i32 0
 }
 
-define dso_local i32 @cli_validate_proj_name(ptr %s) minsize optsize nounwind {
+define dso_local i32 @cli_validate_proj_name(ptr captures(none) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %bad, label %chk_emp
@@ -905,7 +905,7 @@ bad:
   ret i32 0
 }
 
-define internal i32 @oc_is_valid_dash_l(ptr %s) minsize optsize nounwind {
+define internal i32 @oc_is_valid_dash_l(ptr captures(none) %s) minsize optsize nounwind memory(read) {
 entry:
   %len = call i32 @lml_str_len(ptr %s)
   %lo = icmp slt i32 %len, 3
@@ -953,7 +953,7 @@ bad:
   ret i32 0
 }
 
-define internal i32 @oc_is_valid_fw_name(ptr %s) minsize optsize nounwind {
+define internal i32 @oc_is_valid_fw_name(ptr captures(none) %s) minsize optsize nounwind memory(read) {
 entry:
   %len = call i32 @lml_str_len(ptr %s)
   %lo = icmp sle i32 %len, 0
@@ -993,7 +993,7 @@ bad:
   ret i32 0
 }
 
-define internal i32 @oc_is_valid_win_lib(ptr %s) minsize optsize nounwind {
+define internal i32 @oc_is_valid_win_lib(ptr captures(none) %s) minsize optsize nounwind memory(read) {
 entry:
   %len = call i32 @lml_str_len(ptr %s)
   %lo = icmp slt i32 %len, 5
@@ -1059,7 +1059,7 @@ bad:
   ret i32 0
 }
 
-define dso_local i32 @cli_validate_lib_entries(ptr %libs, i32 %os_kind) minsize optsize nounwind {
+define dso_local i32 @cli_validate_lib_entries(ptr captures(none) %libs, i32 %os_kind) minsize optsize nounwind memory(read) {
 entry:
   %lp = getelementptr %struct.LmlStrList, ptr %libs, i64 0, i32 1
   %cnt = load i32, ptr %lp, align 4
@@ -1114,7 +1114,7 @@ bad:
   ret i32 %i
 }
 
-define dso_local i32 @cli_parse_opt_mode(ptr %s) minsize optsize nounwind {
+define dso_local i32 @cli_parse_opt_mode(ptr captures(none) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %ret_oz, label %chk_empty
@@ -1156,7 +1156,7 @@ ret_bad:
   ret i32 -1
 }
 
-define internal i32 @oc_reject_if_contains(ptr %hay, ptr %needle) minsize optsize nounwind {
+define internal i32 @oc_reject_if_contains(ptr captures(none) %hay, ptr captures(none) %needle) minsize optsize nounwind memory(read) {
 entry:
   %f = call i32 @lml_str_find(ptr %hay, ptr %needle)
   %hit = icmp sge i32 %f, 0

@@ -93,6 +93,7 @@ declare void @test_platform_extra()
 @t_cli_val = private unnamed_addr constant [21 x i8] c"cli/build_validators\00", align 1
 @t_cli_crt = private unnamed_addr constant [20 x i8] c"cli/zero_crt_parser\00", align 1
 @t_cli_lnt = private unnamed_addr constant [21 x i8] c"cli/lint_regressions\00", align 1
+@t_cli_l23 = private unnamed_addr constant [16 x i8] c"cli/lint_llvm23\00", align 1
 @t_cli_dcl = private unnamed_addr constant [22 x i8] c"cli/decls_regressions\00", align 1
 @t_cli_man = private unnamed_addr constant [23 x i8] c"cli/manifest_roundtrip\00", align 1
 @t_cli_mfw = private unnamed_addr constant [23 x i8] c"cli/macos_fw_and_alias\00", align 1
@@ -186,6 +187,30 @@ declare void @test_platform_extra()
 @ir_bad_vec = private unnamed_addr constant [99 x i8] c"define dso_local <2 x float> @badv() {\0Aentry:\0A  ret <2 x float> <float 0.0, float 2.200000e+00>\0A}\0A\00", align 1
 @ir_bad_tab = private unnamed_addr constant [68 x i8] c"define dso_local float @badt() {\0Aentry:\0A  ret float\092.200000e+00\0A}\0A\00", align 1
 @ir_bad_alloca = private unnamed_addr constant [96 x i8] c"define dso_local void @bada() {\0Aentry:\0A  br label %loop\0Aloop:\0A  %x = alloca i32\0A  ret void\0A}\0A\00\00\00", align 1
+
+; LLVM 23 linter test inputs (modern accepted forms & deprecated/removed rejected forms)
+@ir23_clean_attrs = private unnamed_addr constant [386 x i8] c"declare i32 @ext_ok(ptr writeonly captures(none)) memory(none)\0Aattributes #0 = { nounwind memory(write) }\0A@s_ign = private constant [49 x i8] c\22readonly nocapture x86_mmx @llvm.convert.to.fp16\\00\22\0A; readonly readnone writeonly nocapture x86_mmx @llvm.convert.from.fp16\0Adefine dso_local i32 @readonly(ptr readonly captures(none) %nocapture) nounwind memory(read) {\0Aentry:\0A  ret i32 0\0A}\0A\00", align 1
+@ir23_clean_floats = private unnamed_addr constant [443 x i8] c"declare void @sink(float)\0Adefine dso_local <2 x float> @ok23(float %x) nounwind {\0Aentry:\0A  %a = fadd float %x, f0x400CCCCD\0A  %b = fadd float f0x00000001, 0x1.8p+0\0A  %c = fadd float -0x1.99999ap+1, 0x1.fffffep+127\0A  %d = fadd float 0x1.0p-149, 0x0.0p+500\0A  %e = fadd float +inf, -inf\0A  %f = fadd float +qnan, -qnan\0A  call void @sink(float +nan(0x1))\0A  call void @sink(float -snan(0x3fffff))\0A  ret <2 x float> <float f0x3F800000, float +inf>\0A}\0A\00", align 1
+@ir23_bad_ro = private unnamed_addr constant [30 x i8] c"declare i32 @f(ptr) readonly\0A\00", align 1
+@ir23_bad_rn = private unnamed_addr constant [30 x i8] c"declare i32 @f(ptr) readnone\0A\00", align 1
+@ir23_bad_wo = private unnamed_addr constant [31 x i8] c"declare i32 @f(ptr) writeonly\0A\00", align 1
+@ir23_bad_nc = private unnamed_addr constant [31 x i8] c"declare i32 @f(ptr nocapture)\0A\00", align 1
+@ir23_bad_ml = private unnamed_addr constant [89 x i8] c"define dso_local i32 @ml(\0A  ptr nocapture %p\0A) nounwind readonly {\0Aentry:\0A  ret i32 0\0A}\0A\00", align 1
+@ir23_bad_ag = private unnamed_addr constant [39 x i8] c"attributes #0 = { nounwind readonly }\0A\00", align 1
+@ir23_bad_to16 = private unnamed_addr constant [46 x i8] c"declare i16 @llvm.convert.to.fp16.f32(float)\0A\00", align 1
+@ir23_bad_fr16 = private unnamed_addr constant [48 x i8] c"declare float @llvm.convert.from.fp16.f32(i16)\0A\00", align 1
+@ir23_bad_mmx = private unnamed_addr constant [61 x i8] c"define x86_mmx @mmx(x86_mmx %a) {\0Aentry:\0A  ret x86_mmx %a\0A}\0A\00", align 1
+@ir23_bad_f0x_s = private unnamed_addr constant [53 x i8] c"define float @f() {\0Aentry:\0A  ret float f0x400CCCC\0A}\0A\00", align 1
+@ir23_bad_f0x_2 = private unnamed_addr constant [88 x i8] c"define float @f(float %x) {\0Aentry:\0A  %r = fadd float %x, f0x400CCCCD0\0A  ret float %r\0A}\0A\00", align 1
+@ir23_bad_f0x_c = private unnamed_addr constant [54 x i8] c"define float @f() {\0Aentry:\0A  ret float F0x400CCCCD\0A}\0A\00", align 1
+@ir23_bad_hex8 = private unnamed_addr constant [53 x i8] c"define float @f() {\0Aentry:\0A  ret float 0x3FF00000\0A}\0A\00", align 1
+@ir23_bad_c99_ov = private unnamed_addr constant [53 x i8] c"define float @f() {\0Aentry:\0A  ret float 0x1.0p+128\0A}\0A\00", align 1
+@ir23_bad_c99_un = private unnamed_addr constant [53 x i8] c"define float @f() {\0Aentry:\0A  ret float 0x1.0p-150\0A}\0A\00", align 1
+@ir23_bad_c99_in = private unnamed_addr constant [63 x i8] c"define float @f() {\0Aentry:\0A  ret float 0x1.999999999999ap+1\0A}\0A\00", align 1
+@ir23_bad_sp_hi = private unnamed_addr constant [47 x i8] c"define float @f() {\0Aentry:\0A  ret float +Inf\0A}\0A\00", align 1
+@ir23_bad_sp_un = private unnamed_addr constant [46 x i8] c"define float @f() {\0Aentry:\0A  ret float NaN\0A}\0A\00", align 1
+@ir23_bad_sp_np = private unnamed_addr constant [49 x i8] c"define float @f() {\0Aentry:\0A  ret float +nan()\0A}\0A\00", align 1
+@ir23_bad_sel = private unnamed_addr constant [109 x i8] c"define float @f(i1 %c) {\0Aentry:\0A  %r = select i1 %c, float f0x3F800000, float 2.200000e+00\0A  ret float %r\0A}\0A\00", align 1
 
 ; Decls regression test inputs (H10)
 @ir_decls_in = private unnamed_addr constant [329 x i8] c"%struct.Opq = type opaque\0A%struct.Arr = type [4 x i32]\0A%struct.Pkd = type <{ i8, i32 }>\0A%struct.Mul = type {\0A  i32,\0A  ptr\0A}\0Adefine internal void @priv_fn() {\0Aentry:\0A  ret void\0A}\0Adefine i32 @plain_fn({ i32, ptr } %s, i64 %n) nounwind {\0Aentry:\0A  ret i32 0\0A}\0Adefine external i32 @ml_fn(\0A  ptr %a,\0A  i32 %b\0A) {\0Aentry:\0A  ret i32 0\0A}\0A\00", align 1
@@ -583,6 +608,87 @@ entry:
   ret void
 }
 
+define internal i32 @lint_cstr(ptr captures(none) %src) minsize optsize nounwind {
+entry:
+  %n = call i32 @lml_str_len(ptr %src)
+  %r = call i32 @cli_lint_buffer(ptr @d_fname, ptr %src, i32 %n, i32 1)
+  ret i32 %r
+}
+
+define internal void @test_lint_llvm23() minsize optsize nounwind {
+entry:
+  %c1 = call i32 @lint_cstr(ptr @ir23_clean_attrs)
+  %c2 = call i32 @lint_cstr(ptr @ir23_clean_floats)
+  %b1 = call i32 @lint_cstr(ptr @ir23_bad_ro)
+  %b2 = call i32 @lint_cstr(ptr @ir23_bad_rn)
+  %b3 = call i32 @lint_cstr(ptr @ir23_bad_wo)
+  %b4 = call i32 @lint_cstr(ptr @ir23_bad_nc)
+  %b5 = call i32 @lint_cstr(ptr @ir23_bad_ml)
+  %b6 = call i32 @lint_cstr(ptr @ir23_bad_ag)
+  %b7 = call i32 @lint_cstr(ptr @ir23_bad_to16)
+  %b8 = call i32 @lint_cstr(ptr @ir23_bad_fr16)
+  %b9 = call i32 @lint_cstr(ptr @ir23_bad_mmx)
+  %b10 = call i32 @lint_cstr(ptr @ir23_bad_f0x_s)
+  %b11 = call i32 @lint_cstr(ptr @ir23_bad_f0x_2)
+  %b12 = call i32 @lint_cstr(ptr @ir23_bad_f0x_c)
+  %b13 = call i32 @lint_cstr(ptr @ir23_bad_hex8)
+  %b14 = call i32 @lint_cstr(ptr @ir23_bad_c99_ov)
+  %b15 = call i32 @lint_cstr(ptr @ir23_bad_c99_un)
+  %b16 = call i32 @lint_cstr(ptr @ir23_bad_c99_in)
+  %b17 = call i32 @lint_cstr(ptr @ir23_bad_sp_hi)
+  %b18 = call i32 @lint_cstr(ptr @ir23_bad_sp_un)
+  %b19 = call i32 @lint_cstr(ptr @ir23_bad_sp_np)
+  %b20 = call i32 @lint_cstr(ptr @ir23_bad_sel)
+
+  %k0 = icmp eq i32 %c1, 0
+  %k1 = icmp eq i32 %c2, 0
+  %k2 = icmp eq i32 %b1, 1
+  %k3 = icmp eq i32 %b2, 1
+  %k4 = icmp eq i32 %b3, 1
+  %k5 = icmp eq i32 %b4, 1
+  %k6 = icmp eq i32 %b5, 2
+  %k7 = icmp eq i32 %b6, 1
+  %k8 = icmp eq i32 %b7, 1
+  %k9 = icmp eq i32 %b8, 1
+  %k10 = icmp sgt i32 %b9, 0
+  %k11 = icmp eq i32 %b10, 1
+  %k12 = icmp eq i32 %b11, 1
+  %k13 = icmp eq i32 %b12, 1
+  %k14 = icmp eq i32 %b13, 1
+  %k15 = icmp eq i32 %b14, 1
+  %k16 = icmp eq i32 %b15, 1
+  %k17 = icmp eq i32 %b16, 1
+  %k18 = icmp eq i32 %b17, 1
+  %k19 = icmp eq i32 %b18, 1
+  %k20 = icmp eq i32 %b19, 1
+  %k21 = icmp eq i32 %b20, 1
+
+  %a0 = and i1 %k0, %k1
+  %a1 = and i1 %k2, %k3
+  %a2 = and i1 %k4, %k5
+  %a3 = and i1 %k6, %k7
+  %a4 = and i1 %k8, %k9
+  %a5 = and i1 %k10, %k11
+  %a6 = and i1 %k12, %k13
+  %a7 = and i1 %k14, %k15
+  %a8 = and i1 %k16, %k17
+  %a9 = and i1 %k18, %k19
+  %a10 = and i1 %k20, %k21
+  %x0 = and i1 %a0, %a1
+  %x1 = and i1 %a2, %a3
+  %x2 = and i1 %a4, %a5
+  %x3 = and i1 %a6, %a7
+  %x4 = and i1 %a8, %a9
+  %y0 = and i1 %x0, %x1
+  %y1 = and i1 %x2, %x3
+  %y2 = and i1 %x4, %a10
+  %z0 = and i1 %y0, %y1
+  %ok = and i1 %z0, %y2
+  %oki = zext i1 %ok to i32
+  call void @lml_test_record(ptr @t_cli_l23, i32 %oki)
+  ret void
+}
+
 define internal void @test_decls_regressions() minsize optsize nounwind {
 entry:
   %seen = alloca %struct.LmlStrList, align 8
@@ -793,6 +899,7 @@ entry:
   call void @test_build_validators()
   call void @test_zero_crt_parser()
   call void @test_lint_regressions()
+  call void @test_lint_llvm23()
   call void @test_decls_regressions()
   call void @test_manifest_and_lock()
   call void @test_verifier_regressions()

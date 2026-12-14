@@ -204,7 +204,7 @@ declare i32 @cli_find_tool(ptr, ptr, i32)
 ; Security & Spec Validators (C1, C3, H7)
 ; ============================================================================
 
-define internal i32 @is_ascii_alnum(i8 %c) minsize optsize nounwind {
+define internal i32 @is_ascii_alnum(i8 %c) minsize optsize nounwind memory(none) {
 entry:
   %d1 = icmp uge i8 %c, 48
   %d2 = icmp ule i8 %c, 57
@@ -222,7 +222,7 @@ entry:
 }
 
 ; Validates 40-char (SHA-1) or 64-char (SHA-256) hex commit hash.
-define dso_local i32 @cli_is_valid_hex_sha(ptr %s) minsize optsize nounwind {
+define dso_local i32 @cli_is_valid_hex_sha(ptr captures(none) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %ret0, label %chk_len
@@ -261,7 +261,7 @@ ret0:
 
 ; Validates github: owner/repo matches ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$,
 ; neither segment is "." or "..", and neither starts with '-'.
-define dso_local i32 @cli_validate_github_base(ptr %s) minsize optsize nounwind {
+define dso_local i32 @cli_validate_github_base(ptr captures(none) %s) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %s, null
   br i1 %is_null, label %ret0, label %prep
@@ -350,7 +350,7 @@ ret0:
 
 ; Validates git URL: rejects control/whitespace/quote/shell chars, leading '-',
 ; ext::/file://, and allows only https://, ssh://, git://, or SCP user@host:path.
-define dso_local i32 @cli_validate_git_url(ptr %url) minsize optsize nounwind {
+define dso_local i32 @cli_validate_git_url(ptr captures(none) %url) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %url, null
   br i1 %is_null, label %ret0, label %chk_len
@@ -525,7 +525,7 @@ ret0:
 
 ; Validates git ref (branch, tag, or commit): [A-Za-z0-9._/+-], no leading '-'/'/'/'.',
 ; no trailing '/'/'.', no "..".
-define dso_local i32 @cli_validate_git_ref(ptr %ref) minsize optsize nounwind {
+define dso_local i32 @cli_validate_git_ref(ptr captures(none) %ref) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %ref, null
   br i1 %is_null, label %ret0, label %chk_len
@@ -589,7 +589,7 @@ ret0:
 
 ; Validates a relative subpath/source entry: non-empty, not absolute, no ':',
 ; no '\', no control chars, and no ".." segment.
-define dso_local i32 @cli_is_safe_rel_subpath(ptr %rel) minsize optsize nounwind {
+define dso_local i32 @cli_is_safe_rel_subpath(ptr captures(none) %rel) minsize optsize nounwind memory(read) {
 entry:
   %is_null = icmp eq ptr %rel, null
   br i1 %is_null, label %ret0, label %chk_len

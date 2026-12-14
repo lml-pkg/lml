@@ -56,6 +56,7 @@ declare ptr @cli_host_arch()
 declare ptr @cli_host_triple()
 declare i32 @cli_is_case_insensitive_fs()
 declare void @cli_get_args(ptr)
+declare i32 @cli_get_env(ptr, ptr, i32)
 declare i32 @cli_get_cwd(ptr, i32)
 declare void @cli_path_join(ptr, ptr, ptr, i32)
 declare void @cli_path_dirname(ptr, ptr, i32)
@@ -240,6 +241,8 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @av_wl_e = private unnamed_addr constant [8 x i8] c"-Wl,-e,\00", align 1
 @av_wl_eu = private unnamed_addr constant [9 x i8] c"-Wl,-e,_\00", align 1
 @av_lsys = private unnamed_addr constant [9 x i8] c"-lSystem\00", align 1
+@av_isysroot = private unnamed_addr constant [10 x i8] c"-isysroot\00", align 1
+@s_env_sdkroot = private unnamed_addr constant [8 x i8] c"SDKROOT\00", align 1
 @av_w_nologo = private unnamed_addr constant [8 x i8] c"/NOLOGO\00", align 1
 @av_w_x64 = private unnamed_addr constant [13 x i8] c"/MACHINE:X64\00", align 1
 @av_w_arm64 = private unnamed_addr constant [15 x i8] c"/MACHINE:ARM64\00", align 1
@@ -276,7 +279,7 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @m_help7 = private unnamed_addr constant [86 x i8] c"  build [--target <t>|--opt <Oz|O0..O3>|--cpu <c>|--native|--debug|--rebuild|-o <p>]\0A\00", align 1
 @m_help8 = private unnamed_addr constant [68 x i8] c"                            Incremental LTO build + zero-CRT check\0A\00", align 1
 @m_help9 = private unnamed_addr constant [75 x i8] c"  test [--opt <l>|--cpu <c>|--native|--debug|--rebuild] Build & run tests\0A\00", align 1
-@m_help10 = private unnamed_addr constant [61 x i8] c"  lint [path]               Check float exactness & allocas\0A\00", align 1
+@m_help10 = private unnamed_addr constant [61 x i8] c"  lint [path]               Check LLVM 23 IR & alloca rules\0A\00", align 1
 @m_help11 = private unnamed_addr constant [61 x i8] c"  decls [-o file] [--dev]   Emit declare block for dep APIs\0A\00", align 1
 @m_help12 = private unnamed_addr constant [53 x i8] c"  clean                     Remove build/ artifacts\0A\00", align 1
 @m_help13 = private unnamed_addr constant [47 x i8] c"  version                   Print lml version\0A\00", align 1
@@ -352,7 +355,7 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 ; Target Specifier Resolution & OS Kind (0=windows, 1=linux, 2=macos)
 ; ============================================================================
 
-define internal i32 @os_kind_from_name(ptr %os_name) minsize optsize nounwind {
+define internal i32 @os_kind_from_name(ptr captures(none) %os_name) minsize optsize nounwind memory(read) {
 entry:
   %il = call i32 @lml_str_eq_icase(ptr %os_name, ptr @s_os_linux)
   %bl = icmp ne i32 %il, 0
@@ -1277,6 +1280,7 @@ define internal i32 @link_binary(ptr %lld_exe, ptr %target_triple, ptr %target_a
 entry:
   %argv = alloca %struct.LmlStrList, align 8
   %tmp = alloca [1088 x i8], align 1
+  %sdk_env = alloca [1024 x i8], align 1
   %ec = alloca i32, align 4
   call void @cli_slist_init(ptr %argv)
   %a0 = call i32 @cli_slist_push(ptr %argv, ptr %lld_exe)
@@ -1377,6 +1381,14 @@ mac_flags:
   %mf1 = call i32 @cli_slist_push(ptr %argv, ptr @av_target)
   %mf2 = call i32 @cli_slist_push(ptr %argv, ptr %target_triple)
   call void @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt)
+  %sdk_len = call i32 @cli_get_env(ptr @s_env_sdkroot, ptr %sdk_env, i32 1024)
+  %has_sdk = icmp sgt i32 %sdk_len, 0
+  br i1 %has_sdk, label %mac_add_sdk, label %mac_nostdlib
+mac_add_sdk:
+  %mf_sr1 = call i32 @cli_slist_push(ptr %argv, ptr @av_isysroot)
+  %mf_sr2 = call i32 @cli_slist_push(ptr %argv, ptr %sdk_env)
+  br label %mac_nostdlib
+mac_nostdlib:
   %mf3 = call i32 @cli_slist_push(ptr %argv, ptr @av_nostdlib)
   br i1 %is_rel, label %mac_add_opt, label %mac_tail
 mac_add_opt:

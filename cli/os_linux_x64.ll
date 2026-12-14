@@ -12,7 +12,7 @@ module asm "  andq $-16, %rsp"
 module asm "  call lml_linux_start"
 module asm "  ud2"
 
-define dso_local i32 @cli_linux_o_nofollow() minsize optsize nounwind {
+define dso_local i32 @cli_linux_o_nofollow() minsize optsize nounwind memory(none) {
 entry:
   ret i32 131072 ; 0400000 on x86_64
 }

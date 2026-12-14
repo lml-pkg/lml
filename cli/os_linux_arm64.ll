@@ -14,7 +14,7 @@ module asm "  add x2, x2, #8"
 module asm "  bl lml_linux_start"
 module asm "  brk #0"
 
-define dso_local i32 @cli_linux_o_nofollow() minsize optsize nounwind {
+define dso_local i32 @cli_linux_o_nofollow() minsize optsize nounwind memory(none) {
 entry:
   ret i32 32768 ; 0100000 on aarch64
 }

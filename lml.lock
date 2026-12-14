@@ -3,15 +3,15 @@
   "packages": {
     "lml/core": {
       "spec": "github:lml-pkg/lml-std@main#core",
-      "commit": "1aa35f081d01dbbcb37b9cac8389bf15930b6142"
+      "commit": "c88067a038917ae4f8471ab90dbeb14d1ee787e3"
     },
     "lml/json": {
       "spec": "github:lml-pkg/lml-std@main#json",
-      "commit": "1aa35f081d01dbbcb37b9cac8389bf15930b6142"
+      "commit": "c88067a038917ae4f8471ab90dbeb14d1ee787e3"
     },
     "lml/test": {
       "spec": "github:lml-pkg/lml-std@main#test",
-      "commit": "1aa35f081d01dbbcb37b9cac8389bf15930b6142"
+      "commit": "c88067a038917ae4f8471ab90dbeb14d1ee787e3"
     }
   }
 }

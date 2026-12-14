@@ -1,5 +1,6 @@
-; cli/lint_decls.ll -- Native LLVM IR linter (IEEE-754 exact float
-; check for LLVM 20+ compatibility + full hex float check + non-entry alloca check)
+; cli/lint_decls.ll -- Native LLVM 23 IR linter (exact float literal check
+; including 0x/f0x/C99 hex/+inf/+qnan/+nan/+snan, entry-only alloca check,
+; deprecated pre-LLVM-23 attributes, and removed LLVM intrinsics/types)
 ; and automatic `declare` generator (`lml decls`).
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
@@ -37,7 +38,23 @@ declare i32 @cli_dir_exists(ptr)
 @s_ext_ll = private unnamed_addr constant [4 x i8] c".ll\00", align 1
 @s_define = private unnamed_addr constant [8 x i8] c"define \00", align 1
 @s_declare = private unnamed_addr constant [9 x i8] c"declare \00", align 1
+@s_attributes = private unnamed_addr constant [12 x i8] c"attributes \00", align 1
 @s_eq_type = private unnamed_addr constant [8 x i8] c" = type\00", align 1
+
+; LLVM 23 lint keyword constants
+@kw_readonly = private unnamed_addr constant [9 x i8] c"readonly\00", align 1
+@kw_readnone = private unnamed_addr constant [9 x i8] c"readnone\00", align 1
+@kw_writeonly = private unnamed_addr constant [10 x i8] c"writeonly\00", align 1
+@kw_nocapture = private unnamed_addr constant [10 x i8] c"nocapture\00", align 1
+@kw_x86_mmx = private unnamed_addr constant [8 x i8] c"x86_mmx\00", align 1
+@kw_to_fp16 = private unnamed_addr constant [22 x i8] c"@llvm.convert.to.fp16\00", align 1
+@kw_from_fp16 = private unnamed_addr constant [24 x i8] c"@llvm.convert.from.fp16\00", align 1
+@kw_inf = private unnamed_addr constant [4 x i8] c"inf\00", align 1
+@kw_qnan = private unnamed_addr constant [5 x i8] c"qnan\00", align 1
+@kw_nan = private unnamed_addr constant [4 x i8] c"nan\00", align 1
+@kw_snan = private unnamed_addr constant [5 x i8] c"snan\00", align 1
+@kw_nan_pfx = private unnamed_addr constant [7 x i8] c"nan(0x\00", align 1
+@kw_snan_pfx = private unnamed_addr constant [8 x i8] c"snan(0x\00", align 1
 
 ; Linkage / preemption / visibility tokens for `lml decls`
 @kw_internal = private unnamed_addr constant [9 x i8] c"internal\00", align 1
@@ -59,10 +76,21 @@ declare i32 @cli_dir_exists(ptr)
 @kw_loc_unnamed = private unnamed_addr constant [19 x i8] c"local_unnamed_addr\00", align 1
 
 @m_err_alloca = private unnamed_addr constant [43 x i8] c": error: alloca outside entry basic block\0A\00", align 1
-@m_err_float1 = private unnamed_addr constant [46 x i8] c": error: non-exact float literal (LLVM 20+): \00", align 1
+@m_err_float1 = private unnamed_addr constant [46 x i8] c": error: non-exact float literal (LLVM 23+): \00", align 1
 @m_err_float2 = private unnamed_addr constant [11 x i8] c" -> use 0x\00", align 1
 @m_err_float_oor = private unnamed_addr constant [38 x i8] c": error: out-of-range float literal: \00", align 1
 @m_err_hex1 = private unnamed_addr constant [45 x i8] c": error: invalid hex float literal for f32: \00", align 1
+@m_err_f0x = private unnamed_addr constant [56 x i8] c": error: invalid f0x float literal (need f0x + 8 hex): \00", align 1
+@m_err_c99 = private unnamed_addr constant [57 x i8] c": error: invalid/inexact C99 hex float literal for f32: \00", align 1
+@m_err_spec = private unnamed_addr constant [49 x i8] c": error: invalid LLVM 23 float special literal: \00", align 1
+@m_err_hex_bad = private unnamed_addr constant [64 x i8] c": error: invalid hex float literal for f32 (need 0x + 16 hex): \00", align 1
+@m_err_attr_ro = private unnamed_addr constant [67 x i8] c": error: deprecated LLVM attribute 'readonly' -> use memory(read)\0A\00", align 1
+@m_err_attr_rn = private unnamed_addr constant [67 x i8] c": error: deprecated LLVM attribute 'readnone' -> use memory(none)\0A\00", align 1
+@m_err_attr_wo = private unnamed_addr constant [69 x i8] c": error: deprecated LLVM attribute 'writeonly' -> use memory(write)\0A\00", align 1
+@m_err_attr_nc = private unnamed_addr constant [70 x i8] c": error: deprecated LLVM attribute 'nocapture' -> use captures(none)\0A\00", align 1
+@m_err_rm_to16 = private unnamed_addr constant [97 x i8] c": error: removed LLVM intrinsic '@llvm.convert.to.fp16' -> use fptrunc to half + bitcast to i16\0A\00", align 1
+@m_err_rm_fr16 = private unnamed_addr constant [94 x i8] c": error: removed LLVM intrinsic '@llvm.convert.from.fp16' -> use bitcast i16 to half + fpext\0A\00", align 1
+@m_err_rm_mmx = private unnamed_addr constant [62 x i8] c": error: removed LLVM type 'x86_mmx' -> use <N x iM> vectors\0A\00", align 1
 @m_err_read_lint = private unnamed_addr constant [29 x i8] c"lml lint: cannot read file: \00", align 1
 @m_err_notf_lint = private unnamed_addr constant [27 x i8] c"lml lint: path not found: \00", align 1
 @m_err_read_decl = private unnamed_addr constant [30 x i8] c"lml decls: cannot read file: \00", align 1
@@ -82,7 +110,7 @@ declare i32 @cli_dir_exists(ptr)
 ; Character & Number Parsing Helpers
 ; ============================================================================
 
-define internal i32 @is_ws(i8 %c) minsize optsize nounwind {
+define internal i32 @is_ws(i8 %c) minsize optsize nounwind memory(none) {
 entry:
   %a = icmp eq i8 %c, 32
   %b = icmp eq i8 %c, 9
@@ -93,7 +121,7 @@ entry:
   ret i32 %r
 }
 
-define internal i32 @is_ws_or_nl(i8 %c) minsize optsize nounwind {
+define internal i32 @is_ws_or_nl(i8 %c) minsize optsize nounwind memory(none) {
 entry:
   %w = call i32 @is_ws(i8 %c)
   %is_w = icmp ne i32 %w, 0
@@ -103,7 +131,7 @@ entry:
   ret i32 %r
 }
 
-define internal i32 @is_ident_ch(i8 %c) minsize optsize nounwind {
+define internal i32 @is_ident_ch(i8 %c) minsize optsize nounwind memory(none) {
 entry:
   %d1 = icmp uge i8 %c, 48
   %d2 = icmp ule i8 %c, 57
@@ -126,7 +154,17 @@ entry:
   ret i32 %r
 }
 
-define internal i32 @hex_nibble(i8 %c) minsize optsize nounwind {
+define internal i8 @ascii_lower(i8 %c) minsize optsize nounwind memory(none) {
+entry:
+  %u1 = icmp uge i8 %c, 65
+  %u2 = icmp ule i8 %c, 90
+  %is_u = and i1 %u1, %u2
+  %lo = add i8 %c, 32
+  %r = select i1 %is_u, i8 %lo, i8 %c
+  ret i8 %r
+}
+
+define internal i32 @hex_nibble(i8 %c) minsize optsize nounwind memory(none) {
 entry:
   %d1 = icmp uge i8 %c, 48
   %d2 = icmp ule i8 %c, 57
@@ -160,12 +198,98 @@ bad:
   ret i32 -1
 }
 
+; Bounds-safe exact slice comparison against NUL-terminated cstr.
+define internal i32 @slice_eq_cstr(ptr captures(none) %s, i32 %len, ptr captures(none) %cstr) minsize optsize nounwind memory(read) {
+entry:
+  %neg = icmp slt i32 %len, 0
+  br i1 %neg, label %ret0, label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %i1, %step ]
+  %i64 = zext i32 %i to i64
+  %cp = getelementptr i8, ptr %cstr, i64 %i64
+  %cc = load i8, ptr %cp, align 1
+  %at_len = icmp sge i32 %i, %len
+  br i1 %at_len, label %chk_end, label %cmp_ch
+chk_end:
+  %is_nul = icmp eq i8 %cc, 0
+  %r = zext i1 %is_nul to i32
+  ret i32 %r
+cmp_ch:
+  %sp = getelementptr i8, ptr %s, i64 %i64
+  %sc = load i8, ptr %sp, align 1
+  %eq = icmp eq i8 %sc, %cc
+  br i1 %eq, label %step, label %ret0
+step:
+  %i1 = add i32 %i, 1
+  br label %loop
+ret0:
+  ret i32 0
+}
+
+; Bounds-safe case-insensitive exact slice comparison against lowercase NUL-terminated cstr.
+define internal i32 @slice_eq_cstr_icase(ptr captures(none) %s, i32 %len, ptr captures(none) %cstr) minsize optsize nounwind memory(read) {
+entry:
+  %neg = icmp slt i32 %len, 0
+  br i1 %neg, label %ret0, label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %i1, %step ]
+  %i64 = zext i32 %i to i64
+  %cp = getelementptr i8, ptr %cstr, i64 %i64
+  %cc = load i8, ptr %cp, align 1
+  %at_len = icmp sge i32 %i, %len
+  br i1 %at_len, label %chk_end, label %cmp_ch
+chk_end:
+  %is_nul = icmp eq i8 %cc, 0
+  %r = zext i1 %is_nul to i32
+  ret i32 %r
+cmp_ch:
+  %sp = getelementptr i8, ptr %s, i64 %i64
+  %sc = load i8, ptr %sp, align 1
+  %slo = call i8 @ascii_lower(i8 %sc)
+  %eq = icmp eq i8 %slo, %cc
+  br i1 %eq, label %step, label %ret0
+step:
+  %i1 = add i32 %i, 1
+  br label %loop
+ret0:
+  ret i32 0
+}
+
+; Bounds-safe prefix check of slice s[0..len) against NUL-terminated pfx.
+define internal i32 @slice_starts_with(ptr captures(none) %s, i32 %len, ptr captures(none) %pfx) minsize optsize nounwind memory(read) {
+entry:
+  %neg = icmp slt i32 %len, 0
+  br i1 %neg, label %ret0, label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %i1, %step ]
+  %i64 = zext i32 %i to i64
+  %pp = getelementptr i8, ptr %pfx, i64 %i64
+  %pc = load i8, ptr %pp, align 1
+  %end_p = icmp eq i8 %pc, 0
+  br i1 %end_p, label %ret1, label %chk_len
+chk_len:
+  %oob = icmp sge i32 %i, %len
+  br i1 %oob, label %ret0, label %cmp_ch
+cmp_ch:
+  %sp = getelementptr i8, ptr %s, i64 %i64
+  %sc = load i8, ptr %sp, align 1
+  %eq = icmp eq i8 %sc, %pc
+  br i1 %eq, label %step, label %ret0
+step:
+  %i1 = add i32 %i, 1
+  br label %loop
+ret1:
+  ret i32 1
+ret0:
+  ret i32 0
+}
+
 ; Parses a decimal floating-point literal (s[0..len)) to double.
 ; Returns:
 ;   0 = not a decimal float literal
 ;   1 = valid decimal float literal, value written to *out_d
 ;   2 = valid decimal float literal whose magnitude overflows/underflows float (|exp10| > 300, non-zero)
-define internal i32 @parse_decimal_double(ptr %s, i32 %len, ptr %out_d) minsize optsize nounwind {
+define internal i32 @parse_decimal_double(ptr captures(none) %s, i32 %len, ptr captures(none) %out_d) minsize optsize nounwind memory(argmem: readwrite) {
 entry:
   %bad = icmp sle i32 %len, 0
   br i1 %bad, label %ret0, label %chk_sign
@@ -369,7 +493,7 @@ ret0:
 ; Native LLVM IR Linter
 ; ============================================================================
 
-define internal void @emit_lint_loc(ptr %filename, i32 %line_no) minsize optsize nounwind {
+define internal void @emit_lint_loc(ptr captures(none) %filename, i32 %line_no) minsize optsize nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %buf)
@@ -383,9 +507,342 @@ entry:
   ret void
 }
 
+define internal void @emit_lint_msg(ptr captures(none) %filename, i32 %line_no, ptr captures(none) %msg, i32 %quiet) minsize optsize nounwind {
+entry:
+  %q = icmp ne i32 %quiet, 0
+  br i1 %q, label %done, label %pr
+pr:
+  call void @emit_lint_loc(ptr %filename, i32 %line_no)
+  call void @cli_err(ptr %msg)
+  br label %done
+done:
+  ret void
+}
+
+define internal void @emit_lint_tok_err(ptr captures(none) %filename, i32 %line_no, ptr captures(none) %msg, ptr captures(none) %tp, i32 %tlen, i32 %quiet) minsize optsize nounwind {
+entry:
+  %tok = alloca [128 x i8], align 1
+  %q = icmp ne i32 %quiet, 0
+  br i1 %q, label %done, label %pr
+pr:
+  call void @emit_lint_loc(ptr %filename, i32 %line_no)
+  call void @cli_err(ptr %msg)
+  %has_c = icmp sgt i32 %tlen, 0
+  br i1 %has_c, label %cp_loop, label %cp_end
+cp_loop:
+  %i = phi i32 [ 0, %pr ], [ %i1, %cp_loop ]
+  %i64 = zext i32 %i to i64
+  %sp = getelementptr i8, ptr %tp, i64 %i64
+  %dp = getelementptr i8, ptr %tok, i64 %i64
+  %v = load i8, ptr %sp, align 1
+  store i8 %v, ptr %dp, align 1
+  %i1 = add i32 %i, 1
+  %m = icmp slt i32 %i1, %tlen
+  br i1 %m, label %cp_loop, label %cp_end
+cp_end:
+  %tl64 = zext i32 %tlen to i64
+  %zp = getelementptr i8, ptr %tok, i64 %tl64
+  store i8 0, ptr %zp, align 1
+  call void @cli_err(ptr %tok)
+  call void @cli_err(ptr @m_nl)
+  br label %done
+done:
+  ret void
+}
+
+; Validates LLVM 23 C99 hex float literal `[+-]?0x<hex>.<hex>*[pP][+-]?<dec>`
+; for exact IEEE-754 binary32 representability (hi <= 127, lo >= -149, hi - lo <= 23).
+; Returns 1 if valid and exact for f32, 0 otherwise.
+define internal i32 @check_c99_hex_float(ptr captures(none) %tp, i32 %tlen) minsize optsize nounwind memory(read) {
+entry:
+  %short = icmp slt i32 %tlen, 6
+  br i1 %short, label %ret0, label %chk_sign
+chk_sign:
+  %c0 = load i8, ptr %tp, align 1
+  %is_p = icmp eq i8 %c0, 43
+  %is_m = icmp eq i8 %c0, 45
+  %has_s = or i1 %is_p, %is_m
+  %pos0 = select i1 %has_s, i32 1, i32 0
+  %need = add i32 %pos0, 2
+  %has_pfx = icmp slt i32 %need, %tlen
+  br i1 %has_pfx, label %chk_pfx, label %ret0
+chk_pfx:
+  %p0_64 = zext i32 %pos0 to i64
+  %pp0 = getelementptr i8, ptr %tp, i64 %p0_64
+  %pp1 = getelementptr i8, ptr %pp0, i64 1
+  %pc0 = load i8, ptr %pp0, align 1
+  %pc1 = load i8, ptr %pp1, align 1
+  %ok0 = icmp eq i8 %pc0, 48  ; '0'
+  %ok1 = icmp eq i8 %pc1, 120 ; 'x' (LLVM 23 requires lowercase 'x')
+  %okp = and i1 %ok0, %ok1
+  br i1 %okp, label %int_init, label %ret0
+int_init:
+  %i0 = add i32 %pos0, 2
+  br label %int_loop
+int_loop:
+  %i = phi i32 [ %i0, %int_init ], [ %i1, %int_step ]
+  %idigs = phi i32 [ 0, %int_init ], [ %idigs1, %int_step ]
+  %didx = phi i32 [ 0, %int_init ], [ %didx1, %int_step ]
+  %snz = phi i32 [ 0, %int_init ], [ %snz_n, %int_step ]
+  %hir = phi i32 [ 0, %int_init ], [ %hir_n, %int_step ]
+  %lor = phi i32 [ 0, %int_init ], [ %lor_n, %int_step ]
+  %ieof = icmp sge i32 %i, %tlen
+  br i1 %ieof, label %ret0, label %int_rd
+int_rd:
+  %i64 = zext i32 %i to i64
+  %ip = getelementptr i8, ptr %tp, i64 %i64
+  %ic = load i8, ptr %ip, align 1
+  %in = call i32 @hex_nibble(i8 %ic)
+  %ibad = icmp slt i32 %in, 0
+  br i1 %ibad, label %chk_dot, label %int_step
+int_step:
+  %inz = icmp ne i32 %in, 0
+  %im8 = icmp sge i32 %in, 8
+  %im4 = icmp sge i32 %in, 4
+  %im2 = icmp sge i32 %in, 2
+  %imsb0 = select i1 %im2, i32 1, i32 0
+  %imsb1 = select i1 %im4, i32 2, i32 %imsb0
+  %imsb = select i1 %im8, i32 3, i32 %imsb1
+  %il1 = and i32 %in, 1
+  %il2 = and i32 %in, 2
+  %il4 = and i32 %in, 4
+  %il1b = icmp ne i32 %il1, 0
+  %il2b = icmp ne i32 %il2, 0
+  %il4b = icmp ne i32 %il4, 0
+  %ilsb0 = select i1 %il4b, i32 2, i32 3
+  %ilsb1 = select i1 %il2b, i32 1, i32 %ilsb0
+  %ilsb = select i1 %il1b, i32 0, i32 %ilsb1
+  %dsh = shl i32 %didx, 2
+  %base = sub i32 0, %dsh
+  %bhi = add i32 %base, %imsb
+  %blo = add i32 %base, %ilsb
+  %no_nz_yet = icmp eq i32 %snz, 0
+  %first_nz = and i1 %inz, %no_nz_yet
+  %hir_n = select i1 %first_nz, i32 %bhi, i32 %hir
+  %lor_n = select i1 %inz, i32 %blo, i32 %lor
+  %snz_n = select i1 %inz, i32 1, i32 %snz
+  %idigs1 = add i32 %idigs, 1
+  %didx1 = add i32 %didx, 1
+  %i1 = add i32 %i, 1
+  br label %int_loop
+chk_dot:
+  %has_id = icmp sgt i32 %idigs, 0
+  %is_dot = icmp eq i8 %ic, 46 ; '.' (required by LLVM 23 C99 hex float)
+  %dot_ok = and i1 %has_id, %is_dot
+  br i1 %dot_ok, label %frac_init, label %ret0
+frac_init:
+  %fi0 = add i32 %i, 1
+  br label %frac_loop
+frac_loop:
+  %fi = phi i32 [ %fi0, %frac_init ], [ %fi1, %frac_step ]
+  %fdidx = phi i32 [ %didx, %frac_init ], [ %fdidx1, %frac_step ]
+  %fsnz = phi i32 [ %snz, %frac_init ], [ %fsnz_n, %frac_step ]
+  %fhir = phi i32 [ %hir, %frac_init ], [ %fhir_n, %frac_step ]
+  %flor = phi i32 [ %lor, %frac_init ], [ %flor_n, %frac_step ]
+  %feof = icmp sge i32 %fi, %tlen
+  br i1 %feof, label %ret0, label %frac_rd
+frac_rd:
+  %fi64 = zext i32 %fi to i64
+  %fip = getelementptr i8, ptr %tp, i64 %fi64
+  %fic = load i8, ptr %fip, align 1
+  %fn = call i32 @hex_nibble(i8 %fic)
+  %fbad = icmp slt i32 %fn, 0
+  br i1 %fbad, label %chk_p, label %frac_step
+frac_step:
+  %fnz = icmp ne i32 %fn, 0
+  %fm8 = icmp sge i32 %fn, 8
+  %fm4 = icmp sge i32 %fn, 4
+  %fm2 = icmp sge i32 %fn, 2
+  %fmsb0 = select i1 %fm2, i32 1, i32 0
+  %fmsb1 = select i1 %fm4, i32 2, i32 %fmsb0
+  %fmsb = select i1 %fm8, i32 3, i32 %fmsb1
+  %fl1 = and i32 %fn, 1
+  %fl2 = and i32 %fn, 2
+  %fl4 = and i32 %fn, 4
+  %fl1b = icmp ne i32 %fl1, 0
+  %fl2b = icmp ne i32 %fl2, 0
+  %fl4b = icmp ne i32 %fl4, 0
+  %flsb0 = select i1 %fl4b, i32 2, i32 3
+  %flsb1 = select i1 %fl2b, i32 1, i32 %flsb0
+  %flsb = select i1 %fl1b, i32 0, i32 %flsb1
+  %fdsh = shl i32 %fdidx, 2
+  %fbase = sub i32 0, %fdsh
+  %fbhi = add i32 %fbase, %fmsb
+  %fblo = add i32 %fbase, %flsb
+  %fno_nz = icmp eq i32 %fsnz, 0
+  %ffirst = and i1 %fnz, %fno_nz
+  %fhir_n = select i1 %ffirst, i32 %fbhi, i32 %fhir
+  %flor_n = select i1 %fnz, i32 %fblo, i32 %flor
+  %fsnz_n = select i1 %fnz, i32 1, i32 %fsnz
+  %fdidx1 = add i32 %fdidx, 1
+  %fi1 = add i32 %fi, 1
+  br label %frac_loop
+chk_p:
+  %is_p1 = icmp eq i8 %fic, 112 ; 'p'
+  %is_p2 = icmp eq i8 %fic, 80  ; 'P'
+  %is_pp = or i1 %is_p1, %is_p2
+  br i1 %is_pp, label %p_sign, label %ret0
+p_sign:
+  %ei0 = add i32 %fi, 1
+  %e_oob = icmp sge i32 %ei0, %tlen
+  br i1 %e_oob, label %ret0, label %p_rd_sign
+p_rd_sign:
+  %ei0_64 = zext i32 %ei0 to i64
+  %esp = getelementptr i8, ptr %tp, i64 %ei0_64
+  %esc = load i8, ptr %esp, align 1
+  %eneg = icmp eq i8 %esc, 45
+  %epos = icmp eq i8 %esc, 43
+  %ehas = or i1 %eneg, %epos
+  %eoff = select i1 %ehas, i32 1, i32 0
+  %es = add i32 %ei0, %eoff
+  br label %eloop
+eloop:
+  %ei = phi i32 [ %es, %p_rd_sign ], [ %ei1, %eloop_step ]
+  %ev = phi i32 [ 0, %p_rd_sign ], [ %ev_n, %eloop_step ]
+  %ecnt = phi i32 [ 0, %p_rd_sign ], [ %ecnt1, %eloop_step ]
+  %e_end = icmp sge i32 %ei, %tlen
+  br i1 %e_end, label %edone, label %erd
+erd:
+  %ei64 = zext i32 %ei to i64
+  %ecp = getelementptr i8, ptr %tp, i64 %ei64
+  %edc = load i8, ptr %ecp, align 1
+  %ed1 = icmp uge i8 %edc, 48
+  %ed2 = icmp ule i8 %edc, 57
+  %eis_d = and i1 %ed1, %ed2
+  br i1 %eis_d, label %eloop_step, label %ret0
+eloop_step:
+  %edv = sub i8 %edc, 48
+  %edv32 = zext i8 %edv to i32
+  %ev_ok = icmp slt i32 %ev, 100000
+  %ev10 = mul i32 %ev, 10
+  %ev_add = add i32 %ev10, %edv32
+  %ev_n = select i1 %ev_ok, i32 %ev_add, i32 100000
+  %ecnt1 = add i32 %ecnt, 1
+  %ei1 = add i32 %ei, 1
+  br label %eloop
+edone:
+  %no_ed = icmp eq i32 %ecnt, 0
+  br i1 %no_ed, label %ret0, label %chk_zero
+chk_zero:
+  %is_z = icmp eq i32 %fsnz, 0
+  br i1 %is_z, label %ret1, label %chk_f32
+chk_f32:
+  %ev_neg = sub i32 0, %ev
+  %pexp = select i1 %eneg, i32 %ev_neg, i32 %ev
+  %idm1 = sub i32 %idigs, 1
+  %ish = shl i32 %idm1, 2
+  %shift = add i32 %ish, %pexp
+  %hi = add i32 %fhir, %shift
+  %lo = add i32 %flor, %shift
+  %span = sub i32 %hi, %lo
+  %ok_hi = icmp sle i32 %hi, 127
+  %ok_lo = icmp sge i32 %lo, -149
+  %ok_sp = icmp sle i32 %span, 23
+  %ok12 = and i1 %ok_hi, %ok_lo
+  %ok_all = and i1 %ok12, %ok_sp
+  %res = zext i1 %ok_all to i32
+  ret i32 %res
+ret1:
+  ret i32 1
+ret0:
+  ret i32 0
+}
+
+; Validates LLVM 23 special float tokens:
+;   +inf, -inf, +qnan, -qnan, +nan(0x<hex>), -nan(0x<hex>), +snan(0x<hex>), -snan(0x<hex>).
+; Returns:
+;   0 = not a special float candidate
+;   1 = valid LLVM 23 special float literal
+;   2 = invalid special float literal (e.g. Inf, NaN, +Inf, +nan, +nan(), +snan(0x))
+define internal i32 @check_special_float(ptr captures(none) %tp, i32 %tlen) minsize optsize nounwind memory(read) {
+entry:
+  %emp = icmp sle i32 %tlen, 0
+  br i1 %emp, label %ret0, label %chk_sign
+chk_sign:
+  %c0 = load i8, ptr %tp, align 1
+  %is_p = icmp eq i8 %c0, 43
+  %is_m = icmp eq i8 %c0, 45
+  %has_s = or i1 %is_p, %is_m
+  br i1 %has_s, label %signed_chk, label %unsigned_chk
+signed_chk:
+  %lt2 = icmp slt i32 %tlen, 2
+  br i1 %lt2, label %ret0, label %signed_alpha
+signed_alpha:
+  %rest = getelementptr i8, ptr %tp, i64 1
+  %c1 = load i8, ptr %rest, align 1
+  %lo1 = call i8 @ascii_lower(i8 %c1)
+  %a1 = icmp uge i8 %lo1, 97
+  %a2 = icmp ule i8 %lo1, 122
+  %is_a = and i1 %a1, %a2
+  br i1 %is_a, label %signed_match, label %ret0
+signed_match:
+  %rlen = sub i32 %tlen, 1
+  %m_inf = call i32 @slice_eq_cstr(ptr %rest, i32 %rlen, ptr @kw_inf)
+  %m_qnan = call i32 @slice_eq_cstr(ptr %rest, i32 %rlen, ptr @kw_qnan)
+  %m_iq = or i32 %m_inf, %m_qnan
+  %ok_iq = icmp ne i32 %m_iq, 0
+  br i1 %ok_iq, label %ret1, label %chk_nan_pay
+chk_nan_pay:
+  %p_nan = call i32 @slice_starts_with(ptr %rest, i32 %rlen, ptr @kw_nan_pfx)
+  %is_np = icmp ne i32 %p_nan, 0
+  br i1 %is_np, label %pay_scan_n, label %chk_snan_pay
+pay_scan_n:
+  br label %pay_verify
+chk_snan_pay:
+  %p_snan = call i32 @slice_starts_with(ptr %rest, i32 %rlen, ptr @kw_snan_pfx)
+  %is_sp = icmp ne i32 %p_snan, 0
+  br i1 %is_sp, label %pay_scan_s, label %ret2
+pay_scan_s:
+  br label %pay_verify
+pay_verify:
+  %pstart = phi i32 [ 6, %pay_scan_n ], [ 7, %pay_scan_s ]
+  %pend = sub i32 %rlen, 1
+  %has_dig = icmp slt i32 %pstart, %pend
+  br i1 %has_dig, label %chk_rp, label %ret2
+chk_rp:
+  %pe64 = zext i32 %pend to i64
+  %rpp = getelementptr i8, ptr %rest, i64 %pe64
+  %rpc = load i8, ptr %rpp, align 1
+  %is_rp = icmp eq i8 %rpc, 41 ; ')'
+  br i1 %is_rp, label %pay_loop, label %ret2
+pay_loop:
+  %pi = phi i32 [ %pstart, %chk_rp ], [ %pi1, %pay_step ]
+  %pdone = icmp sge i32 %pi, %pend
+  br i1 %pdone, label %ret1, label %pay_rd
+pay_rd:
+  %pi64 = zext i32 %pi to i64
+  %pip = getelementptr i8, ptr %rest, i64 %pi64
+  %pic = load i8, ptr %pip, align 1
+  %pn = call i32 @hex_nibble(i8 %pic)
+  %pbad = icmp slt i32 %pn, 0
+  br i1 %pbad, label %ret2, label %pay_step
+pay_step:
+  %pi1 = add i32 %pi, 1
+  br label %pay_loop
+
+unsigned_chk:
+  %u1 = call i32 @slice_eq_cstr_icase(ptr %tp, i32 %tlen, ptr @kw_inf)
+  %u2 = call i32 @slice_eq_cstr_icase(ptr %tp, i32 %tlen, ptr @kw_nan)
+  %u3 = call i32 @slice_eq_cstr_icase(ptr %tp, i32 %tlen, ptr @kw_qnan)
+  %u4 = call i32 @slice_eq_cstr_icase(ptr %tp, i32 %tlen, ptr @kw_snan)
+  %ua = or i32 %u1, %u2
+  %ub = or i32 %u3, %u4
+  %uany = or i32 %ua, %ub
+  %is_u = icmp ne i32 %uany, 0
+  br i1 %is_u, label %ret2, label %ret0
+ret1:
+  ret i32 1
+ret2:
+  ret i32 2
+ret0:
+  ret i32 0
+}
+
 ; Checks a single candidate float literal token `tp[0..tlen)`.
+; Supports LLVM 23: exact decimals, 0x<16 hex> double-encoded, f0x<8 hex>,
+; exact C99 hex floats [+-]?0x<h>.<h>*p[+-]?<d>, and +inf/-inf/+qnan/-qnan/+nan(0x...)/+snan(0x...).
 ; Returns 1 if an error was found, 0 if valid or not a float literal.
-define internal i32 @lint_check_float_tok(ptr %filename, i32 %line_no, ptr %tp, i32 %tlen, i32 %quiet) minsize optsize nounwind {
+define internal i32 @lint_check_float_tok(ptr captures(none) %filename, i32 %line_no, ptr captures(none) %tp, i32 %tlen, i32 %quiet) minsize optsize nounwind {
 entry:
   %dval = alloca double, align 8
   %tok = alloca [128 x i8], align 1
@@ -396,18 +853,116 @@ entry:
   br i1 %ok, label %inspect, label %ret0
 inspect:
   %tc0 = load i8, ptr %tp, align 1
-  ; Check for hex float: 0x... (length == 18)
-  %is_0 = icmp eq i8 %tc0, 48
+  ; 1. Check LLVM 23 f0x<8 hex> raw binary32 literal (and reject malformed f0x/F0x/f0X)
+  %ge3 = icmp sge i32 %tlen, 3
+  %f0_lo = icmp eq i8 %tc0, 102 ; 'f'
+  %f0_hi = icmp eq i8 %tc0, 70  ; 'F'
+  %is_f0 = or i1 %f0_lo, %f0_hi
+  %try_f0x = and i1 %ge3, %is_f0
+  br i1 %try_f0x, label %chk_f0x_pfx, label %chk_spec
+chk_f0x_pfx:
+  %fp1 = getelementptr i8, ptr %tp, i64 1
+  %fp2 = getelementptr i8, ptr %tp, i64 2
+  %fc1 = load i8, ptr %fp1, align 1
+  %fc2 = load i8, ptr %fp2, align 1
+  %f_zero = icmp eq i8 %fc1, 48
+  %fx_lo = icmp eq i8 %fc2, 120 ; 'x'
+  %fx_hi = icmp eq i8 %fc2, 88  ; 'X'
+  %f_x = or i1 %fx_lo, %fx_hi
+  %is_f0x_cand = and i1 %f_zero, %f_x
+  br i1 %is_f0x_cand, label %val_f0x, label %chk_spec
+val_f0x:
+  %f_case_ok = and i1 %f0_lo, %fx_lo
+  %f_len_ok = icmp eq i32 %tlen, 11
+  %f_hdr_ok = and i1 %f_case_ok, %f_len_ok
+  br i1 %f_hdr_ok, label %f0x_loop, label %err_f0x
+f0x_loop:
+  %fi = phi i32 [ 3, %val_f0x ], [ %fi1, %f0x_step ]
+  %fdone = icmp sge i32 %fi, 11
+  br i1 %fdone, label %ret0, label %f0x_rd
+f0x_rd:
+  %fi64 = zext i32 %fi to i64
+  %fcp = getelementptr i8, ptr %tp, i64 %fi64
+  %fch = load i8, ptr %fcp, align 1
+  %fnib = call i32 @hex_nibble(i8 %fch)
+  %fnbad = icmp slt i32 %fnib, 0
+  br i1 %fnbad, label %err_f0x, label %f0x_step
+f0x_step:
+  %fi1 = add i32 %fi, 1
+  br label %f0x_loop
+err_f0x:
+  call void @emit_lint_tok_err(ptr %filename, i32 %line_no, ptr @m_err_f0x, ptr %tp, i32 %tlen, i32 %quiet)
+  ret i32 1
+
+chk_spec:
+  ; 2. Check LLVM 23 special float tokens (+inf, -inf, +qnan, -qnan, +nan(0x...), +snan(0x...))
+  %sp = call i32 @check_special_float(ptr %tp, i32 %tlen)
+  %sp_ok = icmp eq i32 %sp, 1
+  br i1 %sp_ok, label %ret0, label %chk_spec_err
+chk_spec_err:
+  %sp_bad = icmp eq i32 %sp, 2
+  br i1 %sp_bad, label %err_spec, label %chk_0x
+err_spec:
+  call void @emit_lint_tok_err(ptr %filename, i32 %line_no, ptr @m_err_spec, ptr %tp, i32 %tlen, i32 %quiet)
+  ret i32 1
+
+chk_0x:
+  ; 3. Check 0x... (either C99 hex float `[+-]?0x<h>.<h>*p<e>` or 64-bit double-encoded `0x<16 hex>`)
+  %s_p = icmp eq i8 %tc0, 43
+  %s_m = icmp eq i8 %tc0, 45
+  %has_sg = or i1 %s_p, %s_m
+  %xoff = select i1 %has_sg, i32 1, i32 0
+  %xneed = add i32 %xoff, 2
+  %has_x2 = icmp sle i32 %xneed, %tlen
+  br i1 %has_x2, label %chk_0x_chars, label %try_dec
+chk_0x_chars:
+  %xo64 = zext i32 %xoff to i64
+  %xp0 = getelementptr i8, ptr %tp, i64 %xo64
+  %xp1 = getelementptr i8, ptr %xp0, i64 1
+  %xc0 = load i8, ptr %xp0, align 1
+  %xc1 = load i8, ptr %xp1, align 1
+  %x_is0 = icmp eq i8 %xc0, 48
+  %x_lo = icmp eq i8 %xc1, 120 ; 'x'
+  %x_hi = icmp eq i8 %xc1, 88  ; 'X'
+  %x_isx = or i1 %x_lo, %x_hi
+  %is_0x = and i1 %x_is0, %x_isx
+  br i1 %is_0x, label %classify_0x, label %try_dec
+classify_0x:
+  ; Signed `[+-]0x...` is always C99 hex float candidate; otherwise scan for '.' / 'p' / 'P'
+  br i1 %has_sg, label %do_c99, label %scan_c99
+scan_c99:
+  %si = phi i32 [ 2, %classify_0x ], [ %si1, %scan_c99_step ]
+  %sdone = icmp sge i32 %si, %tlen
+  br i1 %sdone, label %chk_dbl_hex, label %scan_c99_rd
+scan_c99_rd:
+  %si64 = zext i32 %si to i64
+  %sip = getelementptr i8, ptr %tp, i64 %si64
+  %sic = load i8, ptr %sip, align 1
+  %is_dt = icmp eq i8 %sic, 46
+  %is_pl = icmp eq i8 %sic, 112
+  %is_pu = icmp eq i8 %sic, 80
+  %p_or = or i1 %is_pl, %is_pu
+  %is_c99_m = or i1 %is_dt, %p_or
+  br i1 %is_c99_m, label %do_c99, label %scan_c99_step
+scan_c99_step:
+  %si1 = add i32 %si, 1
+  br label %scan_c99
+do_c99:
+  %c99_ok = call i32 @check_c99_hex_float(ptr %tp, i32 %tlen)
+  %is_c99_ok = icmp ne i32 %c99_ok, 0
+  br i1 %is_c99_ok, label %ret0, label %err_c99
+err_c99:
+  call void @emit_lint_tok_err(ptr %filename, i32 %line_no, ptr @m_err_c99, ptr %tp, i32 %tlen, i32 %quiet)
+  ret i32 1
+
+chk_dbl_hex:
+  ; Raw 64-bit double-encoded hex for float: must be lowercase `0x` + exactly 16 hex digits
   %len18 = icmp eq i32 %tlen, 18
-  %try_hex = and i1 %is_0, %len18
-  br i1 %try_hex, label %chk_hex_x, label %try_dec
-chk_hex_x:
-  %tp1 = getelementptr i8, ptr %tp, i64 1
-  %tc1 = load i8, ptr %tp1, align 1
-  %ix1 = icmp eq i8 %tc1, 120 ; 'x'
-  %ix2 = icmp eq i8 %tc1, 88  ; 'X'
-  %is_hex = or i1 %ix1, %ix2
-  br i1 %is_hex, label %parse_hex, label %try_dec
+  %dh_hdr = and i1 %x_lo, %len18
+  br i1 %dh_hdr, label %parse_hex, label %err_hex_bad
+err_hex_bad:
+  call void @emit_lint_tok_err(ptr %filename, i32 %line_no, ptr @m_err_hex_bad, ptr %tp, i32 %tlen, i32 %quiet)
+  ret i32 1
 parse_hex:
   br label %hloop
 hloop:
@@ -421,7 +976,7 @@ hrd:
   %hc = load i8, ptr %hcp, align 1
   %nib = call i32 @hex_nibble(i8 %hc)
   %nbad = icmp slt i32 %nib, 0
-  br i1 %nbad, label %ret0, label %hstep
+  br i1 %nbad, label %err_hex_bad, label %hstep
 hstep:
   %hsh = shl i64 %hval, 4
   %n64 = zext i32 %nib to i64
@@ -504,28 +1059,7 @@ chk_dec_rt:
   %inexact = fcmp une double %d, %d2
   br i1 %inexact, label %err_dec, label %ret0
 err_dec_oor:
-  %q_o = icmp ne i32 %quiet, 0
-  br i1 %q_o, label %ret1, label %print_err_oor
-print_err_oor:
-  call void @emit_lint_loc(ptr %filename, i32 %line_no)
-  call void @cli_err(ptr @m_err_float_oor)
-  br label %cp_otok
-cp_otok:
-  %oi = phi i32 [ 0, %print_err_oor ], [ %oi1, %cp_otok ]
-  %oi64 = zext i32 %oi to i64
-  %osp = getelementptr i8, ptr %tp, i64 %oi64
-  %odp = getelementptr i8, ptr %tok, i64 %oi64
-  %ov = load i8, ptr %osp, align 1
-  store i8 %ov, ptr %odp, align 1
-  %oi1 = add i32 %oi, 1
-  %om = icmp slt i32 %oi1, %tlen
-  br i1 %om, label %cp_otok, label %cp_otok_end
-cp_otok_end:
-  %otl64 = zext i32 %tlen to i64
-  %otzp = getelementptr i8, ptr %tok, i64 %otl64
-  store i8 0, ptr %otzp, align 1
-  call void @cli_err(ptr %tok)
-  call void @cli_err(ptr @m_nl)
+  call void @emit_lint_tok_err(ptr %filename, i32 %line_no, ptr @m_err_float_oor, ptr %tp, i32 %tlen, i32 %quiet)
   ret i32 1
 err_dec:
   %q_d = icmp ne i32 %quiet, 0
@@ -566,38 +1100,99 @@ ret0:
 }
 
 ; Scans a token end index starting at %start in line[0..code_len).
-; Includes '>' (62) so vector literals `<N x float> <..., float 2.2>` are checked (H9 / XR-6).
-define internal i32 @scan_tok_end(ptr %line, i32 %start, i32 %code_len) minsize optsize nounwind {
+; Tracks balanced `(...)` so LLVM 23 `+nan(0x1)` / `+snan(0x1)` are scanned intact,
+; while still stopping at enclosing call `)` and vector delimiter `>`.
+define internal i32 @scan_tok_end(ptr captures(none) %line, i32 %start, i32 %code_len) minsize optsize nounwind memory(read) {
 entry:
   br label %loop
 loop:
   %k = phi i32 [ %start, %entry ], [ %k1, %adv ]
+  %pdep = phi i32 [ 0, %entry ], [ %pdep_n, %adv ]
   %end = icmp sge i32 %k, %code_len
   br i1 %end, label %done, label %rd
 rd:
   %k64 = zext i32 %k to i64
   %kp = getelementptr i8, ptr %line, i64 %k64
   %kc = load i8, ptr %kp, align 1
+  %is_lp = icmp eq i8 %kc, 40 ; '('
+  br i1 %is_lp, label %on_lp, label %chk_rp
+on_lp:
+  %pd_inc = add i32 %pdep, 1
+  br label %adv
+chk_rp:
+  %is_rp = icmp eq i8 %kc, 41 ; ')'
+  br i1 %is_rp, label %on_rp, label %chk_del
+on_rp:
+  %in_p = icmp sgt i32 %pdep, 0
+  %pd_dec = sub i32 %pdep, 1
+  br i1 %in_p, label %adv, label %done
+chk_del:
+  %top = icmp eq i32 %pdep, 0
+  br i1 %top, label %chk_top_del, label %adv
+chk_top_del:
   %kws = call i32 @is_ws(i8 %kc)
   %is_kws = icmp ne i32 %kws, 0
   %d_cm = icmp eq i8 %kc, 44  ; ','
-  %d_rp = icmp eq i8 %kc, 41  ; ')'
   %d_rb = icmp eq i8 %kc, 93  ; ']'
   %d_rc = icmp eq i8 %kc, 125 ; '}'
   %d_gt = icmp eq i8 %kc, 62  ; '>'
   %d_sc = icmp eq i8 %kc, 59  ; ';'
   %da = or i1 %is_kws, %d_cm
-  %db = or i1 %d_rp, %d_rb
-  %dc = or i1 %d_rc, %d_gt
+  %db = or i1 %d_rb, %d_rc
+  %dc = or i1 %d_gt, %d_sc
   %d1 = or i1 %da, %db
-  %d2 = or i1 %dc, %d_sc
-  %is_del = or i1 %d1, %d2
+  %is_del = or i1 %d1, %dc
   br i1 %is_del, label %done, label %adv
 adv:
+  %pdep_n = phi i32 [ %pd_inc, %on_lp ], [ %pd_dec, %on_rp ], [ %pdep, %chk_del ], [ %pdep, %chk_top_del ]
   %k1 = add i32 %k, 1
   br label %loop
 done:
   ret i32 %k
+}
+
+; Returns 1 if line[pos..code_len) starts with a float literal token candidate
+; (digit, '+', '-', or `f0x`/`f0X`/`F0x`/`F0X` — never matching keyword `float`).
+define internal i32 @is_float_lit_start(ptr captures(none) %line, i32 %pos, i32 %code_len) minsize optsize nounwind memory(read) {
+entry:
+  %oob = icmp sge i32 %pos, %code_len
+  br i1 %oob, label %ret0, label %rd0
+rd0:
+  %p64 = zext i32 %pos to i64
+  %p0 = getelementptr i8, ptr %line, i64 %p64
+  %c0 = load i8, ptr %p0, align 1
+  %d1 = icmp uge i8 %c0, 48
+  %d2 = icmp ule i8 %c0, 57
+  %is_d = and i1 %d1, %d2
+  %is_m = icmp eq i8 %c0, 45
+  %is_p = icmp eq i8 %c0, 43
+  %s1 = or i1 %is_d, %is_m
+  %s2 = or i1 %s1, %is_p
+  br i1 %s2, label %ret1, label %chk_f0x
+chk_f0x:
+  %fl = icmp eq i8 %c0, 102
+  %fu = icmp eq i8 %c0, 70
+  %isf = or i1 %fl, %fu
+  %rem = sub i32 %code_len, %pos
+  %ge3 = icmp sge i32 %rem, 3
+  %try = and i1 %isf, %ge3
+  br i1 %try, label %rd12, label %ret0
+rd12:
+  %p1 = getelementptr i8, ptr %p0, i64 1
+  %p2 = getelementptr i8, ptr %p0, i64 2
+  %c1 = load i8, ptr %p1, align 1
+  %c2 = load i8, ptr %p2, align 1
+  %z1 = icmp eq i8 %c1, 48
+  %xl = icmp eq i8 %c2, 120
+  %xu = icmp eq i8 %c2, 88
+  %ix = or i1 %xl, %xu
+  %ok = and i1 %z1, %ix
+  %r = zext i1 %ok to i32
+  ret i32 %r
+ret1:
+  ret i32 1
+ret0:
+  ret i32 0
 }
 
 ; Checks a single line's code portion (comment stripped, len = code_len) for
@@ -775,13 +1370,8 @@ sp3_step:
   %n1 = add i32 %n, 1
   br label %sp3
 chk_lit2:
-  %nd1 = icmp uge i8 %nc, 48
-  %nd2 = icmp ule i8 %nc, 57
-  %nis_d = and i1 %nd1, %nd2
-  %nis_m = icmp eq i8 %nc, 45
-  %nis_p = icmp eq i8 %nc, 43
-  %ns1 = or i1 %nis_d, %nis_m
-  %is_lit2 = or i1 %ns1, %nis_p
+  %fls = call i32 @is_float_lit_start(ptr %line, i32 %n, i32 %code_len)
+  %is_lit2 = icmp ne i32 %fls, 0
   br i1 %is_lit2, label %do_op2, label %no_op2
 do_op2:
   %tok2_end = call i32 @scan_tok_end(ptr %line, i32 %n, i32 %code_len)
@@ -810,7 +1400,7 @@ ret_errs:
 
 ; Checks if trimmed code line starts with `alloca` opcode (either at col 0 or
 ; immediately after the first unquoted `=`). Eliminates `%alloca` / string false positives (H9).
-define internal i32 @match_alloca_at(ptr %s, i32 %len, i32 %off) minsize optsize nounwind {
+define internal i32 @match_alloca_at(ptr captures(none) %s, i32 %len, i32 %off) minsize optsize nounwind memory(read) {
 entry:
   %rem = sub i32 %len, %off
   %ge6 = icmp sge i32 %rem, 6
@@ -858,7 +1448,7 @@ ret0:
   ret i32 0
 }
 
-define internal i32 @line_has_alloca(ptr %s, i32 %len) minsize optsize nounwind {
+define internal i32 @line_has_alloca(ptr captures(none) %s, i32 %len) minsize optsize nounwind memory(read) {
 entry:
   %short = icmp slt i32 %len, 6
   br i1 %short, label %ret0, label %chk_direct
@@ -917,7 +1507,7 @@ ret0:
 }
 
 ; Checks if trimmed code line contains an unquoted '{' (for multiline `define` headers, H9).
-define internal i32 @line_has_unquoted_lbrace(ptr %s, i32 %len) minsize optsize nounwind {
+define internal i32 @line_has_unquoted_lbrace(ptr captures(none) %s, i32 %len) minsize optsize nounwind memory(read) {
 entry:
   br label %loop
 loop:
@@ -945,11 +1535,326 @@ ret0:
   ret i32 0
 }
 
+; Helper: returns 1 if char %c can precede a standalone LLVM keyword (not ident/sigil/dash).
+define internal i32 @is_kw_prev_ok(i8 %c) minsize optsize nounwind memory(none) {
+entry:
+  %id = call i32 @is_ident_ch(i8 %c)
+  %is_id = icmp ne i32 %id, 0
+  %is_pct = icmp eq i8 %c, 37 ; '%'
+  %is_at = icmp eq i8 %c, 64  ; '@'
+  %is_hsh = icmp eq i8 %c, 35 ; '#'
+  %is_dsh = icmp eq i8 %c, 45 ; '-'
+  %b1 = or i1 %is_id, %is_pct
+  %b2 = or i1 %is_at, %is_hsh
+  %b3 = or i1 %b1, %b2
+  %bad = or i1 %b3, %is_dsh
+  %ok = xor i1 %bad, true
+  %r = zext i1 %ok to i32
+  ret i32 %r
+}
+
+; Scans a single trimmed code line for removed pre-LLVM-23 constructs:
+;   @llvm.convert.to.fp16, @llvm.convert.from.fp16, x86_mmx
+define internal i32 @lint_line_removed(ptr captures(none) %filename, i32 %line_no, ptr captures(none) %line, i32 %len, i32 %quiet) minsize optsize nounwind {
+entry:
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %i_next, %step ]
+  %in_str = phi i32 [ 0, %entry ], [ %in_str_n, %step ]
+  %errs = phi i32 [ 0, %entry ], [ %errs_n, %step ]
+  %eof = icmp sge i32 %i, %len
+  br i1 %eof, label %done, label %rd
+rd:
+  %i64 = zext i32 %i to i64
+  %cp = getelementptr i8, ptr %line, i64 %i64
+  %c = load i8, ptr %cp, align 1
+  %is_q = icmp eq i8 %c, 34
+  br i1 %is_q, label %tog_q, label %chk_q
+tog_q:
+  %inv = xor i32 %in_str, 1
+  %iq = add i32 %i, 1
+  br label %step
+chk_q:
+  %sq = icmp ne i32 %in_str, 0
+  br i1 %sq, label %adv1, label %chk_at
+chk_at:
+  %is_at = icmp eq i8 %c, 64 ; '@'
+  br i1 %is_at, label %try_fp16, label %chk_mmx
+try_fp16:
+  %rem = sub i32 %len, %i
+  %m_to = call i32 @slice_starts_with(ptr %cp, i32 %rem, ptr @kw_to_fp16)
+  %is_to = icmp ne i32 %m_to, 0
+  br i1 %is_to, label %chk_to_end, label %try_from
+chk_to_end:
+  %te = add i32 %i, 21
+  %te_eof = icmp sge i32 %te, %len
+  br i1 %te_eof, label %hit_to, label %chk_to_ch
+chk_to_ch:
+  %te64 = zext i32 %te to i64
+  %tep = getelementptr i8, ptr %line, i64 %te64
+  %tec = load i8, ptr %tep, align 1
+  %te_dot = icmp eq i8 %tec, 46
+  %te_id = call i32 @is_ident_ch(i8 %tec)
+  %te_noid = icmp eq i32 %te_id, 0
+  %te_ok = or i1 %te_dot, %te_noid
+  br i1 %te_ok, label %hit_to, label %adv1
+hit_to:
+  call void @emit_lint_msg(ptr %filename, i32 %line_no, ptr @m_err_rm_to16, i32 %quiet)
+  %e_to = add i32 %errs, 1
+  br label %step
+try_from:
+  %m_fr = call i32 @slice_starts_with(ptr %cp, i32 %rem, ptr @kw_from_fp16)
+  %is_fr = icmp ne i32 %m_fr, 0
+  br i1 %is_fr, label %chk_fr_end, label %adv1
+chk_fr_end:
+  %fe = add i32 %i, 23
+  %fe_eof = icmp sge i32 %fe, %len
+  br i1 %fe_eof, label %hit_fr, label %chk_fr_ch
+chk_fr_ch:
+  %fe64 = zext i32 %fe to i64
+  %fep = getelementptr i8, ptr %line, i64 %fe64
+  %fec = load i8, ptr %fep, align 1
+  %fe_dot = icmp eq i8 %fec, 46
+  %fe_id = call i32 @is_ident_ch(i8 %fec)
+  %fe_noid = icmp eq i32 %fe_id, 0
+  %fe_ok = or i1 %fe_dot, %fe_noid
+  br i1 %fe_ok, label %hit_fr, label %adv1
+hit_fr:
+  call void @emit_lint_msg(ptr %filename, i32 %line_no, ptr @m_err_rm_fr16, i32 %quiet)
+  %e_fr = add i32 %errs, 1
+  br label %step
+
+chk_mmx:
+  %is_x = icmp eq i8 %c, 120 ; 'x'
+  %mrem = sub i32 %len, %i
+  %mge7 = icmp sge i32 %mrem, 7
+  %try_m = and i1 %is_x, %mge7
+  br i1 %try_m, label %chk_mmx_prev, label %adv1
+chk_mmx_prev:
+  %mgt0 = icmp sgt i32 %i, 0
+  br i1 %mgt0, label %mmx_prev_rd, label %mmx_cmp
+mmx_prev_rd:
+  %mim1 = sub i32 %i, 1
+  %mim64 = zext i32 %mim1 to i64
+  %mpp = getelementptr i8, ptr %line, i64 %mim64
+  %mpc = load i8, ptr %mpp, align 1
+  %mpok = call i32 @is_kw_prev_ok(i8 %mpc)
+  %is_mpok = icmp ne i32 %mpok, 0
+  br i1 %is_mpok, label %mmx_cmp, label %adv1
+mmx_cmp:
+  %m_mmx = call i32 @slice_starts_with(ptr %cp, i32 %mrem, ptr @kw_x86_mmx)
+  %is_mmx = icmp ne i32 %m_mmx, 0
+  br i1 %is_mmx, label %chk_mmx_end, label %adv1
+chk_mmx_end:
+  %me = add i32 %i, 7
+  %me_eof = icmp sge i32 %me, %len
+  br i1 %me_eof, label %hit_mmx, label %chk_mmx_ch
+chk_mmx_ch:
+  %me64 = zext i32 %me to i64
+  %mep = getelementptr i8, ptr %line, i64 %me64
+  %mec = load i8, ptr %mep, align 1
+  %me_id = call i32 @is_ident_ch(i8 %mec)
+  %me_isid = icmp ne i32 %me_id, 0
+  %me_dsh = icmp eq i8 %mec, 45
+  %me_col = icmp eq i8 %mec, 58
+  %mb1 = or i1 %me_isid, %me_dsh
+  %mbad = or i1 %mb1, %me_col
+  br i1 %mbad, label %adv1, label %hit_mmx
+hit_mmx:
+  call void @emit_lint_msg(ptr %filename, i32 %line_no, ptr @m_err_rm_mmx, i32 %quiet)
+  %e_mmx = add i32 %errs, 1
+  br label %step
+
+adv1:
+  %i_a1 = add i32 %i, 1
+  br label %step
+step:
+  %i_next = phi i32 [ %iq, %tog_q ], [ %te, %hit_to ], [ %fe, %hit_fr ], [ %me, %hit_mmx ], [ %i_a1, %adv1 ]
+  %in_str_n = phi i32 [ %inv, %tog_q ], [ 0, %hit_to ], [ 0, %hit_fr ], [ 0, %hit_mmx ], [ %in_str, %adv1 ]
+  %errs_n = phi i32 [ %errs, %tog_q ], [ %e_to, %hit_to ], [ %e_fr, %hit_fr ], [ %e_mmx, %hit_mmx ], [ %errs, %adv1 ]
+  br label %loop
+done:
+  ret i32 %errs
+}
+
+; Scans a `define`/`declare` header line (or `attributes #N = { ... }` line) for
+; deprecated pre-LLVM-23 attributes:
+;   - `nocapture` anywhere in header -> use `captures(none)`
+;   - `readonly`, `readnone`, `writeonly` in function-attribute position
+;     (after closing `)` of param list, or inside `attributes #N = { ... }`)
+;     -> use `memory(read)` / `memory(none)` / `memory(write)`
+; Valid LLVM 23 parameter attributes (`ptr readonly`, `ptr writeonly`) inside `(...)` are accepted.
+; stage: 0 = before '@', 1 = saw '@', 2 = inside param '(...)', 3 = after param ')'.
+define internal i32 @lint_header_attrs(ptr captures(none) %filename, i32 %line_no, ptr captures(none) %line, i32 %len, i32 %quiet, i32 %is_attr_grp, ptr captures(none) %io_stage, ptr captures(none) %io_pdep) minsize optsize nounwind {
+entry:
+  %st0 = load i32, ptr %io_stage, align 4
+  %pd0 = load i32, ptr %io_pdep, align 4
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %i_next, %step ]
+  %in_str = phi i32 [ 0, %entry ], [ %in_str_n, %step ]
+  %st = phi i32 [ %st0, %entry ], [ %st_n, %step ]
+  %pd = phi i32 [ %pd0, %entry ], [ %pd_n, %step ]
+  %errs = phi i32 [ 0, %entry ], [ %errs_n, %step ]
+  %eof = icmp sge i32 %i, %len
+  br i1 %eof, label %done, label %rd
+rd:
+  %i64 = zext i32 %i to i64
+  %cp = getelementptr i8, ptr %line, i64 %i64
+  %c = load i8, ptr %cp, align 1
+  %is_q = icmp eq i8 %c, 34
+  br i1 %is_q, label %tog_q, label %chk_q
+tog_q:
+  %inv = xor i32 %in_str, 1
+  %iq = add i32 %i, 1
+  br label %step
+chk_q:
+  %sq = icmp ne i32 %in_str, 0
+  br i1 %sq, label %adv1, label %chk_struct
+chk_struct:
+  %s_is0 = icmp eq i32 %st, 0
+  %c_at = icmp eq i8 %c, 64 ; '@'
+  %hit_at = and i1 %s_is0, %c_at
+  br i1 %hit_at, label %on_at, label %chk_open
+on_at:
+  %iat = add i32 %i, 1
+  br label %step
+chk_open:
+  %c_lp = icmp eq i8 %c, 40 ; '('
+  br i1 %c_lp, label %chk_lp_st, label %chk_close
+chk_lp_st:
+  %s_is1 = icmp eq i32 %st, 1
+  br i1 %s_is1, label %on_lp1, label %chk_lp2
+on_lp1:
+  %ilp1 = add i32 %i, 1
+  br label %step
+chk_lp2:
+  %s_is2 = icmp eq i32 %st, 2
+  br i1 %s_is2, label %on_lp2, label %adv1
+on_lp2:
+  %pd_inc = add i32 %pd, 1
+  %ilp2 = add i32 %i, 1
+  br label %step
+chk_close:
+  %s2_cl = icmp eq i32 %st, 2
+  %c_rp = icmp eq i8 %c, 41 ; ')'
+  %hit_rp = and i1 %s2_cl, %c_rp
+  br i1 %hit_rp, label %on_rp, label %chk_lbrace
+on_rp:
+  %pd_dec = sub i32 %pd, 1
+  %closed = icmp sle i32 %pd_dec, 0
+  %st_rp = select i1 %closed, i32 3, i32 2
+  %pd_rp = select i1 %closed, i32 0, i32 %pd_dec
+  %irp = add i32 %i, 1
+  br label %step
+chk_lbrace:
+  %s_is3 = icmp eq i32 %st, 3
+  %not_ag = icmp eq i32 %is_attr_grp, 0
+  %c_lb = icmp eq i8 %c, 123 ; '{'
+  %lb1 = and i1 %s_is3, %not_ag
+  %stop_lb = and i1 %lb1, %c_lb
+  br i1 %stop_lb, label %done, label %chk_word
+
+chk_word:
+  %w_lo = icmp uge i8 %c, 97
+  %w_hi = icmp ule i8 %c, 122
+  %is_w0 = and i1 %w_lo, %w_hi
+  br i1 %is_w0, label %chk_wprev, label %adv1
+chk_wprev:
+  %wgt0 = icmp sgt i32 %i, 0
+  br i1 %wgt0, label %wprev_rd, label %scan_w
+wprev_rd:
+  %wim1 = sub i32 %i, 1
+  %wim64 = zext i32 %wim1 to i64
+  %wpp = getelementptr i8, ptr %line, i64 %wim64
+  %wpc = load i8, ptr %wpp, align 1
+  %wpok = call i32 @is_kw_prev_ok(i8 %wpc)
+  %is_wpok = icmp ne i32 %wpok, 0
+  br i1 %is_wpok, label %scan_w, label %adv1
+scan_w:
+  %w = phi i32 [ %i, %chk_wprev ], [ %i, %wprev_rd ], [ %w1, %scan_w_step ]
+  %weof = icmp sge i32 %w, %len
+  br i1 %weof, label %got_word, label %scan_w_rd
+scan_w_rd:
+  %w64 = zext i32 %w to i64
+  %wcp = getelementptr i8, ptr %line, i64 %w64
+  %wc = load i8, ptr %wcp, align 1
+  %wid = call i32 @is_ident_ch(i8 %wc)
+  %is_wid = icmp ne i32 %wid, 0
+  %is_wdsh = icmp eq i8 %wc, 45
+  %wcont = or i1 %is_wid, %is_wdsh
+  br i1 %wcont, label %scan_w_step, label %chk_w_col
+scan_w_step:
+  %w1 = add i32 %w, 1
+  br label %scan_w
+chk_w_col:
+  %is_wcol = icmp eq i8 %wc, 58 ; ':' label
+  br i1 %is_wcol, label %word_clean, label %got_word
+got_word:
+  %wlen = sub i32 %w, %i
+  %m_nc = call i32 @slice_eq_cstr(ptr %cp, i32 %wlen, ptr @kw_nocapture)
+  %is_nc = icmp ne i32 %m_nc, 0
+  br i1 %is_nc, label %hit_nc, label %chk_fn_attrs
+hit_nc:
+  call void @emit_lint_msg(ptr %filename, i32 %line_no, ptr @m_err_attr_nc, i32 %quiet)
+  %e_nc = add i32 %errs, 1
+  br label %step
+chk_fn_attrs:
+  %in_fn_attr = icmp eq i32 %st, 3
+  br i1 %in_fn_attr, label %chk_ro, label %word_clean
+chk_ro:
+  %m_ro = call i32 @slice_eq_cstr(ptr %cp, i32 %wlen, ptr @kw_readonly)
+  %is_ro = icmp ne i32 %m_ro, 0
+  br i1 %is_ro, label %hit_ro, label %chk_rn
+hit_ro:
+  call void @emit_lint_msg(ptr %filename, i32 %line_no, ptr @m_err_attr_ro, i32 %quiet)
+  %e_ro = add i32 %errs, 1
+  br label %step
+chk_rn:
+  %m_rn = call i32 @slice_eq_cstr(ptr %cp, i32 %wlen, ptr @kw_readnone)
+  %is_rn = icmp ne i32 %m_rn, 0
+  br i1 %is_rn, label %hit_rn, label %chk_wo
+hit_rn:
+  call void @emit_lint_msg(ptr %filename, i32 %line_no, ptr @m_err_attr_rn, i32 %quiet)
+  %e_rn = add i32 %errs, 1
+  br label %step
+chk_wo:
+  %m_wo = call i32 @slice_eq_cstr(ptr %cp, i32 %wlen, ptr @kw_writeonly)
+  %is_wo = icmp ne i32 %m_wo, 0
+  br i1 %is_wo, label %hit_wo, label %word_clean
+hit_wo:
+  call void @emit_lint_msg(ptr %filename, i32 %line_no, ptr @m_err_attr_wo, i32 %quiet)
+  %e_wo = add i32 %errs, 1
+  br label %step
+word_clean:
+  br label %step
+
+adv1:
+  %i_a1 = add i32 %i, 1
+  br label %step
+step:
+  %i_next = phi i32 [ %iq, %tog_q ], [ %iat, %on_at ], [ %ilp1, %on_lp1 ], [ %ilp2, %on_lp2 ], [ %irp, %on_rp ], [ %w, %hit_nc ], [ %w, %hit_ro ], [ %w, %hit_rn ], [ %w, %hit_wo ], [ %w, %word_clean ], [ %i_a1, %adv1 ]
+  %in_str_n = phi i32 [ %inv, %tog_q ], [ 0, %on_at ], [ 0, %on_lp1 ], [ 0, %on_lp2 ], [ 0, %on_rp ], [ 0, %hit_nc ], [ 0, %hit_ro ], [ 0, %hit_rn ], [ 0, %hit_wo ], [ 0, %word_clean ], [ %in_str, %adv1 ]
+  %st_n = phi i32 [ %st, %tog_q ], [ 1, %on_at ], [ 2, %on_lp1 ], [ 2, %on_lp2 ], [ %st_rp, %on_rp ], [ %st, %hit_nc ], [ %st, %hit_ro ], [ %st, %hit_rn ], [ %st, %hit_wo ], [ %st, %word_clean ], [ %st, %adv1 ]
+  %pd_n = phi i32 [ %pd, %tog_q ], [ %pd, %on_at ], [ 1, %on_lp1 ], [ %pd_inc, %on_lp2 ], [ %pd_rp, %on_rp ], [ %pd, %hit_nc ], [ %pd, %hit_ro ], [ %pd, %hit_rn ], [ %pd, %hit_wo ], [ %pd, %word_clean ], [ %pd, %adv1 ]
+  %errs_n = phi i32 [ %errs, %tog_q ], [ %errs, %on_at ], [ %errs, %on_lp1 ], [ %errs, %on_lp2 ], [ %errs, %on_rp ], [ %e_nc, %hit_nc ], [ %e_ro, %hit_ro ], [ %e_rn, %hit_rn ], [ %e_wo, %hit_wo ], [ %errs, %word_clean ], [ %errs, %adv1 ]
+  br label %loop
+done:
+  store i32 %st, ptr %io_stage, align 4
+  store i32 %pd, ptr %io_pdep, align 4
+  ret i32 %errs
+}
+
 ; Lints an LLVM IR source buffer in memory. Returns total error count.
 ; Pass quiet=1 in unit tests to suppress stderr messages.
-; func_state: 0 = outside function, 1 = multiline `define` header before '{', 2 = inside body.
+; func_state: 0 = outside function, 1 = multiline `define` header before '{',
+;             2 = inside body, 3 = multiline `declare` header before param ')'.
 define dso_local i32 @cli_lint_buffer(ptr %filename, ptr %data, i32 %len, i32 %quiet) minsize optsize nounwind {
 entry:
+  %hdr_stage = alloca i32, align 4
+  %hdr_pdep = alloca i32, align 4
+  store i32 0, ptr %hdr_stage, align 4
+  store i32 0, ptr %hdr_pdep, align 4
   br label %line_loop
 line_loop:
   %pos = phi i32 [ 0, %entry ], [ %next_pos, %line_next ]
@@ -1044,42 +1949,87 @@ trimmed:
 analyze_line:
   %ts_64 = zext i32 %ts to i64
   %tp = getelementptr i8, ptr %line_p, i64 %ts_64
-  ; 1. Run float exactness check on this line
+  ; 1. Run float literal & removed pre-LLVM-23 construct checks on this line
   %ferr = call i32 @lint_line_floats(ptr %filename, i32 %line_no, ptr %tp, i32 %tlen, i32 %quiet)
-  %errs1 = add i32 %errs, %ferr
+  %rerr = call i32 @lint_line_removed(ptr %filename, i32 %line_no, ptr %tp, i32 %tlen, i32 %quiet)
+  %errs0 = add i32 %errs, %ferr
+  %errs1 = add i32 %errs0, %rerr
 
-  ; 2. Track function & entry block state (handling multiline `define` headers, H9)
+  ; 2. Track function/declare headers, deprecated LLVM attributes, & entry block state
   %fc0 = load i8, ptr %tp, align 1
+  %in_body_st = icmp eq i32 %func_state, 2
   %is_close_br = icmp eq i8 %fc0, 125 ; '}'
-  br i1 %is_close_br, label %func_end, label %chk_in_hdr
+  %hit_fend = and i1 %in_body_st, %is_close_br
+  br i1 %hit_fend, label %func_end, label %chk_in_hdr
 func_end:
   br label %line_next_state
 
 chk_in_hdr:
   %in_hdr = icmp eq i32 %func_state, 1
-  br i1 %in_hdr, label %hdr_wait_brace, label %chk_func_start
+  br i1 %in_hdr, label %hdr_wait_brace, label %chk_in_decl_hdr
 hdr_wait_brace:
+  %ha_err = call i32 @lint_header_attrs(ptr %filename, i32 %line_no, ptr %tp, i32 %tlen, i32 %quiet, i32 0, ptr %hdr_stage, ptr %hdr_pdep)
+  %errs_hdr = add i32 %errs1, %ha_err
   %hb = call i32 @line_has_unquoted_lbrace(ptr %tp, i32 %tlen)
   %has_hb = icmp ne i32 %hb, 0
   %fs_hdr = select i1 %has_hb, i32 2, i32 1
   br label %line_next_state
 
+chk_in_decl_hdr:
+  %in_dhdr = icmp eq i32 %func_state, 3
+  br i1 %in_dhdr, label %dhdr_cont, label %chk_func_start
+dhdr_cont:
+  %dha_err = call i32 @lint_header_attrs(ptr %filename, i32 %line_no, ptr %tp, i32 %tlen, i32 %quiet, i32 0, ptr %hdr_stage, ptr %hdr_pdep)
+  %errs_dhdr = add i32 %errs1, %dha_err
+  %dst = load i32, ptr %hdr_stage, align 4
+  %dhdr_done = icmp sge i32 %dst, 3
+  %fs_dhdr = select i1 %dhdr_done, i32 0, i32 3
+  br label %line_next_state
+
 chk_func_start:
-  %ge7 = icmp sge i32 %tlen, 7
-  br i1 %ge7, label %chk_def, label %chk_inside
-chk_def:
-  %sw_d = call i32 @lml_str_starts_with(ptr %tp, ptr @s_define)
-  %is_def = icmp ne i32 %sw_d, 0
-  br i1 %is_def, label %func_begin, label %chk_inside
+  %is_def_sw = call i32 @slice_starts_with(ptr %tp, i32 %tlen, ptr @s_define)
+  %is_def = icmp ne i32 %is_def_sw, 0
+  br i1 %is_def, label %func_begin, label %chk_decl_start
 func_begin:
+  store i32 0, ptr %hdr_stage, align 4
+  store i32 0, ptr %hdr_pdep, align 4
+  %da_err = call i32 @lint_header_attrs(ptr %filename, i32 %line_no, ptr %tp, i32 %tlen, i32 %quiet, i32 0, ptr %hdr_stage, ptr %hdr_pdep)
+  %errs_def = add i32 %errs1, %da_err
   %db = call i32 @line_has_unquoted_lbrace(ptr %tp, i32 %tlen)
   %has_db = icmp ne i32 %db, 0
   %fs_def = select i1 %has_db, i32 2, i32 1
   br label %line_next_state
 
+chk_decl_start:
+  %is_dcl_sw = call i32 @slice_starts_with(ptr %tp, i32 %tlen, ptr @s_declare)
+  %is_dcl = icmp ne i32 %is_dcl_sw, 0
+  br i1 %is_dcl, label %decl_begin, label %chk_attr_grp
+decl_begin:
+  store i32 0, ptr %hdr_stage, align 4
+  store i32 0, ptr %hdr_pdep, align 4
+  %cla_err = call i32 @lint_header_attrs(ptr %filename, i32 %line_no, ptr %tp, i32 %tlen, i32 %quiet, i32 0, ptr %hdr_stage, ptr %hdr_pdep)
+  %errs_dcl = add i32 %errs1, %cla_err
+  %cl_st = load i32, ptr %hdr_stage, align 4
+  %cl_pd = load i32, ptr %hdr_pdep, align 4
+  %cl_open1 = icmp slt i32 %cl_st, 3
+  %cl_open2 = icmp sgt i32 %cl_pd, 0
+  %cl_ml = and i1 %cl_open1, %cl_open2
+  %fs_dcl = select i1 %cl_ml, i32 3, i32 0
+  br label %line_next_state
+
+chk_attr_grp:
+  %is_ag_sw = call i32 @slice_starts_with(ptr %tp, i32 %tlen, ptr @s_attributes)
+  %is_ag = icmp ne i32 %is_ag_sw, 0
+  br i1 %is_ag, label %attr_grp_chk, label %chk_inside
+attr_grp_chk:
+  store i32 3, ptr %hdr_stage, align 4
+  store i32 0, ptr %hdr_pdep, align 4
+  %ag_err = call i32 @lint_header_attrs(ptr %filename, i32 %line_no, ptr %tp, i32 %tlen, i32 %quiet, i32 1, ptr %hdr_stage, ptr %hdr_pdep)
+  %errs_ag = add i32 %errs1, %ag_err
+  br label %line_next_state
+
 chk_inside:
-  %in_body = icmp eq i32 %func_state, 2
-  br i1 %in_body, label %chk_label, label %keep_state
+  br i1 %in_body_st, label %chk_label, label %keep_state
 
 chk_label:
   %last_i = sub i32 %tlen, 1
@@ -1122,17 +2072,11 @@ chk_inst:
   %bad_al = and i1 %is_al, %not_ent
   br i1 %bad_al, label %err_alloca, label %mark_inst
 err_alloca:
-  %q_a = icmp ne i32 %quiet, 0
-  br i1 %q_a, label %inc_al, label %pr_al
-pr_al:
-  call void @emit_lint_loc(ptr %filename, i32 %line_no)
-  call void @cli_err(ptr @m_err_alloca)
-  br label %inc_al
-inc_al:
+  call void @emit_lint_msg(ptr %filename, i32 %line_no, ptr @m_err_alloca, i32 %quiet)
   %errs_al = add i32 %errs1, 1
   br label %mark_inst
 mark_inst:
-  %errs_inst = phi i32 [ %errs1, %chk_inst ], [ %errs_al, %inc_al ]
+  %errs_inst = phi i32 [ %errs1, %chk_inst ], [ %errs_al, %err_alloca ]
   br label %line_next_state
 
 keep_state:
@@ -1141,10 +2085,10 @@ line_skip:
   br label %line_next_state
 
 line_next_state:
-  %fstate_n = phi i32 [ 0, %func_end ], [ %fs_hdr, %hdr_wait_brace ], [ %fs_def, %func_begin ], [ 2, %is_label ], [ 2, %mark_inst ], [ %func_state, %keep_state ], [ %func_state, %line_skip ]
-  %in_entry_n = phi i32 [ 1, %func_end ], [ 1, %hdr_wait_brace ], [ 1, %func_begin ], [ %ie_lbl, %is_label ], [ %in_entry, %mark_inst ], [ %in_entry, %keep_state ], [ %in_entry, %line_skip ]
-  %saw_inst_n = phi i32 [ 0, %func_end ], [ 0, %hdr_wait_brace ], [ 0, %func_begin ], [ %saw_inst, %is_label ], [ 1, %mark_inst ], [ %saw_inst, %keep_state ], [ %saw_inst, %line_skip ]
-  %errs_n = phi i32 [ %errs1, %func_end ], [ %errs1, %hdr_wait_brace ], [ %errs1, %func_begin ], [ %errs1, %is_label ], [ %errs_inst, %mark_inst ], [ %errs1, %keep_state ], [ %errs, %line_skip ]
+  %fstate_n = phi i32 [ 0, %func_end ], [ %fs_hdr, %hdr_wait_brace ], [ %fs_dhdr, %dhdr_cont ], [ %fs_def, %func_begin ], [ %fs_dcl, %decl_begin ], [ 0, %attr_grp_chk ], [ 2, %is_label ], [ 2, %mark_inst ], [ %func_state, %keep_state ], [ %func_state, %line_skip ]
+  %in_entry_n = phi i32 [ 1, %func_end ], [ 1, %hdr_wait_brace ], [ 1, %dhdr_cont ], [ 1, %func_begin ], [ 1, %decl_begin ], [ 1, %attr_grp_chk ], [ %ie_lbl, %is_label ], [ %in_entry, %mark_inst ], [ %in_entry, %keep_state ], [ %in_entry, %line_skip ]
+  %saw_inst_n = phi i32 [ 0, %func_end ], [ 0, %hdr_wait_brace ], [ 0, %dhdr_cont ], [ 0, %func_begin ], [ 0, %decl_begin ], [ 0, %attr_grp_chk ], [ %saw_inst, %is_label ], [ 1, %mark_inst ], [ %saw_inst, %keep_state ], [ %saw_inst, %line_skip ]
+  %errs_n = phi i32 [ %errs1, %func_end ], [ %errs_hdr, %hdr_wait_brace ], [ %errs_dhdr, %dhdr_cont ], [ %errs_def, %func_begin ], [ %errs_dcl, %decl_begin ], [ %errs_ag, %attr_grp_chk ], [ %errs1, %is_label ], [ %errs_inst, %mark_inst ], [ %errs1, %keep_state ], [ %errs, %line_skip ]
   br label %line_next
 
 line_next:
@@ -1393,7 +2337,7 @@ done:
 ;   2 = internal/private (do NOT export)
 ;   1 = skippable linkage/preemption/visibility/DLL/unnamed_addr modifier
 ;   0 = not a skippable modifier (start of return type / calling convention / attr)
-define internal i32 @classify_def_kw(ptr %tok) minsize optsize nounwind {
+define internal i32 @classify_def_kw(ptr captures(none) %tok) minsize optsize nounwind memory(read) {
 entry:
   %p1 = call i32 @lml_str_eq(ptr %tok, ptr @kw_internal)
   %p2 = call i32 @lml_str_eq(ptr %tok, ptr @kw_private)
