@@ -19,9 +19,11 @@ function Find-Tool([string]$Name) {
         "C:\Program Files (x86)\LLVM\bin\$Name",
         "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\$Name",
         "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\$Name",
+        "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\Llvm\x64\bin\$Name",
         "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin\$Name",
         "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\ARM64\bin\$Name",
         "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\ARM64\bin\$Name",
+        "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\Llvm\ARM64\bin\$Name",
         "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\ARM64\bin\$Name"
     )
     foreach ($p in $candidates) {
@@ -87,8 +89,12 @@ $objDir = Join-Path $root "build\bootstrap-obj"
 $outExe = Join-Path $root "build\lml.exe"
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 
-$sources = @(
-    (Join-Path $stdRoot "core\core.ll"),
+$sources = @((Join-Path $stdRoot "core\core.ll"))
+foreach ($optMod in @("core\fmt.ll", "core\arena.ll", "core\hash.ll", "core\rng.ll")) {
+    $optPath = Join-Path $stdRoot $optMod
+    if (Test-Path $optPath) { $sources += $optPath }
+}
+$sources += @(
     (Join-Path $stdRoot "core\core_win.ll"),
     (Join-Path $stdRoot $coreArch),
     (Join-Path $stdRoot "json\json.ll"),
@@ -127,11 +133,30 @@ $linkArgs = @(
 & $lld @linkArgs
 if ($LASTEXITCODE -ne 0) { throw "lld-link failed" }
 
-# Zero-CRT verification
-$imports = (& $readobj --coff-imports $outExe | Out-String)
-if ($imports -match '(?i)(ucrt|vcruntime|msvcrt|api-ms-win-crt)') {
+# Fail-closed Zero-CRT verification: verify File: header and scan ONLY Name: entries
+$importLines = & $readobj --coff-imports $outExe
+if ($LASTEXITCODE -ne 0) {
     Remove-Item -Force $outExe -ErrorAction SilentlyContinue
-    throw "ERROR: build\lml.exe imports forbidden CRT DLL!"
+    throw "ERROR: llvm-readobj --coff-imports failed with exit code $LASTEXITCODE"
+}
+$sawFile = $false
+foreach ($rawLine in $importLines) {
+    $line = $rawLine.Trim()
+    if ($line -match '(?i)^File:') {
+        $sawFile = $true
+        continue
+    }
+    if ($line -match '(?i)^Name:\s*(.+)$') {
+        $dllName = $Matches[1].Trim()
+        if ($dllName -match '(?i)(ucrt|vcruntime|msvcrt|msvcr|msvcp|concrt|api-ms-win-crt)') {
+            Remove-Item -Force $outExe -ErrorAction SilentlyContinue
+            throw "ERROR: build\lml.exe imports forbidden CRT DLL: $dllName"
+        }
+    }
+}
+if (-not $sawFile) {
+    Remove-Item -Force $outExe -ErrorAction SilentlyContinue
+    throw "ERROR: llvm-readobj produced unexpected output (missing File: header)"
 }
 
 $size = (Get-Item $outExe).Length

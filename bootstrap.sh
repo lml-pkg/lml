@@ -35,7 +35,7 @@ case "$OS" in
         exit 1
         ;;
     esac
-    REQ_TOOLS="clang llvm-readobj"
+    set -- clang llvm-readobj
     ;;
   Darwin)
     case "$ARCH" in
@@ -58,7 +58,7 @@ case "$OS" in
         exit 1
         ;;
     esac
-    REQ_TOOLS="clang otool"
+    set -- clang otool
     ;;
   *)
     echo "bootstrap: unsupported OS: $OS (use bootstrap.ps1 on Windows)" >&2
@@ -66,7 +66,7 @@ case "$OS" in
     ;;
 esac
 
-for tool in $REQ_TOOLS; do
+for tool in "$@"; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "bootstrap: required tool not found in PATH: $tool" >&2
     exit 1
@@ -92,58 +92,121 @@ OBJ_DIR="$ROOT_DIR/build/bootstrap-obj"
 OUT_BIN="$ROOT_DIR/build/lml"
 mkdir -p "$OBJ_DIR"
 
-SOURCES="
-$STD_DIR/core/core.ll
-$STD_DIR/$CORE_OS
-$STD_DIR/$CORE_ARCH
-$STD_DIR/json/json.ll
-$ROOT_DIR/cli/os_common.ll
-$ROOT_DIR/$CLI_OS
-$ROOT_DIR/$CLI_ARCH
-$ROOT_DIR/cli/manifest_lock.ll
-$ROOT_DIR/cli/lint_decls.ll
-$ROOT_DIR/cli/cli_main.ll
-"
+# Collect source list in positional parameters to preserve spaces in paths safely.
+set -- "$STD_DIR/core/core.ll"
+for opt_mod in core/fmt.ll core/arena.ll core/hash.ll core/rng.ll; do
+  if [ -f "$STD_DIR/$opt_mod" ]; then
+    set -- "$@" "$STD_DIR/$opt_mod"
+  fi
+done
+set -- "$@" \
+  "$STD_DIR/$CORE_OS" \
+  "$STD_DIR/$CORE_ARCH" \
+  "$STD_DIR/json/json.ll" \
+  "$ROOT_DIR/cli/os_common.ll" \
+  "$ROOT_DIR/$CLI_OS" \
+  "$ROOT_DIR/$CLI_ARCH" \
+  "$ROOT_DIR/cli/manifest_lock.ll" \
+  "$ROOT_DIR/cli/lint_decls.ll" \
+  "$ROOT_DIR/cli/cli_main.ll"
 
-BCS=""
+# Compile each source to bitcode, rotating compiled .bc paths into positional parameters.
 IDX=0
-for src in $SOURCES; do
-  base=$(basename "$src" .ll)
+SRC_COUNT=$#
+while [ "$IDX" -lt "$SRC_COUNT" ]; do
+  src=$1
+  shift
+  base=$(basename -- "$src" .ll)
   bc="$OBJ_DIR/${IDX}_${base}.bc"
   echo "  [cc]   $src"
   clang -target "$TRIPLE" -Oz -flto -fno-stack-protector -Wno-override-module -c "$src" -o "$bc"
-  BCS="$BCS $bc"
+  set -- "$@" "$bc"
   IDX=$((IDX + 1))
 done
 
 echo "  [link] build/lml ($TRIPLE)"
 if [ "$OS" = "Darwin" ]; then
-  # shellcheck disable=SC2086
-  clang -target "$TRIPLE" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" $BCS -lSystem
+  clang -target "$TRIPLE" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
 
-  # Minimal libSystem.B.dylib-only verification
-  LIBS=$(otool -L "$OUT_BIN" | tail -n +2 | tr '[:upper:]' '[:lower:]')
-  if printf '%s\n' "$LIBS" | grep -Eq '(libc\+\+|libstdc\+\+|libgcc|/opt/homebrew|/usr/local)'; then
+  # Fail-closed libSystem.B.dylib-only verification
+  if ! RAW_OUT=$(otool -L "$OUT_BIN"); then
     rm -f "$OUT_BIN"
-    echo "ERROR: build/lml links forbidden runtime library!" >&2
+    echo "ERROR: otool -L verification failed!" >&2
+    exit 1
+  fi
+  BAD_DYLIB=$(printf '%s\n' "$RAW_OUT" | awk '
+    NR == 1 {
+      if ($0 !~ /:[[:space:]]*$/) { print "UNEXPECTED_HEADER"; exit 0 }
+      next
+    }
+    /^[[:space:]]*$/ { next }
+    /:[[:space:]]*$/ { next }
+    {
+      tok = tolower($1)
+      sub(/\(.*/, "", tok)
+      if (tok != "/usr/lib/libsystem.b.dylib") {
+        print tok
+        exit 0
+      }
+    }
+  ')
+  if [ -z "$RAW_OUT" ] || [ -n "$BAD_DYLIB" ]; then
+    rm -f "$OUT_BIN"
+    echo "ERROR: build/lml links forbidden macOS runtime library: ${BAD_DYLIB:-empty output}" >&2
     exit 1
   fi
   SIZE=$(wc -c < "$OUT_BIN" | tr -d ' ')
   echo "bootstrap: built build/lml ($SIZE bytes, libSystem-only OK)"
 else
   if command -v ld.lld >/dev/null 2>&1; then
-    # shellcheck disable=SC2086
-    ld.lld -static --gc-sections --icf=all --strip-all -z noseparate-code --build-id=none -e _start -o "$OUT_BIN" $BCS
+    ld.lld -static --gc-sections --icf=all --strip-all -z noseparate-code --build-id=none -e _start -o "$OUT_BIN" "$@"
   else
-    # shellcheck disable=SC2086
-    clang -target "$TRIPLE" -nostdlib -static -Oz -flto -Wl,--gc-sections,-s,-z,noseparate-code,--build-id=none -Wl,-e,_start -o "$OUT_BIN" $BCS
+    clang -target "$TRIPLE" -nostdlib -static -Oz -flto -Wl,--gc-sections,-s,-z,noseparate-code,--build-id=none -Wl,-e,_start -o "$OUT_BIN" "$@"
   fi
 
-  # Zero-libc verification
-  NEEDED=$(llvm-readobj --needed-libs "$OUT_BIN" | awk '/NeededLibraries/,0' | tr '[:upper:]' '[:lower:]')
-  if printf '%s\n' "$NEEDED" | grep -Eq '(libc\.|libstdc\+\+|libgcc|ld-linux)'; then
+  # Fail-closed zero-libc verification: require empty NeededLibraries [ ] section
+  if ! RAW_OUT=$(llvm-readobj --needed-libs "$OUT_BIN"); then
     rm -f "$OUT_BIN"
-    echo "ERROR: build/lml links forbidden C/C++ runtime library!" >&2
+    echo "ERROR: llvm-readobj --needed-libs verification failed!" >&2
+    exit 1
+  fi
+  VERIFY_RES=$(printf '%s\n' "$RAW_OUT" | awk '
+    BEGIN { in_sec = 0; saw_sec = 0; saw_close = 0 }
+    {
+      line = $0
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+      if (line == "") next
+      lo = tolower(line)
+      if (!in_sec) {
+        if (index(lo, "neededlibraries") == 1) {
+          if (lo ~ /^neededlibraries[[:space:]]*\[[[:space:]]*$/) {
+            saw_sec = 1
+            in_sec = 1
+          } else if (lo ~ /^neededlibraries[[:space:]]*\[[[:space:]]*\][[:space:]]*$/) {
+            saw_sec = 1
+            saw_close = 1
+          } else {
+            print "FORBIDDEN:" line
+            exit 0
+          }
+        }
+        next
+      }
+      if (line == "]") {
+        in_sec = 0
+        saw_close = 1
+        next
+      }
+      print "FORBIDDEN:" line
+      exit 0
+    }
+    END {
+      if (!saw_sec || !saw_close) print "MISSING_SECTION"
+    }
+  ')
+  if [ -z "$RAW_OUT" ] || [ -n "$VERIFY_RES" ]; then
+    rm -f "$OUT_BIN"
+    echo "ERROR: build/lml failed zero-libc verification ($VERIFY_RES)!" >&2
     exit 1
   fi
   SIZE=$(wc -c < "$OUT_BIN" | tr -d ' ')

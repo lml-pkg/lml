@@ -31,13 +31,16 @@ jobs:
         shell: pwsh
         run: .\build\lml.exe lint
 
-      - name: Run zero-CRT CLI unit tests (Windows x64)
-        shell: pwsh
-        run: .\build\lml.exe test
-
-      - name: Self-host build lml.exe + Zero-CRT check
+      - name: Run zero-CRT CLI unit tests (Oz & O2)
         shell: pwsh
         run: |
+          .\build\lml.exe test
+          .\build\lml.exe test --opt O2 --rebuild
+
+      - name: Self-host build lml.exe (Oz & O2) + Zero-CRT check
+        shell: pwsh
+        run: |
+          .\build\lml.exe build --opt O2 --rebuild
           .\build\lml.exe build --rebuild
           .\build\lml.exe --version
 
@@ -49,7 +52,7 @@ jobs:
           .\build\lml.exe build --target linux-x64 --out build\lml-linux-x64
           .\build\lml.exe build --target linux-arm64 --out build\lml-linux-arm64
 
-      - name: E2E smoke test (init, add, decls, build, run, test, clean)
+      - name: E2E smoke test (init, add, remove, decls, build, run, test, clean)
         shell: pwsh
         run: |
           $repoRoot = (Get-Location).Path
@@ -79,6 +82,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "lml test failed" }
             & $lml clean
             if ($LASTEXITCODE -ne 0) { throw "lml clean failed" }
+            & $lml build --unknown-flag 2>$null
+            if ($LASTEXITCODE -eq 0) { throw "expected unknown flag to fail" }
           } finally {
             Pop-Location
           }
@@ -100,14 +105,36 @@ jobs:
       - name: Lint all LLVM IR files
         run: ./build/lml lint
 
-      - name: Run zero-libc CLI unit tests (Linux x86_64)
-        run: ./build/lml test
-
-      - name: Self-host build lml + Zero-libc check
+      - name: Run zero-libc CLI unit tests (default & O2)
         run: |
+          ./build/lml test
+          ./build/lml test --opt O2 --rebuild
+
+      - name: Self-host build lml (O2 & Oz) + Zero-libc check
+        run: |
+          ./build/lml build --opt O2 --rebuild
           ./build/lml build --rebuild
           ./build/lml --version
           file ./build/lml
+
+      - name: Cross-compile all IR modules at -O2 across all 6 target triples
+        run: |
+          set -eu
+          for f in cli/*.ll tests/*.ll; do
+            case "$f" in
+              *linux_x64*)   targets="x86_64-unknown-linux-gnu" ;;
+              *linux_arm64*) targets="aarch64-unknown-linux-gnu" ;;
+              *linux*)       targets="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu" ;;
+              *macos_x64*)   targets="x86_64-apple-macos11" ;;
+              *macos_arm64*) targets="arm64-apple-macos11" ;;
+              *macos*)       targets="arm64-apple-macos11 x86_64-apple-macos11" ;;
+              *win*)         targets="x86_64-pc-windows-msvc aarch64-pc-windows-msvc" ;;
+              *)             targets="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc arm64-apple-macos11 x86_64-apple-macos11" ;;
+            esac
+            for t in $targets; do
+              clang -O2 -Wno-override-module -c -target "$t" "$f" -o /dev/null
+            done
+          done
 
       - name: Cross-compile & execute Linux aarch64 static zero-libc ELF via qemu-aarch64
         run: |
@@ -117,7 +144,7 @@ jobs:
           echo "$OUT"
           echo "$OUT" | grep -q "host: linux-aarch64"
 
-      - name: E2E smoke test & platform guard on Linux
+      - name: E2E smoke test, platform guard & negative security checks on Linux
         run: |
           REPO_ROOT="$(pwd)"
           LML="$REPO_ROOT/build/lml"
@@ -137,12 +164,28 @@ jobs:
           "$LML" test
           "$LML" clean
 
+          # Negative checks: platform guard, unknown flags, symlink clean safety, symlink loop lint safety
           if "$LML" add lml-ext/win github:lml-pkg/lml-ext@main#win 2>err.txt; then
             echo "ERROR: expected lml add lml-ext/win to fail on Linux!"
             exit 1
           fi
           cat err.txt
           grep -q "does not support target linux-x86_64" err.txt
+
+          if "$LML" build --bogus-flag 2>/dev/null; then
+            echo "ERROR: expected unknown flag to fail!"
+            exit 1
+          fi
+
+          mkdir -p "$TMP_DIR/victim"
+          echo keep > "$TMP_DIR/victim/sentinel.txt"
+          ln -s "$TMP_DIR/victim" "$TMP_DIR/demo/build"
+          "$LML" clean
+          test -f "$TMP_DIR/victim/sentinel.txt"
+
+          mkdir -p "$TMP_DIR/loopdir"
+          ln -s . "$TMP_DIR/loopdir/self"
+          "$LML" lint "$TMP_DIR/loopdir"
 
   macos:
     runs-on: macos-latest
@@ -161,11 +204,14 @@ jobs:
       - name: Lint all LLVM IR files
         run: ./build/lml lint
 
-      - name: Run CLI unit tests (macOS arm64)
-        run: ./build/lml test
-
-      - name: Self-host build lml + libSystem-only check (macOS arm64)
+      - name: Run CLI unit tests (default & O2)
         run: |
+          ./build/lml test
+          ./build/lml test --opt O2 --rebuild
+
+      - name: Self-host build lml (O2 & Oz) + libSystem-only check (macOS arm64)
+        run: |
+          ./build/lml build --opt O2 --rebuild
           ./build/lml build --rebuild
           OUT=$(./build/lml --version)
           echo "$OUT"

@@ -1,4 +1,4 @@
-; cli/os_linux_arm64.ll -- Linux aarch64 ELF entry point (_start).
+; cli/os_linux_arm64.ll -- Linux aarch64 ELF entry point (_start) and arch syscalls.
 
 declare void @lml_linux_start(i64, ptr, ptr)
 
@@ -13,3 +13,24 @@ module asm "  add x2, x1, x0, lsl #3"
 module asm "  add x2, x2, #8"
 module asm "  bl lml_linux_start"
 module asm "  brk #0"
+
+define dso_local i32 @cli_linux_o_nofollow() minsize optsize nounwind {
+entry:
+  ret i32 32768 ; 0100000 on aarch64
+}
+
+define dso_local i64 @cli_linux_faccessat(i64 %dirfd, ptr %path, i64 %mode) minsize optsize nounwind {
+entry:
+  %pi = ptrtoint ptr %path to i64
+  ; __NR_faccessat = 48 on aarch64
+  %r = call i64 asm sideeffect "svc #0", "={x0},{x8},{x0},{x1},{x2},~{memory}"(i64 48, i64 %dirfd, i64 %pi, i64 %mode)
+  ret i64 %r
+}
+
+define dso_local i32 @cli_linux_getpid() minsize optsize nounwind {
+entry:
+  ; __NR_getpid = 172 on aarch64
+  %r = call i64 asm sideeffect "svc #0", "={x0},{x8},~{memory}"(i64 172)
+  %p = trunc i64 %r to i32
+  ret i32 %p
+}
