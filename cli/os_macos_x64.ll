@@ -6,25 +6,25 @@ declare i32 @"lstat$INODE64"(ptr, ptr)
 declare ptr @"opendir$INODE64"(ptr)
 declare ptr @"readdir$INODE64"(ptr)
 
-define dso_local i32 @cli_darwin_stat(ptr %path, ptr %st_buf) minsize optsize nounwind {
+define dso_local i32 @cli_darwin_stat(ptr %path, ptr %st_buf) nounwind {
 entry:
   %r = call i32 @"stat$INODE64"(ptr %path, ptr %st_buf)
   ret i32 %r
 }
 
-define dso_local i32 @cli_darwin_lstat(ptr %path, ptr %st_buf) minsize optsize nounwind {
+define dso_local i32 @cli_darwin_lstat(ptr %path, ptr %st_buf) nounwind {
 entry:
   %r = call i32 @"lstat$INODE64"(ptr %path, ptr %st_buf)
   ret i32 %r
 }
 
-define dso_local ptr @cli_darwin_opendir(ptr %path) minsize optsize nounwind {
+define dso_local ptr @cli_darwin_opendir(ptr %path) nounwind {
 entry:
   %r = call ptr @"opendir$INODE64"(ptr %path)
   ret ptr %r
 }
 
-define dso_local ptr @cli_darwin_readdir(ptr %dirp) minsize optsize nounwind {
+define dso_local ptr @cli_darwin_readdir(ptr %dirp) nounwind {
 entry:
   %r = call ptr @"readdir$INODE64"(ptr %dirp)
   ret ptr %r

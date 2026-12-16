@@ -133,7 +133,7 @@ declare i32 @cli_dir_exists(ptr)
 ; Character & Number Parsing Helpers
 ; ============================================================================
 
-define internal i32 @is_ws(i8 %c) minsize optsize nounwind memory(none) {
+define internal i32 @is_ws(i8 %c) nounwind memory(none) {
 entry:
   %a = icmp eq i8 %c, 32
   %b = icmp eq i8 %c, 9
@@ -144,7 +144,7 @@ entry:
   ret i32 %r
 }
 
-define internal i32 @is_ws_or_nl(i8 %c) minsize optsize nounwind memory(none) {
+define internal i32 @is_ws_or_nl(i8 %c) nounwind memory(none) {
 entry:
   %w = call i32 @is_ws(i8 %c)
   %is_w = icmp ne i32 %w, 0
@@ -154,7 +154,7 @@ entry:
   ret i32 %r
 }
 
-define internal i32 @is_ident_ch(i8 %c) minsize optsize nounwind memory(none) {
+define internal i32 @is_ident_ch(i8 %c) nounwind memory(none) {
 entry:
   %d1 = icmp uge i8 %c, 48
   %d2 = icmp ule i8 %c, 57
@@ -177,7 +177,7 @@ entry:
   ret i32 %r
 }
 
-define internal i8 @ascii_lower(i8 %c) minsize optsize nounwind memory(none) {
+define internal i8 @ascii_lower(i8 %c) nounwind memory(none) {
 entry:
   %u1 = icmp uge i8 %c, 65
   %u2 = icmp ule i8 %c, 90
@@ -187,7 +187,7 @@ entry:
   ret i8 %r
 }
 
-define internal i32 @hex_nibble(i8 %c) minsize optsize nounwind memory(none) {
+define internal i32 @hex_nibble(i8 %c) nounwind memory(none) {
 entry:
   %d1 = icmp uge i8 %c, 48
   %d2 = icmp ule i8 %c, 57
@@ -222,7 +222,7 @@ bad:
 }
 
 ; Bounds-safe exact slice comparison against NUL-terminated cstr.
-define internal i32 @slice_eq_cstr(ptr captures(none) %s, i32 %len, ptr captures(none) %cstr) minsize optsize nounwind memory(read) {
+define internal i32 @slice_eq_cstr(ptr captures(none) %s, i32 %len, ptr captures(none) %cstr) nounwind memory(read) {
 entry:
   %neg = icmp slt i32 %len, 0
   br i1 %neg, label %ret0, label %loop
@@ -250,7 +250,7 @@ ret0:
 }
 
 ; Bounds-safe case-insensitive exact slice comparison against lowercase NUL-terminated cstr.
-define internal i32 @slice_eq_cstr_icase(ptr captures(none) %s, i32 %len, ptr captures(none) %cstr) minsize optsize nounwind memory(read) {
+define internal i32 @slice_eq_cstr_icase(ptr captures(none) %s, i32 %len, ptr captures(none) %cstr) nounwind memory(read) {
 entry:
   %neg = icmp slt i32 %len, 0
   br i1 %neg, label %ret0, label %loop
@@ -279,7 +279,7 @@ ret0:
 }
 
 ; Bounds-safe prefix check of slice s[0..len) against NUL-terminated pfx.
-define internal i32 @slice_starts_with(ptr captures(none) %s, i32 %len, ptr captures(none) %pfx) minsize optsize nounwind memory(read) {
+define internal i32 @slice_starts_with(ptr captures(none) %s, i32 %len, ptr captures(none) %pfx) nounwind memory(read) {
 entry:
   %neg = icmp slt i32 %len, 0
   br i1 %neg, label %ret0, label %loop
@@ -308,7 +308,7 @@ ret0:
 }
 
 ; Bounds-safe case-insensitive prefix check of slice s[0..len) against lowercase NUL-terminated pfx.
-define internal i32 @slice_starts_with_icase(ptr captures(none) %s, i32 %len, ptr captures(none) %pfx) minsize optsize nounwind memory(read) {
+define internal i32 @slice_starts_with_icase(ptr captures(none) %s, i32 %len, ptr captures(none) %pfx) nounwind memory(read) {
 entry:
   %neg = icmp slt i32 %len, 0
   br i1 %neg, label %ret0, label %loop
@@ -341,7 +341,7 @@ ret0:
 ; is EXACTLY representable as an IEEE-754 binary32 (float) with zero rounding error!
 ; Handles normals, subnormals down to 2^-149, and arbitrarily long exact dyadic decimals
 ; (e.g. 1023/2^28 = 0.0000038109719753265380859375) without double-precision rounding FP.
-define internal i32 @check_decimal_exact_f32(ptr captures(none) %s, i32 %len) minsize optsize nounwind memory(read) {
+define internal i32 @check_decimal_exact_f32(ptr captures(none) %s, i32 %len) nounwind memory(read) {
 entry:
   %dig = alloca [128 x i8], align 1
   %bad = icmp sle i32 %len, 0
@@ -659,7 +659,7 @@ ret0:
 ;   1 = valid decimal float literal, value written to *out_d
 ;   2 = valid decimal float literal whose magnitude overflows/underflows float (|exp10| > 300, non-zero)
 ;   3 = malformed LLVM 23 decimal float syntax (e.g. missing '.' in 1e0, leading '.' in .5, bad exponent)
-define internal i32 @parse_decimal_double(ptr captures(none) %s, i32 %len, ptr captures(none) %out_d) minsize optsize nounwind memory(argmem: readwrite) {
+define internal i32 @parse_decimal_double(ptr captures(none) %s, i32 %len, ptr captures(none) %out_d) nounwind memory(argmem: readwrite) {
 entry:
   %bad = icmp sle i32 %len, 0
   br i1 %bad, label %ret0, label %chk_sign
@@ -896,7 +896,7 @@ ret0:
 ; Native LLVM IR Linter
 ; ============================================================================
 
-define internal void @emit_lint_loc(ptr %filename, i32 %line_no) minsize optsize nounwind {
+define internal void @emit_lint_loc(ptr %filename, i32 %line_no) nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %buf)
@@ -915,7 +915,7 @@ done:
   ret void
 }
 
-define internal void @emit_lint_msg(ptr %filename, i32 %line_no, ptr %msg, i32 %quiet) minsize optsize nounwind {
+define internal void @emit_lint_msg(ptr %filename, i32 %line_no, ptr %msg, i32 %quiet) nounwind {
 entry:
   %q = icmp ne i32 %quiet, 0
   br i1 %q, label %done, label %pr
@@ -927,7 +927,7 @@ done:
   ret void
 }
 
-define internal void @emit_lint_tok_err(ptr %filename, i32 %line_no, ptr %msg, ptr captures(none) %tp, i32 %tlen, i32 %quiet) minsize optsize nounwind {
+define internal void @emit_lint_tok_err(ptr %filename, i32 %line_no, ptr %msg, ptr captures(none) %tp, i32 %tlen, i32 %quiet) nounwind {
 entry:
   %tok = alloca [128 x i8], align 1
   %q = icmp ne i32 %quiet, 0
@@ -965,7 +965,7 @@ done:
 ; Validates LLVM 23 C99 hex float literal `[+-]?0x<hex>.<hex>*[pP][+-]?<dec>`
 ; for exact IEEE-754 binary32 representability (hi <= 127, lo >= -149, hi - lo <= 23).
 ; Returns 1 if valid and exact for f32, 0 otherwise.
-define internal i32 @check_c99_hex_float(ptr captures(none) %tp, i32 %tlen) minsize optsize nounwind memory(read) {
+define internal i32 @check_c99_hex_float(ptr captures(none) %tp, i32 %tlen) nounwind memory(read) {
 entry:
   %short = icmp slt i32 %tlen, 6
   br i1 %short, label %ret0, label %chk_sign
@@ -1166,7 +1166,7 @@ ret0:
 ;   0 = not a special float candidate
 ;   1 = valid LLVM 23 special float literal
 ;   2 = invalid special float literal (e.g. Inf, NaN, +Inf, +nan, +nan(), +snan(0x))
-define internal i32 @check_special_float(ptr captures(none) %tp, i32 %tlen) minsize optsize nounwind memory(read) {
+define internal i32 @check_special_float(ptr captures(none) %tp, i32 %tlen) nounwind memory(read) {
 entry:
   %emp = icmp sle i32 %tlen, 0
   br i1 %emp, label %ret0, label %chk_sign
@@ -1258,7 +1258,7 @@ ret0:
 ; Supports LLVM 23: exact decimals, 0x<16 hex> double-encoded, f0x<8 hex>,
 ; exact C99 hex floats [+-]?0x<h>.<h>*p[+-]?<d>, and +inf/-inf/+qnan/-qnan/+nan(0x...)/+snan(0x...).
 ; Returns 1 if an error was found, 0 if valid or not a float literal.
-define internal i32 @lint_check_float_tok(ptr %filename, i32 %line_no, ptr captures(none) %tp, i32 %tlen, i32 %quiet) minsize optsize nounwind {
+define internal i32 @lint_check_float_tok(ptr %filename, i32 %line_no, ptr captures(none) %tp, i32 %tlen, i32 %quiet) nounwind {
 entry:
   %dval = alloca double, align 8
   %tok = alloca [128 x i8], align 1
@@ -1550,7 +1550,7 @@ ret0:
 ; Scans a token end index starting at %start in line[0..code_len).
 ; Tracks balanced `(...)` so LLVM 23 `+nan(0x1)` / `+snan(0x1)` are scanned intact,
 ; while still stopping at enclosing call `)` and vector delimiter `>`.
-define internal i32 @scan_tok_end(ptr captures(none) %line, i32 %start, i32 %code_len) minsize optsize nounwind memory(read) {
+define internal i32 @scan_tok_end(ptr captures(none) %line, i32 %start, i32 %code_len) nounwind memory(read) {
 entry:
   br label %loop
 loop:
@@ -1601,7 +1601,7 @@ done:
 
 ; Returns 1 if line[pos..code_len) starts with a float literal token candidate
 ; (digit, '+', '-', or `f0x`/`f0X`/`F0x`/`F0X` — never matching keyword `float`).
-define internal i32 @is_float_lit_start(ptr captures(none) %line, i32 %pos, i32 %code_len) minsize optsize nounwind memory(read) {
+define internal i32 @is_float_lit_start(ptr captures(none) %line, i32 %pos, i32 %code_len) nounwind memory(read) {
 entry:
   %oob = icmp sge i32 %pos, %code_len
   br i1 %oob, label %ret0, label %rd0
@@ -1657,7 +1657,7 @@ ret0:
 }
 
 ; Checks if line[0..pos) ends with standalone keyword `phi` followed by whitespace.
-define internal i32 @preceded_by_phi(ptr captures(none) %line, i32 %pos) minsize optsize nounwind memory(read) {
+define internal i32 @preceded_by_phi(ptr captures(none) %line, i32 %pos) nounwind memory(read) {
 entry:
   br label %skip_ws
 skip_ws:
@@ -1702,7 +1702,7 @@ ret0:
 
 ; Checks a single trimmed code line (len = code_len) for `float <op1>`, `float <op1>, <op2>`,
 ; and single-line or multiline `phi float [ <v>, %bb ], ...` IEEE-754 exactness.
-define internal i32 @lint_line_floats(ptr %filename, i32 %line_no, ptr captures(none) %line, i32 %code_len, i32 %quiet, ptr captures(none) %io_in_phi_float) minsize optsize nounwind {
+define internal i32 @lint_line_floats(ptr %filename, i32 %line_no, ptr captures(none) %line, i32 %code_len, i32 %quiet, ptr captures(none) %io_in_phi_float) nounwind {
 entry:
   %in_phi0 = load i32, ptr %io_in_phi_float, align 4
   %was_phi = icmp ne i32 %in_phi0, 0
@@ -1928,7 +1928,7 @@ ret_errs:
 
 ; Checks if trimmed code line starts with `alloca` opcode (either at col 0 or
 ; immediately after the first unquoted `=`). Eliminates `%alloca` / string false positives (H9).
-define internal i32 @match_alloca_at(ptr captures(none) %s, i32 %len, i32 %off) minsize optsize nounwind memory(read) {
+define internal i32 @match_alloca_at(ptr captures(none) %s, i32 %len, i32 %off) nounwind memory(read) {
 entry:
   %rem = sub i32 %len, %off
   %ge6 = icmp sge i32 %rem, 6
@@ -1976,7 +1976,7 @@ ret0:
   ret i32 0
 }
 
-define internal i32 @line_has_alloca(ptr captures(none) %s, i32 %len) minsize optsize nounwind memory(read) {
+define internal i32 @line_has_alloca(ptr captures(none) %s, i32 %len) nounwind memory(read) {
 entry:
   %short = icmp slt i32 %len, 6
   br i1 %short, label %ret0, label %chk_direct
@@ -2035,7 +2035,7 @@ ret0:
 }
 
 ; Updates unquoted `{`/`}` brace depth across s[0..len) and sets *io_saw_lb = 1 on any '{'.
-define internal void @scan_braces(ptr captures(none) %s, i32 %len, ptr captures(none) %io_bdep, ptr captures(none) %io_saw_lb) minsize optsize nounwind memory(argmem: readwrite) {
+define internal void @scan_braces(ptr captures(none) %s, i32 %len, ptr captures(none) %io_bdep, ptr captures(none) %io_saw_lb) nounwind memory(argmem: readwrite) {
 entry:
   %d0 = load i32, ptr %io_bdep, align 4
   %sl0 = load i32, ptr %io_saw_lb, align 4
@@ -2076,7 +2076,7 @@ done:
 
 ; Returns 1 if trimmed code line starts a module top-level directive/definition
 ; (terminates multiline `declare` trailing-attribute scanning).
-define internal i32 @is_toplevel_start(ptr captures(none) %s, i32 %len) minsize optsize nounwind memory(read) {
+define internal i32 @is_toplevel_start(ptr captures(none) %s, i32 %len) nounwind memory(read) {
 entry:
   %emp = icmp sle i32 %len, 0
   br i1 %emp, label %ret0, label %chk_c0
@@ -2118,7 +2118,7 @@ ret0:
 }
 
 ; Helper: returns 1 if char %c can precede a standalone LLVM keyword (not ident/sigil/dash/!).
-define internal i32 @is_kw_prev_ok(i8 %c) minsize optsize nounwind memory(none) {
+define internal i32 @is_kw_prev_ok(i8 %c) nounwind memory(none) {
 entry:
   %id = call i32 @is_ident_ch(i8 %c)
   %is_id = icmp ne i32 %id, 0
@@ -2139,7 +2139,7 @@ entry:
 
 ; Scans a single trimmed code line for removed pre-LLVM-23 constructs:
 ;   @llvm.convert.to.fp16, @llvm.convert.from.fp16, x86_mmx
-define internal i32 @lint_line_removed(ptr %filename, i32 %line_no, ptr captures(none) %line, i32 %len, i32 %quiet) minsize optsize nounwind {
+define internal i32 @lint_line_removed(ptr %filename, i32 %line_no, ptr captures(none) %line, i32 %len, i32 %quiet) nounwind {
 entry:
   br label %loop
 loop:
@@ -2271,7 +2271,7 @@ done:
 ; stage: 0 = before '@', 1 = saw '@', 2 = inside param '(...)', 3 = after param ')'.
 ; When is_attr_grp == 0 and a body-opening '{' is hit while st == 3, stores its index in *out_body_pos and stops;
 ; otherwise stores -1 in *out_body_pos (LML-H6).
-define internal i32 @lint_header_attrs(ptr %filename, i32 %line_no, ptr captures(none) %line, i32 %len, i32 %quiet, i32 %is_attr_grp, ptr captures(none) %io_stage, ptr captures(none) %io_pdep, ptr captures(none) %out_body_pos) minsize optsize nounwind {
+define internal i32 @lint_header_attrs(ptr %filename, i32 %line_no, ptr captures(none) %line, i32 %len, i32 %quiet, i32 %is_attr_grp, ptr captures(none) %io_stage, ptr captures(none) %io_pdep, ptr captures(none) %out_body_pos) nounwind {
 entry:
   store i32 -1, ptr %out_body_pos, align 4
   %st0 = load i32, ptr %io_stage, align 4
@@ -2462,7 +2462,7 @@ done:
 ; Detects whether trimmed instruction slice s[0..len) is a `call`, `invoke`, or `callbr`
 ; (after optional `%lhs = ` and optional `tail`/`musttail`/`notail`).
 ; Returns offset right after opcode + whitespace, or -1 if not a call/invoke/callbr.
-define internal i32 @detect_call_inst(ptr captures(none) %s, i32 %len) minsize optsize nounwind memory(read) {
+define internal i32 @detect_call_inst(ptr captures(none) %s, i32 %len) nounwind memory(read) {
 entry:
   %short = icmp slt i32 %len, 5
   br i1 %short, label %ret_neg, label %chk_lhs
@@ -2554,7 +2554,7 @@ ret_neg:
 
 ; Finds the opening '(' of the argument list for an indirect call (`%fn(...)`) or
 ; inline-asm call (`asm ... "...", "..."(...)`) inside s[start..len). Returns index or -1.
-define internal i32 @find_indirect_call_lp(ptr captures(none) %s, i32 %start, i32 %len) minsize optsize nounwind memory(read) {
+define internal i32 @find_indirect_call_lp(ptr captures(none) %s, i32 %start, i32 %len) nounwind memory(read) {
 entry:
   br label %loop
 loop:
@@ -2751,7 +2751,7 @@ ret_neg:
 }
 
 ; Checks if s[start..len) contains an unquoted '@' at nesting depth 0.
-define internal i32 @slice_has_top_at(ptr captures(none) %s, i32 %start, i32 %len) minsize optsize nounwind memory(read) {
+define internal i32 @slice_has_top_at(ptr captures(none) %s, i32 %start, i32 %len) nounwind memory(read) {
 entry:
   br label %loop
 loop:
@@ -2804,7 +2804,7 @@ ret0:
 
 ; Scans a `call`/`invoke`/`callbr` instruction line (or multiline call continuation) for
 ; deprecated call-site attributes (LML-M2).
-define internal i32 @lint_call_line(ptr %filename, i32 %line_no, ptr captures(none) %line, i32 %len, i32 %quiet, ptr captures(none) %io_call_st, ptr captures(none) %io_call_pd) minsize optsize nounwind {
+define internal i32 @lint_call_line(ptr %filename, i32 %line_no, ptr captures(none) %line, i32 %len, i32 %quiet, ptr captures(none) %io_call_st, ptr captures(none) %io_call_pd) nounwind {
 entry:
   %dummy_bp = alloca i32, align 4
   %pre_st = alloca i32, align 4
@@ -2878,7 +2878,7 @@ ret0:
 ; func_state: 0 = top-level, 1 = multiline `define` header before body '{',
 ;             2 = inside function body, 3 = multiline `declare` header before param ')',
 ;             4 = multiline `attributes #N = { ... }`, 5 = `declare` trailing attributes after ')'.
-define dso_local i32 @cli_lint_buffer(ptr %filename, ptr %data, i32 %len, i32 %quiet) minsize optsize nounwind {
+define dso_local i32 @cli_lint_buffer(ptr %filename, ptr %data, i32 %len, i32 %quiet) nounwind {
 entry:
   %hdr_stage = alloca i32, align 4
   %hdr_pdep = alloca i32, align 4
@@ -3313,7 +3313,7 @@ done:
   ret i32 %errs
 }
 
-define dso_local i32 @cli_lint_file(ptr %path_u8, i32 %quiet) minsize optsize nounwind {
+define dso_local i32 @cli_lint_file(ptr %path_u8, i32 %quiet) nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %buf)
@@ -3342,7 +3342,7 @@ ret1:
 }
 
 ; Runs `lml lint` on a target file or directory. Returns 0 if clean, 1 on errors or missing path (H9).
-define dso_local i32 @cli_cmd_lint(ptr %target_u8) minsize optsize nounwind {
+define dso_local i32 @cli_cmd_lint(ptr %target_u8) nounwind {
 entry:
   %files = alloca %struct.LmlStrList, align 8
   %msg = alloca %struct.LmlByteBuf, align 8
@@ -3413,7 +3413,7 @@ fail_msg:
 ; ============================================================================
 
 ; Helper: pushes slice [0..n) stripping unquoted `;...\n` comments and normalizing whitespace to single spaces.
-define internal void @emit_normalized_slice(ptr %out, ptr %src, i32 %n) minsize optsize nounwind {
+define internal void @emit_normalized_slice(ptr %out, ptr %src, i32 %n) nounwind {
 entry:
   %pos = icmp sgt i32 %n, 0
   br i1 %pos, label %loop, label %done
@@ -3477,7 +3477,7 @@ done:
 
 ; Strips top-level parameter name (`%foo`) from a single parameter slice and appends its type.
 ; Tracks bracket nesting depth so unnamed structs `{ %struct.A, i32 }` are never corrupted (H10).
-define internal void @emit_param_type(ptr %out, ptr %param, i32 %plen) minsize optsize nounwind {
+define internal void @emit_param_type(ptr %out, ptr %param, i32 %plen) nounwind {
 entry:
   br label %tl
 tl:
@@ -3579,7 +3579,7 @@ done:
 ;   2 = internal/private (do NOT export)
 ;   1 = skippable linkage/preemption/visibility/DLL/unnamed_addr modifier
 ;   0 = not a skippable modifier (start of return type / calling convention / attr)
-define internal i32 @classify_def_kw(ptr captures(address_is_null) %tok) minsize optsize nounwind memory(read) {
+define internal i32 @classify_def_kw(ptr captures(address_is_null) %tok) nounwind memory(read) {
 entry:
   %p1 = call i32 @lml_str_eq(ptr %tok, ptr @kw_internal)
   %p2 = call i32 @lml_str_eq(ptr %tok, ptr @kw_private)
@@ -3629,7 +3629,7 @@ ret0:
 ; Extracts `%Name = type ...` (arbitrary RHS including opaque, arrays, packed/multiline structs)
 ; and all external-linkage `define ...` (single-line or multiline) -> `declare ...`
 ; from an LLVM IR buffer, deduplicating types via %seen_types (LmlStrList).
-define dso_local void @cli_decls_extract_buffer(ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls) minsize optsize nounwind {
+define dso_local void @cli_decls_extract_buffer(ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls) nounwind {
 entry:
   %tname = alloca [128 x i8], align 1
   %kw = alloca [32 x i8], align 1
@@ -4136,7 +4136,7 @@ done:
 
 ; Generates combined declarations from a list of .ll file paths (`src_list`).
 ; Writes to `out_file` if non-null, otherwise prints to stdout. Returns 0 on success (L2 errors).
-define dso_local i32 @cli_cmd_decls(ptr %src_list, ptr %out_file) minsize optsize nounwind {
+define dso_local i32 @cli_cmd_decls(ptr %src_list, ptr %out_file) nounwind {
 entry:
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8

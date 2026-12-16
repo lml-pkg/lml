@@ -34,7 +34,7 @@ declare i32 @cli_delete_file(ptr)
 @d_tmp_file = private unnamed_addr constant [23 x i8] c"build/lml_win_test.tmp\00", align 1
 @d_payload = private unnamed_addr constant [15 x i8] c"hello-zero-crt\00", align 1
 
-define dso_local void @test_platform_extra() minsize optsize nounwind {
+define dso_local void @test_platform_extra() nounwind {
 entry:
   %cwd = alloca [512 x i8], align 1
   %joined = alloca [128 x i8], align 1

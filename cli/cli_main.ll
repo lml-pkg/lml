@@ -402,7 +402,7 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 ; Target Specifier Resolution & OS Kind (0=windows, 1=linux, 2=macos)
 ; ============================================================================
 
-define internal i32 @os_kind_from_name(ptr captures(address_is_null) %os_name) minsize optsize nounwind memory(read) {
+define internal i32 @os_kind_from_name(ptr captures(address_is_null) %os_name) nounwind memory(read) {
 entry:
   %il = call i32 @lml_str_eq_icase(ptr %os_name, ptr @s_os_linux)
   %bl = icmp ne i32 %il, 0
@@ -419,7 +419,7 @@ ret0:
   ret i32 0
 }
 
-define internal i32 @resolve_target(ptr %spec_or_null, ptr %out_os, i32 %os_cap, ptr %out_arch, i32 %arch_cap, ptr %out_triple, i32 %tr_cap) minsize optsize nounwind {
+define internal i32 @resolve_target(ptr %spec_or_null, ptr %out_os, i32 %os_cap, ptr %out_arch, i32 %arch_cap, ptr %out_triple, i32 %tr_cap) nounwind {
 entry:
   %is_null = icmp eq ptr %spec_or_null, null
   br i1 %is_null, label %use_host, label %chk_wx64
@@ -532,7 +532,7 @@ bad_tgt:
 ; Help & Version
 ; ============================================================================
 
-define internal i32 @cmd_help() minsize optsize nounwind {
+define internal i32 @cmd_help() nounwind {
 entry:
   call void @cli_out(ptr @m_help1)
   call void @cli_out(ptr @m_help2)
@@ -550,7 +550,7 @@ entry:
   ret i32 0
 }
 
-define internal i32 @cmd_version() minsize optsize nounwind {
+define internal i32 @cmd_version() nounwind {
 entry:
   %ho = call ptr @cli_host_os()
   %ha = call ptr @cli_host_arch()
@@ -567,7 +567,7 @@ entry:
 ; `lml init [name] [--windows]` (M5)
 ; ============================================================================
 
-define internal i32 @cmd_init(ptr %args) minsize optsize nounwind {
+define internal i32 @cmd_init(ptr %args) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %dir = alloca [1024 x i8], align 1
@@ -770,7 +770,7 @@ done_init:
 ; `lml add`, `lml remove`, `lml install` (C4 / M6)
 ; ============================================================================
 
-define internal i32 @cmd_add(ptr %args) minsize optsize nounwind {
+define internal i32 @cmd_add(ptr %args) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -895,7 +895,7 @@ fail:
   ret i32 1
 }
 
-define internal i32 @cmd_remove(ptr %args) minsize optsize nounwind {
+define internal i32 @cmd_remove(ptr %args) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -1007,7 +1007,7 @@ done_ok:
   ret i32 0
 }
 
-define internal i32 @cmd_install(ptr %args) minsize optsize nounwind {
+define internal i32 @cmd_install(ptr %args) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -1092,7 +1092,7 @@ fail:
 ; ============================================================================
 
 ; Pushes `<pfx><val>` onto argv if val is non-null and non-empty.
-define internal void @push_prefixed_arg(ptr %argv, ptr %pfx, ptr %val) minsize optsize nounwind {
+define internal void @push_prefixed_arg(ptr %argv, ptr %pfx, ptr %val) nounwind {
 entry:
   %buf = alloca [1088 x i8], align 1
   %is_null = icmp eq ptr %val, null
@@ -1111,7 +1111,7 @@ done:
 }
 
 ; Returns default parallel job count: clamp(cli_cpu_count(), 1, 16).
-define internal i32 @default_jobs() minsize optsize nounwind {
+define internal i32 @default_jobs() nounwind {
 entry:
   %n = call i32 @cli_cpu_count()
   %lo = icmp slt i32 %n, 1
@@ -1123,7 +1123,7 @@ entry:
 
 ; Resolves CLI --profile or manifest "profile" (confined inside cwd).
 ; Writes resolved path (or "") to %out_prof. Returns 1 on ok, 0 on error (prints error).
-define internal i32 @resolve_profile_path(ptr %cwd, ptr %cli_prof, ptr %man_prof, ptr %out_prof, i32 %cap) minsize optsize nounwind {
+define internal i32 @resolve_profile_path(ptr %cwd, ptr %cli_prof, ptr %man_prof, ptr %out_prof, i32 %cap) nounwind {
 entry:
   store i8 0, ptr %out_prof, align 1
   %has_cli = icmp ne ptr %cli_prof, null
@@ -1171,7 +1171,7 @@ ret1:
 }
 
 ; Compares two LmlByteBuf buffers byte-for-byte. Returns 1 if identical, 0 otherwise.
-define internal i32 @buf_eq(ptr %a, ptr %b) minsize optsize nounwind memory(read) {
+define internal i32 @buf_eq(ptr %a, ptr %b) nounwind memory(read) {
 entry:
   %alp = getelementptr %struct.LmlByteBuf, ptr %a, i64 0, i32 1
   %blp = getelementptr %struct.LmlByteBuf, ptr %b, i64 0, i32 1
@@ -1210,7 +1210,7 @@ ret0:
   ret i32 0
 }
 
-define internal void @stamp_push_line(ptr %buf, ptr %s) minsize optsize nounwind {
+define internal void @stamp_push_line(ptr %buf, ptr %s) nounwind {
 entry:
   %nn = icmp ne ptr %s, null
   br i1 %nn, label %push_s, label %push_nl
@@ -1222,14 +1222,14 @@ push_nl:
   ret void
 }
 
-define internal void @stamp_push_u32(ptr %buf, i32 %v) minsize optsize nounwind {
+define internal void @stamp_push_u32(ptr %buf, i32 %v) nounwind {
 entry:
   %p1 = call i32 @lml_buf_push_u32_dec(ptr %buf, i32 %v)
   %p2 = call i32 @lml_buf_push_u8(ptr %buf, i8 10)
   ret void
 }
 
-define internal void @build_link_stamp(ptr %out_buf, ptr %clang_ver, ptr %use_lnk, ptr %tgt_triple, ptr %tgt_arch, i32 %os_k, i32 %eff_mode, i32 %eff_lto_thin, i32 %elf_mode, i32 %is_w, i32 %skip_crt, ptr %eff_cpu_s, ptr %eff_prof, ptr %use_ent, ptr %sdk_lib, ptr %use_res, ptr %out_path, ptr %bcs, ptr %rlibs) minsize optsize nounwind {
+define internal void @build_link_stamp(ptr %out_buf, ptr %clang_ver, ptr %use_lnk, ptr %tgt_triple, ptr %tgt_arch, i32 %os_k, i32 %eff_mode, i32 %eff_lto_thin, i32 %elf_mode, i32 %is_w, i32 %skip_crt, ptr %eff_cpu_s, ptr %eff_prof, ptr %use_ent, ptr %sdk_lib, ptr %use_res, ptr %out_path, ptr %bcs, ptr %rlibs) nounwind {
 entry:
   %h = call i32 @lml_buf_push_cstr(ptr %out_buf, ptr @s_stamp_hdr)
   call void @stamp_push_line(ptr %out_buf, ptr %clang_ver)
@@ -1279,7 +1279,7 @@ done:
 
 ; Checks whether relink can be skipped: out_path exists, mtime >= max(man, lock, res, prof, all bcs),
 ; and <out_path>.link.stamp matches expected_stamp byte-for-byte.
-define internal i32 @can_skip_link(ptr %out_path, ptr %stamp_path, ptr %expected_stamp, ptr %man_path, ptr %lock_path, ptr %bcs, ptr %use_res, ptr %eff_prof) minsize optsize nounwind {
+define internal i32 @can_skip_link(ptr %out_path, ptr %stamp_path, ptr %expected_stamp, ptr %man_path, ptr %lock_path, ptr %bcs, ptr %use_res, ptr %eff_prof) nounwind {
 entry:
   %old_stamp = alloca %struct.LmlByteBuf, align 8
   %ex = call i32 @cli_file_exists(ptr %out_path)
@@ -1358,7 +1358,7 @@ ret0:
 }
 
 ; Builds clang compile argv for one .ll source -> .bc/.o object.
-define internal void @push_cc_argv(ptr %argv, ptr %clang_exe, ptr %target_triple, ptr %target_arch, ptr %cpu_opt, ptr %opt_fl, i32 %is_dbg, i32 %lto_thin, ptr %profile_path, ptr %src, ptr %bc_path) minsize optsize nounwind {
+define internal void @push_cc_argv(ptr %argv, ptr %clang_exe, ptr %target_triple, ptr %target_arch, ptr %cpu_opt, ptr %opt_fl, i32 %is_dbg, i32 %lto_thin, ptr %profile_path, ptr %src, ptr %bc_path) nounwind {
 entry:
   %a0 = call i32 @cli_slist_push(ptr %argv, ptr %clang_exe)
   %a1 = call i32 @cli_slist_push(ptr %argv, ptr @av_target)
@@ -1384,7 +1384,7 @@ cc_prof:
 }
 
 ; Pushes `-march=<cpu>` (x86_64) or `-mcpu=<cpu>` (aarch64) as a single argv token.
-define internal void @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt) minsize optsize nounwind {
+define internal void @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt) nounwind {
 entry:
   %buf = alloca [128 x i8], align 1
   %is_null = icmp eq ptr %cpu_opt, null
@@ -1406,7 +1406,7 @@ done:
 }
 
 ; Captures first line of `clang --version` (or falls back to clang_exe path) for H8 cache key.
-define internal void @get_clang_version(ptr %clang_exe, ptr %out_ver, i32 %cap) minsize optsize nounwind {
+define internal void @get_clang_version(ptr %clang_exe, ptr %out_ver, i32 %cap) nounwind {
 entry:
   %argv = alloca %struct.LmlStrList, align 8
   %capb = alloca %struct.LmlByteBuf, align 8
@@ -1464,7 +1464,7 @@ fallback:
 
 ; Compiles .ll sources into content-keyed .bc (or .o for O0) objects (parallel on Linux when jobs > 1).
 ; Sets *out_recompiled to number of sources that required compilation. Returns 1 on success, 0 on failure.
-define internal i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %target_triple, ptr %target_arch, ptr %srcs, ptr %obj_dir, i32 %mode, ptr %cpu_opt, i32 %lto_thin, ptr %profile_path, i32 %jobs, i32 %rebuild, ptr %out_bcs, ptr %out_recompiled) minsize optsize nounwind {
+define internal i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %target_triple, ptr %target_arch, ptr %srcs, ptr %obj_dir, i32 %mode, ptr %cpu_opt, i32 %lto_thin, ptr %profile_path, i32 %jobs, i32 %rebuild, ptr %out_bcs, ptr %out_recompiled) nounwind {
 entry:
   %stem = alloca [128 x i8], align 1
   %san = alloca [64 x i8], align 1
@@ -1775,7 +1775,7 @@ ret0_free:
 }
 
 ; Invokes llvm-readobj / otool / llvm-objdump via cli_run_argv; FAIL-CLOSED on spawn error or non-zero exit.
-define internal i32 @verify_zero_crt(ptr %checker_exe, i32 %use_objdump_mac, ptr %bin_path, i32 %os_kind, i32 %has_libs) minsize optsize nounwind {
+define internal i32 @verify_zero_crt(ptr %checker_exe, i32 %use_objdump_mac, ptr %bin_path, i32 %os_kind, i32 %has_libs) nounwind {
 entry:
   %argv = alloca %struct.LmlStrList, align 8
   %cap = alloca %struct.LmlByteBuf, align 8
@@ -1831,7 +1831,7 @@ parse_out:
 
 ; Finds tool %tool_name alongside %ref_exe first (matching toolchain version),
 ; then falls back to @cli_find_tool. Returns 1 if found, 0 otherwise.
-define internal i32 @find_sibling_tool(ptr %ref_exe, ptr %tool_name, ptr %out_path, i32 %cap) minsize optsize nounwind {
+define internal i32 @find_sibling_tool(ptr %ref_exe, ptr %tool_name, ptr %out_path, i32 %cap) nounwind {
 entry:
   %dir = alloca [1024 x i8], align 1
   call void @cli_path_dirname(ptr %ref_exe, ptr %dir, i32 1024)
@@ -1854,7 +1854,7 @@ ret1:
 }
 
 ; Builds a unique build temp path: "<base_path><mid_sfx><pid>.<seq>[.exe]". Returns 1 on ok, 0 on OOM/overflow.
-define internal i32 @make_build_temp_path(ptr %base_path, ptr %mid_sfx, i32 %pid, i32 %seq, i32 %add_exe, ptr %out_buf, i32 %cap) minsize optsize nounwind {
+define internal i32 @make_build_temp_path(ptr %base_path, ptr %mid_sfx, i32 %pid, i32 %seq, i32 %add_exe, ptr %out_buf, i32 %cap) nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   %cap_ok = icmp sgt i32 %cap, 1
@@ -1904,7 +1904,7 @@ ret0:
 ; llvm-link -> clang -c -<opt> -> clang -nostdlib (macOS Full LTO, LML-H4) / clang -flto=thin (macOS ThinLTO).
 ; opt_mode: 0=Oz, 1=O0, 2=O1, 3=O2, 4=O3.
 ; elf_mode (Linux only): 0=ld.lld static, 1=clang static, 2=clang dynamic, |4 => -fuse-ld=lld.
-define internal i32 @link_binary(ptr %lld_exe, ptr %target_triple, ptr %target_arch, ptr %sdk_lib_dir, ptr %bcs, ptr %res_path, ptr %libs, ptr %out_path, i32 %os_kind, i32 %is_windows_sub, ptr %entry_sym, i32 %opt_mode, ptr %cpu_opt, i32 %elf_mode, i32 %lto_thin, ptr %thin_cache_dir, ptr %profile_path) minsize optsize nounwind {
+define internal i32 @link_binary(ptr %lld_exe, ptr %target_triple, ptr %target_arch, ptr %sdk_lib_dir, ptr %bcs, ptr %res_path, ptr %libs, ptr %out_path, i32 %os_kind, i32 %is_windows_sub, ptr %entry_sym, i32 %opt_mode, ptr %cpu_opt, i32 %elf_mode, i32 %lto_thin, ptr %thin_cache_dir, ptr %profile_path) nounwind {
 entry:
   %argv = alloca %struct.LmlStrList, align 8
   %tmp = alloca [1088 x i8], align 1
@@ -2301,7 +2301,7 @@ ret1:
 }
 
 ; Compiles Windows manifest.rc (confined inside %cwd, LML-H1) into <obj_dir>/app.res (LML-L2) via cli_run_argv.
-define internal i32 @compile_rc_if_needed(ptr %cwd, ptr %obj_dir, ptr %rc_field, ptr %rc_exe, i32 %rebuild, ptr %out_res_full, i32 %res_cap, ptr %out_has_res) minsize optsize nounwind {
+define internal i32 @compile_rc_if_needed(ptr %cwd, ptr %obj_dir, ptr %rc_field, ptr %rc_exe, i32 %rebuild, ptr %out_res_full, i32 %res_cap, ptr %out_has_res) nounwind {
 entry:
   %rc_full = alloca [1024 x i8], align 1
   %res_dir = alloca [1024 x i8], align 1
@@ -2375,7 +2375,7 @@ ret1:
 ; `lml build` (C2 / H2 / H3 / H8 / M6 / L2 / XR-2)
 ; ============================================================================
 
-define internal i32 @cmd_build(ptr %args) minsize optsize nounwind {
+define internal i32 @cmd_build(ptr %args) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -3147,7 +3147,7 @@ fail_all:
 ; `lml test` (M4 / M6 / C2 / H8 / XR-2)
 ; ============================================================================
 
-define internal i32 @is_excluded_src(ptr %cwd, ptr %src_full, ptr %excl_list) minsize optsize nounwind {
+define internal i32 @is_excluded_src(ptr %cwd, ptr %src_full, ptr %excl_list) nounwind {
 entry:
   %efull = alloca [1024 x i8], align 1
   %ic_fs = call i32 @cli_is_case_insensitive_fs()
@@ -3184,7 +3184,7 @@ ret0:
   ret i32 0
 }
 
-define internal i32 @cmd_test(ptr %args) minsize optsize nounwind {
+define internal i32 @cmd_test(ptr %args) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -3796,7 +3796,7 @@ fail_all:
 ; `lml decls [-o <file>] [--dev] [--target <os-arch>]` & `lml clean` (M6)
 ; ============================================================================
 
-define internal i32 @cmd_decls(ptr %args) minsize optsize nounwind {
+define internal i32 @cmd_decls(ptr %args) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -3898,7 +3898,7 @@ emit:
   ret i32 %rc
 }
 
-define internal i32 @cmd_clean(ptr %args) minsize optsize nounwind {
+define internal i32 @cmd_clean(ptr %args) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %bdir = alloca [1024 x i8], align 1
@@ -3937,7 +3937,7 @@ done_ok:
 ; Portable Entry Point (invoked by cli/os_win/linux/macos.ll)
 ; ============================================================================
 
-define dso_local i32 @lml_entry() minsize optsize nounwind {
+define dso_local i32 @lml_entry() nounwind {
 entry:
   %args = alloca %struct.LmlStrList, align 8
   %cwd = alloca [1024 x i8], align 1

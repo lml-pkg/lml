@@ -12,12 +12,12 @@ module asm "  andq $-16, %rsp"
 module asm "  call lml_linux_start"
 module asm "  ud2"
 
-define dso_local i32 @cli_linux_o_nofollow() minsize optsize nounwind memory(none) {
+define dso_local i32 @cli_linux_o_nofollow() nounwind memory(none) {
 entry:
   ret i32 131072 ; 0400000 on x86_64
 }
 
-define dso_local i64 @cli_linux_faccessat(i64 %dirfd, ptr %path, i64 %mode) minsize optsize nounwind {
+define dso_local i64 @cli_linux_faccessat(i64 %dirfd, ptr %path, i64 %mode) nounwind {
 entry:
   %pi = ptrtoint ptr %path to i64
   ; __NR_faccessat = 269 on x86_64
@@ -25,7 +25,7 @@ entry:
   ret i64 %r
 }
 
-define dso_local i32 @cli_linux_getpid() minsize optsize nounwind {
+define dso_local i32 @cli_linux_getpid() nounwind {
 entry:
   ; __NR_getpid = 39 on x86_64
   %r = call i64 asm sideeffect "syscall", "={rax},{rax},~{rcx},~{r11},~{memory}"(i64 39)
@@ -33,14 +33,14 @@ entry:
   ret i32 %p
 }
 
-define dso_local i64 @cli_linux_clear_cloexec(i64 %fd) minsize optsize nounwind {
+define dso_local i64 @cli_linux_clear_cloexec(i64 %fd) nounwind {
 entry:
   ; __NR_fcntl = 72 on x86_64, F_SETFD = 2, flags = 0
   %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 72, i64 %fd, i64 2, i64 0)
   ret i64 %r
 }
 
-define dso_local i64 @cli_linux_sched_getaffinity(ptr %mask, i64 %sz) minsize optsize nounwind {
+define dso_local i64 @cli_linux_sched_getaffinity(ptr %mask, i64 %sz) nounwind {
 entry:
   %mi = ptrtoint ptr %mask to i64
   ; __NR_sched_getaffinity = 204 on x86_64: sched_getaffinity(0, cpusetsize, mask)

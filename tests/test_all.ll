@@ -329,7 +329,7 @@ declare void @test_platform_extra()
 @a_lk_kwin = private unnamed_addr constant [7 x i8] c"winpkg\00", align 1
 @a_lk_kstale = private unnamed_addr constant [6 x i8] c"stale\00", align 1
 
-define internal void @test_path_and_quoting() minsize optsize nounwind {
+define internal void @test_path_and_quoting() nounwind {
 entry:
   %base = alloca [64 x i8], align 1
   %base2 = alloca [64 x i8], align 1
@@ -411,7 +411,7 @@ entry:
   ret void
 }
 
-define internal void @test_git_and_spec() minsize optsize nounwind {
+define internal void @test_git_and_spec() nounwind {
 entry:
   %base = alloca [128 x i8], align 1
   %ref = alloca [64 x i8], align 1
@@ -498,7 +498,7 @@ entry:
   ret void
 }
 
-define internal void @test_build_validators() minsize optsize nounwind {
+define internal void @test_build_validators() nounwind {
 entry:
   %sl = alloca %struct.LmlStrList, align 8
   %c1 = call i32 @cli_validate_cpu_arg(ptr @d_cpu_ok)
@@ -570,7 +570,7 @@ entry:
   ret void
 }
 
-define internal void @test_zero_crt_parser() minsize optsize nounwind {
+define internal void @test_zero_crt_parser() nounwind {
 entry:
   %n1 = call i32 @lml_str_len(ptr @crt_elf_ok)
   %n1a = call i32 @lml_str_len(ptr @crt_elf_1l_ok)
@@ -628,7 +628,7 @@ entry:
   ret void
 }
 
-define internal void @test_lint_regressions() minsize optsize nounwind {
+define internal void @test_lint_regressions() nounwind {
 entry:
   %n0 = call i32 @lml_str_len(ptr @ir_clean)
   %n0b = call i32 @lml_str_len(ptr @ir_clean_fp)
@@ -679,14 +679,14 @@ entry:
   ret void
 }
 
-define internal i32 @lint_cstr(ptr captures(address_is_null) %src) minsize optsize nounwind {
+define internal i32 @lint_cstr(ptr captures(address_is_null) %src) nounwind {
 entry:
   %n = call i32 @lml_str_len(ptr %src)
   %r = call i32 @cli_lint_buffer(ptr @d_fname, ptr %src, i32 %n, i32 1)
   ret i32 %r
 }
 
-define internal void @test_lint_llvm23() minsize optsize nounwind {
+define internal void @test_lint_llvm23() nounwind {
 entry:
   %c1 = call i32 @lint_cstr(ptr @ir23_clean_attrs)
   %c2 = call i32 @lint_cstr(ptr @ir23_clean_floats)
@@ -760,7 +760,7 @@ entry:
   ret void
 }
 
-define internal void @test_decls_regressions() minsize optsize nounwind {
+define internal void @test_decls_regressions() nounwind {
 entry:
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8
@@ -802,7 +802,7 @@ entry:
   ret void
 }
 
-define internal void @test_manifest_and_lock() minsize optsize nounwind {
+define internal void @test_manifest_and_lock() nounwind {
 entry:
   %man1 = alloca %struct.LmlManifest, align 8
   %man2 = alloca %struct.LmlManifest, align 8
@@ -876,7 +876,7 @@ entry:
   ret void
 }
 
-define internal void @test_verifier_regressions() minsize optsize nounwind {
+define internal void @test_verifier_regressions() nounwind {
 entry:
   %mfw = alloca %struct.LmlManifest, align 8
   %msh = alloca %struct.LmlManifest, align 8
@@ -962,7 +962,7 @@ entry:
   ret void
 }
 
-define internal void @test_audit_lint_v2() minsize optsize nounwind {
+define internal void @test_audit_lint_v2() nounwind {
 entry:
   %e_h6 = call i32 @lint_cstr(ptr @a_ir_h6)
   %e_m1 = call i32 @lint_cstr(ptr @a_ir_m1)
@@ -1012,7 +1012,7 @@ entry:
   ret void
 }
 
-define internal void @test_audit_decls_v2() minsize optsize nounwind {
+define internal void @test_audit_decls_v2() nounwind {
 entry:
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8
@@ -1042,7 +1042,7 @@ entry:
   ret void
 }
 
-define internal void @test_audit_url_quote_path() minsize optsize nounwind {
+define internal void @test_audit_url_quote_path() nounwind {
 entry:
   %sl = alloca %struct.LmlStrList, align 8
   %jbuf = alloca [1024 x i8], align 1
@@ -1103,7 +1103,7 @@ entry:
   ret void
 }
 
-define internal void @test_audit_lock_and_json() minsize optsize nounwind {
+define internal void @test_audit_lock_and_json() nounwind {
 entry:
   %man = alloca %struct.LmlManifest, align 8
   %man2 = alloca %struct.LmlManifest, align 8
@@ -1168,7 +1168,7 @@ entry:
   ret void
 }
 
-define internal void @test_lto_profile_jobs() minsize optsize nounwind {
+define internal void @test_lto_profile_jobs() nounwind {
 entry:
   %m1 = alloca %struct.LmlManifest, align 8
   %m2 = alloca %struct.LmlManifest, align 8
@@ -1257,7 +1257,7 @@ entry:
   ret void
 }
 
-define dso_local i32 @lml_entry() minsize optsize nounwind {
+define dso_local i32 @lml_entry() nounwind {
 entry:
   call void @lml_test_reset()
   call void @test_path_and_quoting()

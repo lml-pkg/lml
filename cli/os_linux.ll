@@ -63,7 +63,7 @@ declare i32 @lml_entry()
 ; Entry Point & Host Identity
 ; ============================================================================
 
-define dso_local void @lml_linux_start(i64 %argc, ptr %argv, ptr %envp) minsize optsize nounwind {
+define dso_local void @lml_linux_start(i64 %argc, ptr %argv, ptr %envp) nounwind {
 entry:
   call void @lml_linux_save_startup(i64 %argc, ptr %argv, ptr %envp)
   %rc = call i32 @lml_entry()
@@ -71,29 +71,29 @@ entry:
   unreachable
 }
 
-define dso_local ptr @cli_host_os() minsize optsize nounwind memory(none) {
+define dso_local ptr @cli_host_os() nounwind memory(none) {
 entry:
   ret ptr @s_host_os
 }
 
-define dso_local ptr @cli_host_arch() minsize optsize nounwind {
+define dso_local ptr @cli_host_arch() nounwind {
 entry:
   %r = call ptr @lml_arch_name()
   ret ptr %r
 }
 
-define dso_local ptr @cli_host_triple() minsize optsize nounwind {
+define dso_local ptr @cli_host_triple() nounwind {
 entry:
   %r = call ptr @lml_arch_linux_triple()
   ret ptr %r
 }
 
-define dso_local i8 @cli_path_sep() minsize optsize nounwind memory(none) {
+define dso_local i8 @cli_path_sep() nounwind memory(none) {
 entry:
   ret i8 47
 }
 
-define dso_local i32 @cli_is_case_insensitive_fs() minsize optsize nounwind memory(none) {
+define dso_local i32 @cli_is_case_insensitive_fs() nounwind memory(none) {
 entry:
   ret i32 0
 }
@@ -102,7 +102,7 @@ entry:
 ; Process Arguments, Environment, Home & CWD
 ; ============================================================================
 
-define dso_local void @cli_get_args(ptr %out_args) minsize optsize nounwind {
+define dso_local void @cli_get_args(ptr %out_args) nounwind {
 entry:
   call void @cli_slist_init(ptr %out_args)
   %argc = call i32 @lml_os_argc()
@@ -130,7 +130,7 @@ done:
 }
 
 ; Internal: returns direct pointer to environment variable value in envp (or null).
-define internal ptr @cli_get_env_ptr(ptr %name_u8) minsize optsize nounwind {
+define internal ptr @cli_get_env_ptr(ptr %name_u8) nounwind {
 entry:
   %envp = call ptr @lml_os_envp()
   %nlen = call i32 @lml_str_len(ptr %name_u8)
@@ -177,7 +177,7 @@ ret_null:
   ret ptr null
 }
 
-define dso_local i32 @cli_get_env(ptr %name_u8, ptr %out_u8, i32 %cap) minsize optsize nounwind {
+define dso_local i32 @cli_get_env(ptr %name_u8, ptr %out_u8, i32 %cap) nounwind {
 entry:
   %valp = call ptr @cli_get_env_ptr(ptr %name_u8)
   %ok = icmp ne ptr %valp, null
@@ -195,19 +195,19 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_get_pid() minsize optsize nounwind {
+define dso_local i32 @cli_get_pid() nounwind {
 entry:
   %p = call i32 @cli_linux_getpid()
   ret i32 %p
 }
 
-define dso_local i32 @cli_get_home(ptr %out_u8, i32 %cap) minsize optsize nounwind {
+define dso_local i32 @cli_get_home(ptr %out_u8, i32 %cap) nounwind {
 entry:
   %r = call i32 @cli_get_env(ptr @s_env_home, ptr %out_u8, i32 %cap)
   ret i32 %r
 }
 
-define dso_local i32 @cli_get_cwd(ptr %out_u8, i32 %cap) minsize optsize nounwind {
+define dso_local i32 @cli_get_cwd(ptr %out_u8, i32 %cap) nounwind {
 entry:
   %bad = icmp sle i32 %cap, 1
   br i1 %bad, label %fail, label %do_sys
@@ -235,7 +235,7 @@ ret0:
 ; POSIX Path Helpers (Pure IR Lexical Canonicalization)
 ; ============================================================================
 
-define dso_local void @cli_path_norm_slashes(ptr %p) minsize optsize nounwind {
+define dso_local void @cli_path_norm_slashes(ptr %p) nounwind {
 entry:
   br label %loop
 loop:
@@ -274,7 +274,7 @@ done:
   ret void
 }
 
-define dso_local i32 @cli_path_is_abs(ptr captures(none) %p) minsize optsize nounwind memory(read) {
+define dso_local i32 @cli_path_is_abs(ptr captures(none) %p) nounwind memory(read) {
 entry:
   %c0 = load i8, ptr %p, align 1
   %is_fs = icmp eq i8 %c0, 47
@@ -285,7 +285,7 @@ entry:
 ; Joins base + rel (or uses rel if absolute), prepends CWD if relative, and
 ; lexically resolves '.' and '..' segments into canonical POSIX path.
 ; Returns 1 on exact success, 0 on truncation, depth overflow (>128), or invalid cap.
-define dso_local i32 @cli_path_join(ptr %base, ptr %rel, ptr %out, i32 %cap) minsize optsize nounwind {
+define dso_local i32 @cli_path_join(ptr %base, ptr %rel, ptr %out, i32 %cap) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %raw = alloca [2048 x i8], align 1
@@ -497,7 +497,7 @@ ret0:
   ret i32 0
 }
 
-define dso_local void @cli_path_dirname(ptr %path, ptr %out, i32 %cap) minsize optsize nounwind {
+define dso_local void @cli_path_dirname(ptr %path, ptr %out, i32 %cap) nounwind {
 entry:
   %n = call i32 @lml_str_copy(ptr %out, i32 %cap, ptr %path)
   call void @cli_path_norm_slashes(ptr %out)
@@ -534,7 +534,7 @@ use_dot:
 ; ============================================================================
 
 ; statx(AT_FDCWD=-100, path, flags=0, mask=STATX_BASIC_STATS(2047), stx_256)
-define internal i32 @cli_statx(ptr %path_u8, ptr %stx_buf) minsize optsize nounwind {
+define internal i32 @cli_statx(ptr %path_u8, ptr %stx_buf) nounwind {
 entry:
   %pi = ptrtoint ptr %path_u8 to i64
   %bi = ptrtoint ptr %stx_buf to i64
@@ -546,7 +546,7 @@ entry:
 }
 
 ; statx(AT_FDCWD=-100, path, AT_SYMLINK_NOFOLLOW=256, STATX_BASIC_STATS=2047, stx_256)
-define internal i32 @cli_lstatx(ptr %path_u8, ptr %stx_buf) minsize optsize nounwind {
+define internal i32 @cli_lstatx(ptr %path_u8, ptr %stx_buf) nounwind {
 entry:
   %pi = ptrtoint ptr %path_u8 to i64
   %bi = ptrtoint ptr %stx_buf to i64
@@ -556,7 +556,7 @@ entry:
   ret i32 %res
 }
 
-define dso_local i32 @cli_is_symlink(ptr %path_u8) minsize optsize nounwind {
+define dso_local i32 @cli_is_symlink(ptr %path_u8) nounwind {
 entry:
   %stx = alloca [256 x i8], align 8
   %ok = call i32 @cli_lstatx(ptr %path_u8, ptr %stx)
@@ -573,14 +573,14 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_path_exists_nofollow(ptr %path_u8) minsize optsize nounwind {
+define dso_local i32 @cli_path_exists_nofollow(ptr %path_u8) nounwind {
 entry:
   %stx = alloca [256 x i8], align 8
   %ok = call i32 @cli_lstatx(ptr %path_u8, ptr %stx)
   ret i32 %ok
 }
 
-define dso_local i32 @cli_file_exists(ptr %path_u8) minsize optsize nounwind {
+define dso_local i32 @cli_file_exists(ptr %path_u8) nounwind {
 entry:
   %stx = alloca [256 x i8], align 8
   %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
@@ -598,7 +598,7 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_dir_exists(ptr %path_u8) minsize optsize nounwind {
+define dso_local i32 @cli_dir_exists(ptr %path_u8) nounwind {
 entry:
   %stx = alloca [256 x i8], align 8
   %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
@@ -615,7 +615,7 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_mkdir_p(ptr %dir_u8) minsize optsize nounwind {
+define dso_local i32 @cli_mkdir_p(ptr %dir_u8) nounwind {
 entry:
   %buf = alloca [1024 x i8], align 1
   %n = call i32 @lml_str_copy(ptr %buf, i32 1024, ptr %dir_u8)
@@ -656,7 +656,7 @@ ret1:
 }
 
 ; Returns mtime in nanoseconds since Unix epoch (at least 1 if exists), or 0 if missing.
-define dso_local i64 @cli_file_mtime(ptr %path_u8) minsize optsize nounwind {
+define dso_local i64 @cli_file_mtime(ptr %path_u8) nounwind {
 entry:
   %stx = alloca [256 x i8], align 8
   %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
@@ -677,7 +677,7 @@ ret0:
   ret i64 0
 }
 
-define dso_local i64 @cli_file_size(ptr %path_u8) minsize optsize nounwind {
+define dso_local i64 @cli_file_size(ptr %path_u8) nounwind {
 entry:
   %stx = alloca [256 x i8], align 8
   %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
@@ -691,7 +691,7 @@ ret0:
   ret i64 0
 }
 
-define dso_local i32 @cli_read_file(ptr %path_u8, ptr %out_buf) minsize optsize nounwind {
+define dso_local i32 @cli_read_file(ptr %path_u8, ptr %out_buf) nounwind {
 entry:
   %chunk = alloca [8192 x i8], align 1
   %pi = ptrtoint ptr %path_u8 to i64
@@ -726,7 +726,7 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_write_file(ptr %path_u8, ptr %data, i32 %len) minsize optsize nounwind {
+define dso_local i32 @cli_write_file(ptr %path_u8, ptr %data, i32 %len) nounwind {
 entry:
   %dir = alloca [1024 x i8], align 1
   call void @cli_path_dirname(ptr %path_u8, ptr %dir, i32 1024)
@@ -767,7 +767,7 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_delete_file(ptr %path_u8) minsize optsize nounwind {
+define dso_local i32 @cli_delete_file(ptr %path_u8) nounwind {
 entry:
   %pi = ptrtoint ptr %path_u8 to i64
   ; sys id 15 = unlinkat(AT_FDCWD=-100, path, flags=0)
@@ -777,7 +777,7 @@ entry:
   ret i32 %res
 }
 
-define dso_local i32 @cli_move_file_replace(ptr %src_u8, ptr %dst_u8) minsize optsize nounwind {
+define dso_local i32 @cli_move_file_replace(ptr %src_u8, ptr %dst_u8) nounwind {
 entry:
   %si = ptrtoint ptr %src_u8 to i64
   %di = ptrtoint ptr %dst_u8 to i64
@@ -788,13 +788,13 @@ entry:
   ret i32 %res
 }
 
-define dso_local i32 @cli_move_dir_atomic(ptr %src_u8, ptr %dst_u8) minsize optsize nounwind {
+define dso_local i32 @cli_move_dir_atomic(ptr %src_u8, ptr %dst_u8) nounwind {
 entry:
   %r = call i32 @cli_move_file_replace(ptr %src_u8, ptr %dst_u8)
   ret i32 %r
 }
 
-define internal i32 @cli_remove_dir_recursive_depth(ptr %dir_u8, i32 %depth) minsize optsize nounwind {
+define internal i32 @cli_remove_dir_recursive_depth(ptr %dir_u8, i32 %depth) nounwind {
 entry:
   %stx = alloca [256 x i8], align 8
   %cstx = alloca [256 x i8], align 8
@@ -937,13 +937,13 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_remove_dir_recursive(ptr %dir_u8) minsize optsize nounwind {
+define dso_local i32 @cli_remove_dir_recursive(ptr %dir_u8) nounwind {
 entry:
   %r = call i32 @cli_remove_dir_recursive_depth(ptr %dir_u8, i32 0)
   ret i32 %r
 }
 
-define internal void @cli_scan_files_ext_depth(ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist, i32 %depth) minsize optsize nounwind {
+define internal void @cli_scan_files_ext_depth(ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist, i32 %depth) nounwind {
 entry:
   %dbuf = alloca [4096 x i8], align 8
   %cstx = alloca [256 x i8], align 8
@@ -1048,7 +1048,7 @@ done:
   ret void
 }
 
-define dso_local void @cli_scan_files_ext(ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist) minsize optsize nounwind {
+define dso_local void @cli_scan_files_ext(ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist) nounwind {
 entry:
   call void @cli_scan_files_ext_depth(ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist, i32 0)
   ret void
@@ -1058,7 +1058,7 @@ entry:
 ; Toolchain Discovery (unbounded PATH scan + /usr/bin + /usr/local/bin)
 ; ============================================================================
 
-define internal i32 @cli_is_exec_file(ptr %path_u8) minsize optsize nounwind {
+define internal i32 @cli_is_exec_file(ptr %path_u8) nounwind {
 entry:
   %stx = alloca [256 x i8], align 8
   %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
@@ -1080,7 +1080,7 @@ ret0:
   ret i32 0
 }
 
-define internal i32 @cli_has_slash(ptr captures(none) %s) minsize optsize nounwind memory(read) {
+define internal i32 @cli_has_slash(ptr captures(none) %s) nounwind memory(read) {
 entry:
   br label %loop
 loop:
@@ -1101,7 +1101,7 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_find_tool(ptr %name_u8, ptr %out_path, i32 %cap) minsize optsize nounwind {
+define dso_local i32 @cli_find_tool(ptr %name_u8, ptr %out_path, i32 %cap) nounwind {
 entry:
   %cand = alloca [4096 x i8], align 1
   %bad_cap = icmp sle i32 %cap, 0
@@ -1203,7 +1203,7 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_find_winsdk(ptr %target_arch, ptr %out_lib_dir, i32 %lib_cap, ptr %out_rc_exe, i32 %rc_cap) minsize optsize nounwind {
+define dso_local i32 @cli_find_winsdk(ptr %target_arch, ptr %out_lib_dir, i32 %lib_cap, ptr %out_rc_exe, i32 %rc_cap) nounwind {
 entry:
   ret i32 0
 }
@@ -1212,7 +1212,7 @@ entry:
 ; Process Runner (clone + execve + pipe2 + wait4, direct argv array)
 ; ============================================================================
 
-define dso_local i32 @cli_run_argv(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code) minsize optsize nounwind {
+define dso_local i32 @cli_run_argv(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code) nounwind {
 entry:
   %exe_path = alloca [4096 x i8], align 1
   %pipefds = alloca [2 x i32], align 4
@@ -1415,7 +1415,7 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_run_proc(ptr %cmdline_u8, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code) minsize optsize nounwind {
+define dso_local i32 @cli_run_proc(ptr %cmdline_u8, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code) nounwind {
 entry:
   %args = alloca %struct.LmlStrList, align 8
   call void @cli_split_cmdline(ptr %cmdline_u8, ptr %args)
@@ -1428,12 +1428,12 @@ entry:
 ; Parallel Process Execution & CPU Count (clone + execve + wait4(-1))
 ; ============================================================================
 
-define dso_local i32 @cli_supports_parallel() minsize optsize nounwind memory(none) {
+define dso_local i32 @cli_supports_parallel() nounwind memory(none) {
 entry:
   ret i32 1
 }
 
-define dso_local i32 @cli_cpu_count() minsize optsize nounwind {
+define dso_local i32 @cli_cpu_count() nounwind {
 entry:
   %mask = alloca [128 x i8], align 8
   %n = call i64 @cli_linux_sched_getaffinity(ptr %mask, i64 128)
@@ -1475,7 +1475,7 @@ fallback:
 }
 
 ; Spawns a child process without waiting. Returns child pid (>0) on success, 0 on failure.
-define dso_local i64 @cli_spawn_argv(ptr %argv_list, ptr %cwd_u8) minsize optsize nounwind {
+define dso_local i64 @cli_spawn_argv(ptr %argv_list, ptr %cwd_u8) nounwind {
 entry:
   %exe_path = alloca [4096 x i8], align 1
   %not_null = icmp ne ptr %argv_list, null
@@ -1545,7 +1545,7 @@ ret0:
 }
 
 ; Waits for any child process (wait4(-1)). Returns reaped pid (>0), or 0 on error.
-define dso_local i64 @cli_wait_any(ptr %out_exit_code) minsize optsize nounwind {
+define dso_local i64 @cli_wait_any(ptr %out_exit_code) nounwind {
 entry:
   %wstatus = alloca i32, align 4
   %has_ec = icmp ne ptr %out_exit_code, null

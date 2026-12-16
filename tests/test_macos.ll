@@ -40,7 +40,7 @@ declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 @d_tool_echo = private unnamed_addr constant [5 x i8] c"echo\00", align 1
 @d_echo_arg = private unnamed_addr constant [20 x i8] c"a b \22quoted\22 $HOME\00\00", align 1
 
-define dso_local void @test_platform_extra() minsize optsize nounwind {
+define dso_local void @test_platform_extra() nounwind {
 entry:
   %cwd = alloca [512 x i8], align 1
   %joined = alloca [128 x i8], align 1

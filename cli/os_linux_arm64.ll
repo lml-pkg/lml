@@ -14,12 +14,12 @@ module asm "  add x2, x2, #8"
 module asm "  bl lml_linux_start"
 module asm "  brk #0"
 
-define dso_local i32 @cli_linux_o_nofollow() minsize optsize nounwind memory(none) {
+define dso_local i32 @cli_linux_o_nofollow() nounwind memory(none) {
 entry:
   ret i32 32768 ; 0100000 on aarch64
 }
 
-define dso_local i64 @cli_linux_faccessat(i64 %dirfd, ptr %path, i64 %mode) minsize optsize nounwind {
+define dso_local i64 @cli_linux_faccessat(i64 %dirfd, ptr %path, i64 %mode) nounwind {
 entry:
   %pi = ptrtoint ptr %path to i64
   ; __NR_faccessat = 48 on aarch64
@@ -27,7 +27,7 @@ entry:
   ret i64 %r
 }
 
-define dso_local i32 @cli_linux_getpid() minsize optsize nounwind {
+define dso_local i32 @cli_linux_getpid() nounwind {
 entry:
   ; __NR_getpid = 172 on aarch64
   %r = call i64 asm sideeffect "svc #0", "={x0},{x8},~{memory}"(i64 172)
@@ -35,14 +35,14 @@ entry:
   ret i32 %p
 }
 
-define dso_local i64 @cli_linux_clear_cloexec(i64 %fd) minsize optsize nounwind {
+define dso_local i64 @cli_linux_clear_cloexec(i64 %fd) nounwind {
 entry:
   ; __NR_fcntl = 25 on aarch64, F_SETFD = 2, flags = 0
   %r = call i64 asm sideeffect "svc #0", "={x0},{x8},{x0},{x1},{x2},~{memory}"(i64 25, i64 %fd, i64 2, i64 0)
   ret i64 %r
 }
 
-define dso_local i64 @cli_linux_sched_getaffinity(ptr %mask, i64 %sz) minsize optsize nounwind {
+define dso_local i64 @cli_linux_sched_getaffinity(ptr %mask, i64 %sz) nounwind {
 entry:
   %mi = ptrtoint ptr %mask to i64
   ; __NR_sched_getaffinity = 123 on aarch64: sched_getaffinity(0, cpusetsize, mask)
