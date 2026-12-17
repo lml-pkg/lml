@@ -205,6 +205,8 @@ declare void @test_platform_extra(ptr)
 @crt_win_other = private unnamed_addr constant [231 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0AImport {\0A  Name: OTHER.dll\0A}\0A\00"
 @crt_win_ucrt = private unnamed_addr constant [234 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0AImport {\0A  Name: ucrtbase.dll\0A}\0A\00"
 @crt_win_msvcp = private unnamed_addr constant [234 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0AImport {\0A  Name: MSVCP140.dll\0A}\0A\00"
+@crt_win_shcore_api = private unnamed_addr constant [258 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0AImport {\0A  Name: api-ms-win-shcore-scaling-l1-1-1.dll\0A}\0A\00"
+@crt_win_apicrt = private unnamed_addr constant [255 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0AImport {\0A  Name: api-ms-win-crt-runtime-l1-1-0.dll\0A}\0A\00"
 @crt_win_object = private unnamed_addr constant [125 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.obj\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImageFileHeader {\0A  OptionalHeaderSize: 0\0A}\0A\00"
 @crt_mac_ok = private unnamed_addr constant [105 x i8] c"/usr/local/tmp/app:\0A\09/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1336.0.0)\0A\00"
 @crt_mac_fw = private unnamed_addr constant [240 x i8] c"/usr/local/tmp/app:\0A\09/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1336.0.0)\0A\09/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 1.0.0, current version 1336.0.0)\0A\00"
@@ -217,7 +219,7 @@ declare void @test_platform_extra(ptr)
 
 ; Report, byte length, OS, explicit libraries, expected verdict.
 %CrtCase = type { ptr, i32, i32, i32, i32 }
-@crt_cases = private constant [30 x %CrtCase] [
+@crt_cases = private constant [32 x %CrtCase] [
   %CrtCase { ptr @crt_elf_ok, i32 155, i32 1, i32 0, i32 1 },
   %CrtCase { ptr @crt_elf_inline, i32 90, i32 1, i32 0, i32 1 },
   %CrtCase { ptr @crt_elf_inline_lib, i32 100, i32 1, i32 0, i32 0 },
@@ -237,6 +239,8 @@ declare void @test_platform_extra(ptr)
   %CrtCase { ptr @crt_win_other, i32 230, i32 0, i32 0, i32 0 },
   %CrtCase { ptr @crt_win_ucrt, i32 233, i32 0, i32 0, i32 0 },
   %CrtCase { ptr @crt_win_msvcp, i32 233, i32 0, i32 0, i32 0 },
+  %CrtCase { ptr @crt_win_shcore_api, i32 257, i32 0, i32 0, i32 1 },
+  %CrtCase { ptr @crt_win_apicrt, i32 254, i32 0, i32 0, i32 0 },
   %CrtCase { ptr @crt_win_object, i32 124, i32 0, i32 0, i32 0 },
   %CrtCase { ptr @crt_mac_ok, i32 104, i32 2, i32 0, i32 1 },
   %CrtCase { ptr @crt_mac_fw, i32 239, i32 2, i32 1, i32 1 },
@@ -724,7 +728,7 @@ loop:
   %match = icmp eq i32 %actual, %expected
   %all = and i1 %ok, %match
   %next = add i32 %i, 1
-  %done = icmp eq i32 %next, 30
+  %done = icmp eq i32 %next, 32
   br i1 %done, label %finish, label %loop
 finish:
   %result = zext i1 %all to i32

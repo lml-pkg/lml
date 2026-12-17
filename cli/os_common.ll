@@ -911,14 +911,18 @@ done:
 @oc_dlls31 = private unnamed_addr constant [13 x i8] c"opengl32.dll\00"
 @oc_dlls32 = private unnamed_addr constant [10 x i8] c"d3d11.dll\00"
 @oc_dlls33 = private unnamed_addr constant [9 x i8] c"dxgi.dll\00"
-@oc_dlls = private constant [35 x ptr] [
+@oc_dlls34 = private unnamed_addr constant [11 x i8] c"shcore.dll\00"
+@oc_dlls35 = private unnamed_addr constant [37 x i8] c"api-ms-win-shcore-scaling-l1-1-1.dll\00"
+@oc_dlls36 = private unnamed_addr constant [10 x i8] c"dxva2.dll\00"
+@oc_dlls = private constant [38 x ptr] [
   ptr @oc_kernel, ptr @oc_dlls1, ptr @oc_dlls2, ptr @oc_dlls3, ptr @oc_dlls4,
   ptr @oc_dlls5, ptr @oc_dlls6, ptr @oc_dlls7, ptr @oc_dlls8, ptr @oc_dlls9,
   ptr @oc_dlls10, ptr @oc_dlls11, ptr @oc_dlls12, ptr @oc_dlls13, ptr @oc_dlls14,
   ptr @oc_dlls15, ptr @oc_dlls16, ptr @oc_dlls17, ptr @oc_dlls18, ptr @oc_dlls19,
   ptr @oc_dlls20, ptr @oc_dlls21, ptr @oc_dlls22, ptr @oc_dlls23, ptr @oc_dlls24,
   ptr @oc_dlls25, ptr @oc_dlls26, ptr @oc_dlls27, ptr @oc_dlls28, ptr @oc_dlls29,
-  ptr @oc_dlls30, ptr @oc_dlls31, ptr @oc_dlls32, ptr @oc_dlls33, ptr null
+  ptr @oc_dlls30, ptr @oc_dlls31, ptr @oc_dlls32, ptr @oc_dlls33, ptr @oc_dlls34,
+  ptr @oc_dlls35, ptr @oc_dlls36, ptr null
 ]
 
 @oc_field0 = private unnamed_addr constant [21 x i8] c"importlookuptablerva\00"
