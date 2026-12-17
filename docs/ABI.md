@@ -8,18 +8,26 @@ Portable `.ll` modules omit hardcoded `target datalayout` and `target triple` he
 
 | Target | Triple | Linker | Runtime Contract | Verification (Fail-Closed) |
 |---|---|---|---|---|
-| `windows-x64` | `x86_64-pc-windows-msvc` | `lld-link /MACHINE:X64 /NODEFAULTLIB` | Win32 system DLLs only (`KERNEL32.dll` minimum) | `llvm-readobj --coff-imports` scans `Name:` entries and rejects `ucrt*`, `vcruntime*`, `msvcrt*`, `msvcr*`, `msvcp*`, `concrt*`, `api-ms-win-crt*` |
-| `windows-arm64` | `aarch64-pc-windows-msvc` | `lld-link /MACHINE:ARM64 /NODEFAULTLIB` | Win32 system DLLs only (`KERNEL32.dll` minimum; custom ARM64 `__chkstk`) | `llvm-readobj --coff-imports` scans `Name:` entries and rejects `ucrt*`, `vcruntime*`, `msvcrt*`, `msvcr*`, `msvcp*`, `concrt*`, `api-ms-win-crt*` |
-| `linux-x64` | `x86_64-unknown-linux-gnu` | `ld.lld -static` (fallback `clang -nostdlib -static`) | Direct Linux kernel `syscall` (zero libc, zero dynamic loader) | `llvm-readobj --needed-libs` requires an empty `NeededLibraries []` section (zero `DT_NEEDED` entries) |
-| `linux-arm64` | `aarch64-unknown-linux-gnu` | `ld.lld -static` (fallback `clang -nostdlib -static`) | Direct Linux kernel `svc #0` (zero libc, zero dynamic loader) | `llvm-readobj --needed-libs` requires an empty `NeededLibraries []` section (zero `DT_NEEDED` entries) |
+| `windows-x64` | `x86_64-pc-windows-msvc` | `lld-link /MACHINE:X64 /NODEFAULTLIB` | Win32 system DLLs only (`KERNEL32.dll` minimum) | `llvm-readobj --coff-imports` requires a COFF header, complete named import blocks, and `kernel32.dll` |
+| `windows-arm64` | `aarch64-pc-windows-msvc` | `lld-link /MACHINE:ARM64 /NODEFAULTLIB` | Win32 system DLLs only (`KERNEL32.dll` minimum; custom ARM64 `__chkstk`) | `llvm-readobj --coff-imports` requires a COFF header, complete named import blocks, and `kernel32.dll` |
+| `linux-x64` | `x86_64-unknown-linux-gnu` | `ld.lld -static` (fallback `clang -nostdlib -static`) | Direct Linux kernel `syscall` (zero libc, zero dynamic loader) | `llvm-readobj --file-headers --program-headers --needed-libs` requires an executable ELF, no `PT_INTERP`, and one closed, empty `NeededLibraries []` section |
+| `linux-arm64` | `aarch64-unknown-linux-gnu` | `ld.lld -static` (fallback `clang -nostdlib -static`) | Direct Linux kernel `svc #0` (zero libc, zero dynamic loader) | `llvm-readobj --file-headers --program-headers --needed-libs` requires an executable ELF, no `PT_INTERP`, and one closed, empty `NeededLibraries []` section |
 | `macos-arm64` | `arm64-apple-macos11` | `clang -nostdlib -Wl,-dead_strip -lSystem` | `/usr/lib/libSystem.B.dylib` only (macOS blocks raw user syscalls) | `otool -L` (fallback `llvm-objdump --macho --dylibs-used`) allows `/usr/lib/libSystem.B.dylib` only (plus `/System/Library/Frameworks/*` and `/usr/lib/libobjc.*` when explicit `libs` are declared) and rejects `libc++`, `libstdc++`, `libgcc`, `/opt/homebrew`, `/usr/local`, `libswift` |
 | `macos-x64` | `x86_64-apple-macos11` | `clang -nostdlib -Wl,-dead_strip -lSystem` | `/usr/lib/libSystem.B.dylib` only (64-bit `$INODE64` ABI) | `otool -L` (fallback `llvm-objdump --macho --dylibs-used`) enforces the same Mach-O allowlist/denylist |
 
 ### Fail-Closed Verification & `allowCrt` Propagation
 
-- Zero-CRT verification is **fail-closed**: if the verification tool (`llvm-readobj`, or `otool`/`llvm-objdump` on macOS) is missing, exits non-zero, or returns malformed output, `lml build` deletes the staged binary and fails with exit code `1`. Verification is skipped only when `--no-check` is passed, `allowCrt: true` applies, or Linux links dynamically.
-- **`allowCrt` propagation**: setting `"allowCrt": true` in the root `lml.json` OR in any resolved dependency's `lml-pkg.json` (including target-specific overrides) propagates to the active build and test binary.
-- **Dynamic Linux startup contract**: on Linux, whenever propagated `allowCrt` is `true` OR any `"libs"` entries are present, `lml` links dynamically via `clang` (instead of static zero-libc `ld.lld -static`) and defaults the entry point to `main` (standard C `i32 @main(i32 %argc, ptr %argv, ptr %envp)` ABI) rather than raw `_start`. Dynamic Linux binaries using `lml/core` command-line / environment helpers should invoke `@lml_linux_save_startup(i64 %argc, ptr %argv, ptr %envp)` at startup in `@main`.
+Both `lml build` and `lml test` verify staged binaries before installation or execution. A missing checker, nonzero exit, or malformed report fails the command. Each test invocation links a private runner and removes it after use. Only `build` accepts `--no-check`. Both commands skip verification when `allowCrt` applies or Linux links dynamically.
+
+- **Linux** links with `--fatal-warnings` so a missing entry symbol fails the link. Optimized LLD links use `--icf=safe` to preserve the identity of address-taken functions. Numeric entry addresses are rejected. The CLI checks that the ELF entry lies in the file-backed part of an executable `PT_LOAD` segment. An interpreter or even one needed library disqualifies a static binary.
+- **Windows** adds `kernel32.lib` if the merged libraries omit it, comparing names case-insensitively. The PE checker rejects incomplete imports, unknown DLLs, and CRT families including `ucrt*`, `vcruntime*`, `msvcr*`, `msvcp*`, `concrt*`, and `api-ms-win-crt*`. The bootstrap executable may import only Kernel32.
+- **macOS** requires a nonempty Mach-O dependency list containing `/usr/lib/libSystem.B.dylib`. A header alone fails verification. Full LTO uses `llvm-link` when available and falls back to Clang with `-flto=full`.
+- **`allowCrt` propagation** applies when setting `"allowCrt": true` in the root `lml.json` OR in any resolved dependency's `lml-pkg.json` (including target-specific overrides).
+- **Dynamic Linux startup** uses Clang when `allowCrt` applies or the merged `libs` list is nonempty. The default entry is `i32 @main(i32 %argc, ptr %argv, ptr %envp)`. The CRT defines `_start`, so an explicit `_start` entry is rejected. Programs using `lml/core` command-line or environment helpers should call `@lml_linux_save_startup(i64 %argc, ptr %argv, ptr %envp)` at startup.
+
+### Build paths and cache validity
+
+Generated directories, objects, resources, runners, output paths (including `--out`), and stamp files must remain inside the project. Use relative output paths. Compilation publishes objects by renaming per-job temporary files. Object keys include source and profile content hashes, code generation settings, Clang version, native CPU expansion when requested, and macOS `SDKROOT`. A link cache hit also requires a matching output digest. The 64-bit hashes detect stale data and do not authenticate artifacts. Windows resources are compiled afresh so changes to included icons and headers take effect.
 
 ## LLVM 23+ Compatibility Rules (`lml lint`)
 
@@ -48,7 +56,9 @@ Portable `.ll` modules omit hardcoded `target datalayout` and `target triple` he
 - **Top-level fields**: apply to all targets (`name`, `version`, `entry`, `subsystem`, `rc`, `out`, `allowCrt`, `optLevel`, `cpu`, `lto`, `profile`, `platforms`, `sources`, `testSources`, `testExclude`, `libs`, `winLibs`, `dependencies`, `devDependencies`).
 - **`platforms` tags**: accepts both OS tags (`"windows"`, `"linux"`, `"macos"`) and OS-arch tags (`"windows-x86_64"`, `"windows-aarch64"`, `"linux-x86_64"`, `"linux-aarch64"`, `"macos-aarch64"`, `"macos-x86_64"`, plus shorthand aliases `"windows-x64"`, `"windows-arm64"`, `"linux-x64"`, `"linux-arm64"`, `"macos-arm64"`, `"macos-x64"`). Enforced for both the root project manifest and every resolved dependency.
 - **`targets` override precedence**: `"targets"` merges overrides in deterministic order **`top-level` < `<os>` < `<os>-<arch>`** regardless of JSON key ordering (`sources`, `testSources`, `testExclude`, `libs`, `winLibs`, `entry`, `out`, `optLevel`, `cpu`, `lto`, `profile`, `rc`, `subsystem`, `allowCrt`, `dependencies`, `devDependencies`).
-- **Code generation**: `"optLevel"` (`"Oz"` default, `"O0"`, `"O1"`, `"O2"`, `"O3"`), `"cpu"` (`"native"` or a Clang `-march`/`-mcpu` target; propagated directly to `ld.lld` via `-plugin-opt=mcpu=<cpu>` on Linux and to `lld-link` via `/mllvm:-mcpu=<cpu>` on Windows), `"lto"` (`"full"` default or `"thin"`, emitting `-flto=thin` with isolated `-thin` object subdirs and linker ThinLTO caches), and `"profile"` (AutoFDO / Sample-PGO profile path passed via `-fprofile-sample-use=<path>` and linker LTO profile options, confined inside the project root when declared in `lml.json`). `--cpu native` / `--native` is rejected when cross-compiling to a different architecture.
+- **Optimization** supports `Oz` (default), `O0`, `O1`, `O2`, and `O3`. The `lto` field selects `full` (default) or `thin`. ThinLTO uses isolated object directories and linker caches.
+- **CPU selection** uses Clang's `-march` or `-mcpu`. LTO forwards the model through `-plugin-opt=mcpu=<model>` on Linux or `/mllvm:-mcpu=<model>` on Windows. AArch64 feature suffixes are passed separately as `-mattr`. Cross-architecture builds reject `--cpu native` and `--native`.
+- **Sample profiles** use `-fprofile-sample-use=<path>` and the linker's LTO profile option. A manifest `profile` path must stay inside the project root.
 
 ```json
 {
@@ -84,6 +94,12 @@ Portable `.ll` modules omit hardcoded `target datalayout` and `target triple` he
   }
 }
 ```
+
+### Lockfile and dependency edits
+
+Git pins support full 40-character SHA-1 and 64-character SHA-256 hexadecimal IDs. The lock entry stores name, spec, path, and commit in that order. The 68-byte commit field includes room for the terminating NUL. Bootstrap checks out the pinned `lml-std` revision when managing `build/std`. An explicit local standard library or a sibling checkout takes precedence.
+
+`add` and `remove` edit the top-level manifest in memory, reapply target overrides, check root platform support, and resolve before publishing. Each file is replaced atomically. If lockfile replacement fails, the CLI attempts to restore the original manifest bytes. An interruption between replacements can still leave the pair out of sync.
 
 ### Supported Dependency Specs & Security Rules
 

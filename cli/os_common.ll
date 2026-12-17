@@ -18,6 +18,7 @@ declare i32 @lml_buf_push_u8(ptr, i8)
 declare i32 @lml_buf_push_bytes(ptr, ptr, i32)
 declare i32 @lml_buf_push_u32_dec(ptr, i32)
 declare i32 @lml_str_len(ptr)
+declare i32 @lml_str_ends_with(ptr, ptr)
 declare i32 @lml_str_eq(ptr, ptr)
 declare i32 @lml_str_eq_icase(ptr, ptr)
 declare i32 @lml_str_starts_with(ptr, ptr)
@@ -28,6 +29,9 @@ declare i8 @lml_ascii_lower(i8)
 declare void @lml_stdout_write(ptr, i32)
 declare void @lml_stderr_write(ptr, i32)
 
+; Backend imports
+declare i32 @cli_get_pid()
+
 ; Directory skip list for recursive `.ll` scanning
 @s_skip_git = private unnamed_addr constant [5 x i8] c".git\00", align 1
 @s_skip_build = private unnamed_addr constant [6 x i8] c"build\00", align 1
@@ -37,9 +41,77 @@ declare void @lml_stderr_write(ptr, i32)
 @s_skip_priv = private unnamed_addr constant [8 x i8] c"private\00", align 1
 
 ; ============================================================================
-; Dynamic String List (LmlStrList)
+; Filesystem helpers
 ; ============================================================================
 
+@oc_serial = internal global i32 0, align 4
+@oc_tmp = private constant [6 x i8] c".lml-\00"
+
+; Caller provides 22 bytes. Exclusive creation arbitrates collisions with
+; stale files and concurrent writers, even across PID reuse.
+define hidden void @cli_temp_name(ptr %out) nounwind {
+entry:
+  %prefix = call ptr @memcpy(ptr %out, ptr @oc_tmp, i64 5)
+  %pid = call i32 @cli_get_pid()
+  %serial = atomicrmw add ptr @oc_serial, i32 1 monotonic
+  %hi = zext i32 %pid to i64
+  %shift = shl i64 %hi, 32
+  %lo = zext i32 %serial to i64
+  %id = or i64 %shift, %lo
+  br label %loop
+loop:
+  %v = phi i64 [ %id, %entry ], [ %rest, %loop ]
+  %i = phi i64 [ 20, %entry ], [ %prev, %loop ]
+  %byte = trunc i64 %v to i8
+  %n = and i8 %byte, 15
+  %digit = icmp ult i8 %n, 10
+  %offset = select i1 %digit, i8 48, i8 87
+  %ch = add i8 %n, %offset
+  %p = getelementptr i8, ptr %out, i64 %i
+  store i8 %ch, ptr %p
+  %rest = lshr i64 %v, 4
+  %prev = sub i64 %i, 1
+  %more = icmp uge i64 %prev, 5
+  br i1 %more, label %loop, label %done
+done:
+  %z = getelementptr i8, ptr %out, i64 21
+  store i8 0, ptr %z
+  ret void
+}
+
+define hidden i1 @cli_child_fits(ptr %dir, ptr %name) nounwind {
+entry:
+  %a = call i32 @lml_str_len(ptr %dir)
+  %b = call i32 @lml_str_len(ptr %name)
+  %sum = add i32 %a, %b
+  %fits = icmp ule i32 %sum, 1022 ; separator and NUL
+  ret i1 %fits
+}
+
+; Roll back only the scan's additions. Keep pre-existing entries and capacity.
+define hidden void @cli_slist_rollback(ptr %list, i32 %start) nounwind {
+entry:
+  %lp = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
+  %len = load i32, ptr %lp
+  %items = load ptr, ptr %list
+  br label %loop
+loop:
+  %i = phi i32 [ %len, %entry ], [ %prev, %drop ]
+  %more = icmp sgt i32 %i, %start
+  br i1 %more, label %drop, label %done
+drop:
+  %prev = sub i32 %i, 1
+  %slot = getelementptr ptr, ptr %items, i32 %prev
+  %item = load ptr, ptr %slot
+  call void @lml_free(ptr %item)
+  store ptr null, ptr %slot
+  br label %loop
+done:
+  store i32 %start, ptr %lp
+  ret void
+}
+
+; Dynamic String List (LmlStrList)
 define dso_local void @cli_slist_init(ptr captures(none) %list) nounwind memory(argmem: write) {
 entry:
   %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
@@ -381,11 +453,16 @@ done:
 
 define dso_local void @cli_path_stem(ptr %path, ptr %out, i32 %cap) nounwind {
 entry:
+  %positive = icmp sgt i32 %cap, 0
+  br i1 %positive, label %start, label %no_space
+no_space:
+  ret void
+start:
   call void @cli_path_basename(ptr %path, ptr %out, i32 %cap)
   %len = call i32 @lml_str_len(ptr %out)
   br label %scan
 scan:
-  %i = phi i32 [ %len, %entry ], [ %im1, %chk ]
+  %i = phi i32 [ %len, %start ], [ %im1, %chk ]
   %gt0 = icmp sgt i32 %i, 0
   br i1 %gt0, label %chk, label %done
 chk:
@@ -598,6 +675,12 @@ fail:
 ; double-quote and backslash-before-quote escaping rules into out_args.
 define dso_local void @cli_split_cmdline(ptr %cmdline_u8, ptr %out_args) nounwind {
 entry:
+  %ok = call i32 @cli_split_cmdline_checked(ptr %cmdline_u8, ptr %out_args)
+  ret void
+}
+
+define hidden i32 @cli_split_cmdline_checked(ptr %cmdline_u8, ptr %out_args) nounwind {
+entry:
   %tok = alloca %struct.LmlByteBuf, align 8
   call void @cli_slist_init(ptr %out_args)
   call void @lml_buf_init(ptr %tok)
@@ -739,10 +822,11 @@ next_tok:
   br label %loop
 oom:
   call void @cli_slist_free(ptr %out_args)
-  br label %done
+  call void @lml_buf_free(ptr %tok)
+  ret i32 0
 done:
   call void @lml_buf_free(ptr %tok)
-  ret void
+  ret i32 1
 }
 
 ; ============================================================================
@@ -766,17 +850,93 @@ done:
 @oc_vp_rbrack = private unnamed_addr constant [2 x i8] c"]\00", align 1
 @oc_vp_file = private unnamed_addr constant [6 x i8] c"file:\00", align 1
 @oc_vp_name = private unnamed_addr constant [6 x i8] c"name:\00", align 1
-@oc_vp_libsys = private unnamed_addr constant [27 x i8] c"/usr/lib/libsystem.b.dylib\00", align 1
-@oc_vp_sysfw = private unnamed_addr constant [28 x i8] c"/system/library/frameworks/\00", align 1
+@oc_vp_libsys = private unnamed_addr constant [27 x i8] c"/usr/lib/libSystem.B.dylib\00", align 1
+@oc_vp_sysfw = private unnamed_addr constant [28 x i8] c"/System/Library/Frameworks/\00", align 1
 @oc_vp_libobjc = private unnamed_addr constant [18 x i8] c"/usr/lib/libobjc.\00", align 1
 
-@oc_crt_1 = private unnamed_addr constant [5 x i8] c"ucrt\00", align 1
-@oc_crt_2 = private unnamed_addr constant [10 x i8] c"vcruntime\00", align 1
-@oc_crt_3 = private unnamed_addr constant [7 x i8] c"msvcrt\00", align 1
-@oc_crt_4 = private unnamed_addr constant [15 x i8] c"api-ms-win-crt\00", align 1
-@oc_crt_5 = private unnamed_addr constant [6 x i8] c"msvcr\00", align 1
-@oc_crt_6 = private unnamed_addr constant [6 x i8] c"msvcp\00", align 1
-@oc_crt_7 = private unnamed_addr constant [7 x i8] c"concrt\00", align 1
+@oc_fmt = private unnamed_addr constant [8 x i8] c"format:\00"
+@oc_elf_x = private unnamed_addr constant [21 x i8] c"format: elf64-x86-64\00"
+@oc_elf_a = private unnamed_addr constant [28 x i8] c"format: elf64-littleaarch64\00"
+@oc_interp = private unnamed_addr constant [7 x i8] c"interp\00"
+@oc_etype = private unnamed_addr constant [6 x i8] c"type:\00"
+@oc_pt = private unnamed_addr constant [10 x i8] c"type: pt_\00"
+@oc_exe = private unnamed_addr constant [17 x i8] c"type: executable\00"
+@oc_coffx = private unnamed_addr constant [20 x i8] c"format: coff-x86-64\00"
+@oc_coffa = private unnamed_addr constant [19 x i8] c"format: coff-arm64\00"
+@oc_imp = private unnamed_addr constant [9 x i8] c"import {\00"
+@oc_delay = private unnamed_addr constant [14 x i8] c"delayimport {\00"
+@oc_end = private unnamed_addr constant [2 x i8] c"}\00"
+@oc_kernel = private unnamed_addr constant [13 x i8] c"kernel32.dll\00"
+@oc_x64 = private unnamed_addr constant [13 x i8] c"arch: x86_64\00"
+@oc_arm = private unnamed_addr constant [14 x i8] c"arch: aarch64\00"
+@oc_width = private unnamed_addr constant [19 x i8] c"addresssize: 64bit\00"
+@oc_compat = private unnamed_addr constant [25 x i8] c" (compatibility version \00"
+@oc_current = private unnamed_addr constant [19 x i8] c", current version \00"
+@oc_up = private unnamed_addr constant [5 x i8] c"/../\00"
+@oc_upend = private unnamed_addr constant [4 x i8] c"/..\00"
+@oc_dylib = private unnamed_addr constant [7 x i8] c".dylib\00"
+@oc_slash = private unnamed_addr constant [2 x i8] c"/\00"
+@oc_colon = private unnamed_addr constant [2 x i8] c":\00"
+@oc_lazy = private unnamed_addr constant [8 x i8] c"-lazy-l\00"
+@oc_dlls1 = private unnamed_addr constant [11 x i8] c"user32.dll\00"
+@oc_dlls2 = private unnamed_addr constant [13 x i8] c"advapi32.dll\00"
+@oc_dlls3 = private unnamed_addr constant [12 x i8] c"shell32.dll\00"
+@oc_dlls4 = private unnamed_addr constant [10 x i8] c"ole32.dll\00"
+@oc_dlls5 = private unnamed_addr constant [13 x i8] c"oleaut32.dll\00"
+@oc_dlls6 = private unnamed_addr constant [11 x i8] c"ws2_32.dll\00"
+@oc_dlls7 = private unnamed_addr constant [10 x i8] c"gdi32.dll\00"
+@oc_dlls8 = private unnamed_addr constant [13 x i8] c"comdlg32.dll\00"
+@oc_dlls9 = private unnamed_addr constant [13 x i8] c"comctl32.dll\00"
+@oc_dlls10 = private unnamed_addr constant [11 x i8] c"bcrypt.dll\00"
+@oc_dlls11 = private unnamed_addr constant [12 x i8] c"crypt32.dll\00"
+@oc_dlls12 = private unnamed_addr constant [10 x i8] c"ntdll.dll\00"
+@oc_dlls13 = private unnamed_addr constant [15 x i8] c"kernelbase.dll\00"
+@oc_dlls14 = private unnamed_addr constant [12 x i8] c"shlwapi.dll\00"
+@oc_dlls15 = private unnamed_addr constant [12 x i8] c"version.dll\00"
+@oc_dlls16 = private unnamed_addr constant [10 x i8] c"winmm.dll\00"
+@oc_dlls17 = private unnamed_addr constant [12 x i8] c"winhttp.dll\00"
+@oc_dlls18 = private unnamed_addr constant [12 x i8] c"wininet.dll\00"
+@oc_dlls19 = private unnamed_addr constant [11 x i8] c"rpcrt4.dll\00"
+@oc_dlls20 = private unnamed_addr constant [12 x i8] c"secur32.dll\00"
+@oc_dlls21 = private unnamed_addr constant [13 x i8] c"setupapi.dll\00"
+@oc_dlls22 = private unnamed_addr constant [13 x i8] c"iphlpapi.dll\00"
+@oc_dlls23 = private unnamed_addr constant [11 x i8] c"dnsapi.dll\00"
+@oc_dlls24 = private unnamed_addr constant [12 x i8] c"userenv.dll\00"
+@oc_dlls25 = private unnamed_addr constant [10 x i8] c"psapi.dll\00"
+@oc_dlls26 = private unnamed_addr constant [13 x i8] c"normaliz.dll\00"
+@oc_dlls27 = private unnamed_addr constant [12 x i8] c"dbghelp.dll\00"
+@oc_dlls28 = private unnamed_addr constant [10 x i8] c"imm32.dll\00"
+@oc_dlls29 = private unnamed_addr constant [11 x i8] c"dwmapi.dll\00"
+@oc_dlls30 = private unnamed_addr constant [12 x i8] c"uxtheme.dll\00"
+@oc_dlls31 = private unnamed_addr constant [13 x i8] c"opengl32.dll\00"
+@oc_dlls32 = private unnamed_addr constant [10 x i8] c"d3d11.dll\00"
+@oc_dlls33 = private unnamed_addr constant [9 x i8] c"dxgi.dll\00"
+@oc_dlls = private constant [35 x ptr] [
+  ptr @oc_kernel, ptr @oc_dlls1, ptr @oc_dlls2, ptr @oc_dlls3, ptr @oc_dlls4,
+  ptr @oc_dlls5, ptr @oc_dlls6, ptr @oc_dlls7, ptr @oc_dlls8, ptr @oc_dlls9,
+  ptr @oc_dlls10, ptr @oc_dlls11, ptr @oc_dlls12, ptr @oc_dlls13, ptr @oc_dlls14,
+  ptr @oc_dlls15, ptr @oc_dlls16, ptr @oc_dlls17, ptr @oc_dlls18, ptr @oc_dlls19,
+  ptr @oc_dlls20, ptr @oc_dlls21, ptr @oc_dlls22, ptr @oc_dlls23, ptr @oc_dlls24,
+  ptr @oc_dlls25, ptr @oc_dlls26, ptr @oc_dlls27, ptr @oc_dlls28, ptr @oc_dlls29,
+  ptr @oc_dlls30, ptr @oc_dlls31, ptr @oc_dlls32, ptr @oc_dlls33, ptr null
+]
+
+@oc_field0 = private unnamed_addr constant [21 x i8] c"importlookuptablerva\00"
+@oc_field1 = private unnamed_addr constant [22 x i8] c"importaddresstablerva\00"
+@oc_field2 = private unnamed_addr constant [7 x i8] c"symbol\00"
+@oc_field3 = private unnamed_addr constant [11 x i8] c"attributes\00"
+@oc_field4 = private unnamed_addr constant [13 x i8] c"modulehandle\00"
+@oc_field5 = private unnamed_addr constant [19 x i8] c"importaddresstable\00"
+@oc_field6 = private unnamed_addr constant [16 x i8] c"importnametable\00"
+@oc_field7 = private unnamed_addr constant [22 x i8] c"bounddelayimporttable\00"
+@oc_field8 = private unnamed_addr constant [23 x i8] c"unloaddelayimporttable\00"
+@oc_field9 = private unnamed_addr constant [8 x i8] c"address\00"
+@oc_fields = private constant [11 x ptr] [
+  ptr @oc_field0, ptr @oc_field1, ptr @oc_field2, ptr @oc_field3, ptr @oc_field4,
+  ptr @oc_field5, ptr @oc_field6, ptr @oc_field7, ptr @oc_field8, ptr @oc_field9,
+  ptr null
+]
+
 @oc_mcrt_1 = private unnamed_addr constant [7 x i8] c"libc++\00", align 1
 @oc_mcrt_2 = private unnamed_addr constant [10 x i8] c"libstdc++\00", align 1
 @oc_mcrt_3 = private unnamed_addr constant [7 x i8] c"libgcc\00", align 1
@@ -785,6 +945,88 @@ done:
 @oc_mcrt_6 = private unnamed_addr constant [9 x i8] c"libswift\00", align 1
 @oc_err_crt = private unnamed_addr constant [55 x i8] c"lml: ERROR: binary imports forbidden CRT/libc! Found: \00", align 1
 @oc_err_crt_parse = private unnamed_addr constant [58 x i8] c"lml: ERROR: zero-CRT verifier produced unexpected output\0A\00", align 1
+
+@oc_darwin0 = private unnamed_addr constant [14 x i8] c"-lazy_library\00"
+@oc_darwin1 = private unnamed_addr constant [16 x i8] c"-lazy_framework\00"
+@oc_darwin2 = private unnamed_addr constant [13 x i8] c"-load_hidden\00"
+@oc_darwin3 = private unnamed_addr constant [13 x i8] c"-lto_library\00"
+@oc_darwin4 = private unnamed_addr constant [12 x i8] c"-ld_classic\00"
+@oc_darwin5 = private unnamed_addr constant [8 x i8] c"-ld_new\00"
+@oc_darwin6 = private unnamed_addr constant [6 x i8] c"-ld64\00"
+@oc_darwin7 = private unnamed_addr constant [15 x i8] c"-linker_option\00"
+@oc_darwin8 = private unnamed_addr constant [9 x i8] c"-lto-CGO\00"
+@oc_darwin9 = private unnamed_addr constant [7 x i8] c"-lto-O\00"
+@oc_darwin = private constant [11 x ptr] [
+  ptr @oc_darwin0, ptr @oc_darwin1, ptr @oc_darwin2, ptr @oc_darwin3, ptr @oc_darwin4,
+  ptr @oc_darwin5, ptr @oc_darwin6, ptr @oc_darwin7, ptr @oc_darwin8, ptr @oc_darwin9,
+  ptr null
+]
+
+define internal i1 @oc_member(ptr %s, ptr %table) nounwind memory(read) {
+entry:
+  br label %loop
+loop:
+  %p = phi ptr [ %table, %entry ], [ %next, %check ]
+  %v = load ptr, ptr %p
+  %end = icmp eq ptr %v, null
+  br i1 %end, label %no, label %check
+check:
+  %eq = call i32 @lml_str_eq(ptr %s, ptr %v)
+  %match = icmp ne i32 %eq, 0
+  %next = getelementptr ptr, ptr %p, i64 1
+  br i1 %match, label %yes, label %loop
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+
+; DOS device names remain reserved with an extension. Fold only ASCII
+; and stop at the first dot. The caller has already validated the alphabet.
+define internal i1 @oc_device(ptr %s) nounwind memory(read) {
+entry:
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %next, %add ]
+  %key = phi i32 [ 0, %entry ], [ %updated, %add ]
+  %p = getelementptr i8, ptr %s, i32 %i
+  %c = load i8, ptr %p
+  %dot = icmp eq i8 %c, 46
+  %nul = icmp eq i8 %c, 0
+  %end = or i1 %dot, %nul
+  br i1 %end, label %match, label %check
+check:
+  %long = icmp eq i32 %i, 4
+  br i1 %long, label %no, label %add
+add:
+  %lc = call i8 @lml_ascii_lower(i8 %c)
+  %byte = zext i8 %lc to i32
+  %shift = shl i32 %key, 8
+  %updated = or i32 %shift, %byte
+  %next = add i32 %i, 1
+  br label %loop
+match:
+  switch i32 %key, label %numbered [
+    i32 6516590, label %yes ; con
+    i32 7369326, label %yes ; prn
+    i32 6387064, label %yes ; aux
+    i32 7239020, label %yes ; nul
+  ]
+numbered:
+  %prefix = lshr i32 %key, 8
+  %com = icmp eq i32 %prefix, 6516589
+  %lpt = icmp eq i32 %prefix, 7106676
+  %port = or i1 %com, %lpt
+  %last = trunc i32 %key to i8
+  %n = sub i8 %last, 49
+  %digit = icmp ult i8 %n, 9
+  %reserved = and i1 %port, %digit
+  ret i1 %reserved
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
 
 define internal i1 @oc_is_alnum(i8 %c) nounwind memory(none) {
 entry:
@@ -863,7 +1105,10 @@ chk_first:
   %b0 = or i1 %bad_d, %bad_s
   %b1 = or i1 %bad_a, %bad_p
   %b2 = or i1 %b0, %b1
-  br i1 %b2, label %bad, label %loop
+  %val = sub i8 %c0, 48
+  %digit = icmp ult i8 %val, 10
+  %reject = or i1 %b2, %digit
+  br i1 %reject, label %bad, label %loop
 loop:
   %i = phi i32 [ 0, %chk_first ], [ %i1, %next ]
   %too = icmp sgt i32 %i, 63
@@ -935,7 +1180,13 @@ next:
   %i1 = add i32 %i, 1
   br label %loop
 ok:
-  ret i32 1
+  %last = getelementptr i8, ptr %p, i64 -1
+  %byte = load i8, ptr %last
+  %trailing = icmp eq i8 %byte, 46
+  %device = call i1 @oc_device(ptr %s)
+  %reject = or i1 %device, %trailing
+  %result = select i1 %reject, i32 0, i32 1
+  ret i32 %result
 bad:
   ret i32 0
 }
@@ -1137,7 +1388,12 @@ chk_fw_nm:
   br i1 %bfw, label %step_ok, label %bad
 chk_m_l:
   %vml = call i32 @oc_is_valid_dash_l(ptr %s)
-  %bml = icmp ne i32 %vml, 0
+  %lib = icmp ne i32 %vml, 0
+  %collision = call i1 @oc_member(ptr %s, ptr @oc_darwin)
+  %lazy = call i32 @lml_str_starts_with(ptr %s, ptr @oc_lazy)
+  %lazy_opt = icmp ne i32 %lazy, 0
+  %option = or i1 %collision, %lazy_opt
+  %bml = select i1 %option, i1 false, i1 %lib
   %im1 = add i32 %i, 1
   br i1 %bml, label %step_ok, label %bad
 step_ok:
@@ -1262,57 +1518,129 @@ entry:
   ret i32 %r
 }
 
-define internal i32 @oc_next_lower_line(ptr %data, i32 %len, i32 %pos, ptr %out_line) nounwind {
+; Length is authoritative. Reject embedded NUL, lone CR, and overlong
+; lines before trimming. Mach-O install names retain their original case.
+define internal i32 @oc_next_lower_line(ptr %data, i32 %len, i32 %pos, ptr %out, i1 %preserve) nounwind {
 entry:
   br label %loop
 loop:
-  %i = phi i32 [ %pos, %entry ], [ %i1, %after_st ]
-  %o = phi i32 [ 0, %entry ], [ %o_n, %after_st ]
-  %eof = icmp sge i32 %i, %len
-  br i1 %eof, label %done, label %rd
-rd:
-  %i64 = zext i32 %i to i64
-  %p = getelementptr i8, ptr %data, i64 %i64
-  %c = load i8, ptr %p, align 1
-  %is_nl = icmp eq i8 %c, 10
-  br i1 %is_nl, label %done_nl, label %store_ch
-store_ch:
-  %is_cr = icmp eq i8 %c, 13
-  %room = icmp slt i32 %o, 511
-  %not_cr = xor i1 %is_cr, true
-  %do_st = and i1 %not_cr, %room
-  br i1 %do_st, label %put, label %skip
+  %i = phi i32 [ %pos, %entry ], [ %next, %put ]
+  %used = sub i32 %i, %pos
+  %at_end = icmp eq i32 %i, %len
+  br i1 %at_end, label %done, label %read
+read:
+  %p = getelementptr i8, ptr %data, i32 %i
+  %c = load i8, ptr %p
+  %next = add i32 %i, 1
+  switch i8 %c, label %check [
+    i8 0, label %fail
+    i8 10, label %done
+    i8 13, label %cr
+  ]
+cr:
+  %more = icmp slt i32 %next, %len
+  br i1 %more, label %crlf, label %fail
+crlf:
+  %q = getelementptr i8, ptr %data, i32 %next
+  %lf = load i8, ptr %q
+  %newline = icmp eq i8 %lf, 10
+  %after = add i32 %next, 1
+  br i1 %newline, label %done, label %fail
+check:
+  %room = icmp ult i32 %used, 511
+  br i1 %room, label %put, label %fail
 put:
   %lo = call i8 @lml_ascii_lower(i8 %c)
-  %o64 = zext i32 %o to i64
-  %op = getelementptr i8, ptr %out_line, i64 %o64
-  store i8 %lo, ptr %op, align 1
-  %o1 = add i32 %o, 1
-  br label %after_st
-skip:
-  br label %after_st
-after_st:
-  %o_n = phi i32 [ %o1, %put ], [ %o, %skip ]
-  %i1 = add i32 %i, 1
+  %byte = select i1 %preserve, i8 %c, i8 %lo
+  %dst = getelementptr i8, ptr %out, i32 %used
+  store i8 %byte, ptr %dst
   br label %loop
-done_nl:
-  %next_p = add i32 %i, 1
-  br label %fin
 done:
-  br label %fin
-fin:
-  %ret_p = phi i32 [ %next_p, %done_nl ], [ %i, %done ]
-  %o64f = zext i32 %o to i64
-  %ep = getelementptr i8, ptr %out_line, i64 %o64f
-  store i8 0, ptr %ep, align 1
-  call void @lml_str_trim_inplace(ptr %out_line)
-  ret i32 %ret_p
+  %ret = phi i32 [ %i, %loop ], [ %next, %read ], [ %after, %crlf ]
+  %end = getelementptr i8, ptr %out, i32 %used
+  store i8 0, ptr %end
+  call void @lml_str_trim_inplace(ptr %out)
+  ret i32 %ret
+fail:
+  ret i32 -1
+}
+
+; Consume a dotted decimal version, returning the first byte after it.
+define internal ptr @oc_version(ptr %s) nounwind {
+entry:
+  br label %loop
+loop:
+  %p = phi ptr [ %s, %entry ], [ %next, %step ]
+  %need_digit = phi i1 [ true, %entry ], [ %dot, %step ]
+  %c = load i8, ptr %p
+  %v = sub i8 %c, 48
+  %digit = icmp ult i8 %v, 10
+  %dot = icmp eq i8 %c, 46
+  %bad = select i1 %digit, i1 false, i1 %need_digit
+  br i1 %bad, label %fail, label %step
+step:
+  %next = getelementptr i8, ptr %p, i64 1
+  %more = or i1 %digit, %dot
+  br i1 %more, label %loop, label %done
+done:
+  ret ptr %p
+fail:
+  ret ptr null
+}
+
+define internal i1 @oc_strip_version(ptr %line) nounwind {
+entry:
+  %at = call i32 @lml_str_find(ptr %line, ptr @oc_compat)
+  %found = icmp sge i32 %at, 0
+  br i1 %found, label %compat, label %done
+compat:
+  %cut = getelementptr i8, ptr %line, i32 %at
+  %start = getelementptr i8, ptr %cut, i64 24
+  %end = call ptr @oc_version(ptr %start)
+  %valid = icmp ne ptr %end, null
+  br i1 %valid, label %current, label %fail
+current:
+  %cur = call i32 @lml_str_starts_with(ptr %end, ptr @oc_current)
+  %has = icmp ne i32 %cur, 0
+  br i1 %has, label %parse, label %tail
+parse:
+  %v = getelementptr i8, ptr %end, i64 18
+  %p = call ptr @oc_version(ptr %v)
+  %ok = icmp ne ptr %p, null
+  br i1 %ok, label %tail, label %fail
+tail:
+  %q = phi ptr [ %end, %current ], [ %p, %parse ]
+  %c = load i8, ptr %q
+  %close = icmp eq i8 %c, 41
+  br i1 %close, label %check, label %fail
+check:
+  %r = getelementptr i8, ptr %q, i64 1
+  %last = load i8, ptr %r
+  %nul = icmp eq i8 %last, 0
+  br i1 %nul, label %strip, label %fail
+strip:
+  store i8 0, ptr %cut
+  br label %done
+done:
+  ret i1 true
+fail:
+  ret i1 false
 }
 
 define dso_local i32 @cli_verify_zero_crt_output(ptr %data, i32 %len, i32 %os_kind, i32 %has_libs, i32 %quiet) nounwind {
 entry:
   %line = alloca [512 x i8], align 1
-  %tok = alloca [512 x i8], align 1
+  %folded = alloca [512 x i8], align 1
+  %system = alloca i1
+  %format = alloca i32
+  %block = alloca i32
+  %named = alloca i1
+  %file = alloca i1
+  store i1 false, ptr %system
+  store i1 false, ptr %file
+  store i1 false, ptr %named
+  store i32 0, ptr %format
+  store i32 0, ptr %block
   %is_null = icmp eq ptr %data, null
   %emp = icmp sle i32 %len, 0
   %bad_in = or i1 %is_null, %emp
@@ -1323,7 +1651,10 @@ dispatch:
   %is_m = icmp eq i32 %os_kind, 2
   br i1 %is_l, label %elf_loop, label %chk_m_disp
 chk_m_disp:
-  br i1 %is_m, label %mac_loop, label %win_loop
+  br i1 %is_m, label %mac_loop, label %chk_win
+chk_win:
+  %is_w = icmp eq i32 %os_kind, 0
+  br i1 %is_w, label %win_loop, label %err_parse
 
 elf_loop:
   %epos = phi i32 [ 0, %dispatch ], [ %epos1, %elf_next ]
@@ -1333,7 +1664,10 @@ elf_loop:
   %edone = icmp sge i32 %epos, %len
   br i1 %edone, label %elf_eof, label %elf_rd
 elf_rd:
-  %epos1 = call i32 @oc_next_lower_line(ptr %data, i32 %len, i32 %epos, ptr %line)
+  %epos1 = call i32 @oc_next_lower_line(ptr %data, i32 %len, i32 %epos, ptr %line, i1 false)
+  %eerr = icmp slt i32 %epos1, 0
+  br i1 %eerr, label %err_parse, label %e_valid
+e_valid:
   %ec0 = load i8, ptr %line, align 1
   %el_emp = icmp eq i8 %ec0, 0
   br i1 %el_emp, label %elf_skip, label %elf_chk_state
@@ -1345,7 +1679,29 @@ elf_chk_state:
 elf_look_hdr:
   %sw_nh = call i32 @lml_str_starts_with(ptr %line, ptr @oc_vp_needed)
   %is_nh = icmp ne i32 %sw_nh, 0
-  br i1 %is_nh, label %elf_found_hdr, label %elf_skip
+  br i1 %is_nh, label %elf_unique, label %elf_metadata
+elf_unique:
+  %first = icmp eq i32 %saw_sec, 0
+  br i1 %first, label %elf_found_hdr, label %err_parse
+elf_metadata:
+  %fmt = call i32 @lml_str_starts_with(ptr %line, ptr @oc_fmt)
+  %elf_x = call i32 @lml_str_eq(ptr %line, ptr @oc_elf_x)
+  %elf_a = call i32 @lml_str_eq(ptr %line, ptr @oc_elf_a)
+  %elf = or i32 %elf_x, %elf_a
+  %wrong = icmp ne i32 %fmt, %elf
+  %type = call i32 @lml_str_starts_with(ptr %line, ptr @oc_etype)
+  %pt = call i32 @lml_str_starts_with(ptr %line, ptr @oc_pt)
+  %exe = call i32 @lml_str_starts_with(ptr %line, ptr @oc_exe)
+  %allowed = or i32 %pt, %exe
+  %bad_type = icmp ne i32 %type, %allowed
+  %bad_meta = or i1 %wrong, %bad_type
+  %ip = call i32 @lml_str_find(ptr %line, ptr @oc_interp)
+  %interp = icmp sge i32 %ip, 0
+  %file_line = call i32 @lml_str_starts_with(ptr %line, ptr @oc_vp_file)
+  %is_file = icmp ne i32 %file_line, 0
+  %invalid = select i1 %is_file, i1 false, i1 %interp
+  %reject = or i1 %bad_meta, %invalid
+  br i1 %reject, label %err_parse, label %elf_skip
 elf_found_hdr:
   ; Strictly validate "neededlibraries" followed by optional ws, '[', optional ws, then either NUL (multiline) or ']' + NUL (empty single-line)
   br label %elf_ws1
@@ -1413,49 +1769,129 @@ elf_eof:
   %e_ok = and i1 %e_ok1, %e_ok2
   br i1 %e_ok, label %ret1, label %err_parse
 
+; llvm-readobj --coff-imports. A complete named import is PE evidence
+; absent from plain COFF objects. State 0 outside, 1 regular, 2 delay,
+; 3 a symbol record nested within a delay import.
 win_loop:
-  %wpos = phi i32 [ 0, %chk_m_disp ], [ %wpos1, %win_next ]
-  %saw_file = phi i32 [ 0, %chk_m_disp ], [ %saw_file_n, %win_next ]
-  %wdone = icmp sge i32 %wpos, %len
-  br i1 %wdone, label %win_eof, label %win_rd
+  %wpos = phi i32 [ 0, %chk_win ], [ %wpos1, %win_next ]
+  %state = load i32, ptr %block
+  %outside = icmp eq i32 %state, 0
+  %done = icmp eq i32 %wpos, %len
+  br i1 %done, label %win_eof, label %win_rd
 win_rd:
-  %wpos1 = call i32 @oc_next_lower_line(ptr %data, i32 %len, i32 %wpos, ptr %line)
-  %sw_f = call i32 @lml_str_starts_with(ptr %line, ptr @oc_vp_file)
-  %is_f = icmp ne i32 %sw_f, 0
-  br i1 %is_f, label %win_got_file, label %win_chk_name
-win_got_file:
-  br label %win_next
-win_chk_name:
-  %sw_n = call i32 @lml_str_starts_with(ptr %line, ptr @oc_vp_name)
-  %is_n = icmp ne i32 %sw_n, 0
-  br i1 %is_n, label %win_scan_name, label %win_skip
-win_scan_name:
-  %val_p = getelementptr i8, ptr %line, i64 5
-  %cp_v = call i32 @lml_str_copy(ptr %tok, i32 512, ptr %val_p)
-  call void @lml_str_trim_inplace(ptr %tok)
-  %w1 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_crt_1)
-  %w2 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_crt_2)
-  %w3 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_crt_3)
-  %w4 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_crt_4)
-  %w5 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_crt_5)
-  %w6 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_crt_6)
-  %w7 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_crt_7)
-  %wa = and i32 %w1, %w2
-  %wb = and i32 %w3, %w4
-  %wc = and i32 %w5, %w6
-  %wd = and i32 %wa, %wb
-  %we = and i32 %wc, %w7
-  %wok = and i32 %wd, %we
-  %w_good = icmp ne i32 %wok, 0
-  br i1 %w_good, label %win_skip, label %err_crt_tok
-win_skip:
+  %wpos1 = call i32 @oc_next_lower_line(ptr %data, i32 %len, i32 %wpos, ptr %line, i1 false)
+  %werr = icmp slt i32 %wpos1, 0
+  br i1 %werr, label %err_parse, label %win_valid
+win_valid:
+  %c = load i8, ptr %line
+  %empty = icmp eq i8 %c, 0
+  br i1 %empty, label %win_next, label %win_dispatch
+win_dispatch:
+  %imp = call i32 @lml_str_eq(ptr %line, ptr @oc_imp)
+  %delay = call i32 @lml_str_eq(ptr %line, ptr @oc_delay)
+  %start = or i32 %imp, %delay
+  %opening = icmp ne i32 %start, 0
+  %is_named = load i1, ptr %named
+  %machine = load i32, ptr %format
+  %ready = icmp ne i32 %machine, 0
+  br i1 %opening, label %win_open, label %win_other
+win_open:
+  br i1 %outside, label %win_top, label %win_nested
+win_top:
+  %which = add i32 %delay, 1
+  store i32 %which, ptr %block
+  store i1 false, ptr %named
+  br i1 %ready, label %win_next, label %err_parse
+win_nested:
+  %outer = icmp eq i32 %state, 2
+  %regular = icmp eq i32 %imp, 1
+  %nested = and i1 %outer, %regular
+  %valid_nested = and i1 %nested, %is_named
+  store i32 3, ptr %block
+  br i1 %valid_nested, label %win_next, label %err_parse
+win_other:
+  br i1 %outside, label %win_header, label %win_field
+win_header:
+  %file_seen = load i1, ptr %file
+  %isfile = call i32 @lml_str_starts_with(ptr %line, ptr @oc_vp_file)
+  %file_header = icmp ne i32 %isfile, 0
+  br i1 %file_header, label %win_file, label %win_format
+win_file:
+  %flen = call i32 @lml_str_len(ptr %line)
+  %short = icmp ule i32 %flen, 5
+  %invalid_file = or i1 %short, %file_seen
+  store i1 true, ptr %file
+  br i1 %invalid_file, label %err_parse, label %win_next
+win_format:
+  %x = call i32 @lml_str_eq(ptr %line, ptr @oc_coffx)
+  %a = call i32 @lml_str_eq(ptr %line, ptr @oc_coffa)
+  %xf = sub i32 %x, %a
+  %known = icmp ne i32 %xf, 0
+  br i1 %known, label %win_set, label %win_arch
+win_set:
+  store i32 %xf, ptr %format
+  %order = select i1 %ready, i1 false, i1 %file_seen
+  br i1 %order, label %win_next, label %err_parse
+win_arch:
+  %ax = call i32 @lml_str_eq(ptr %line, ptr @oc_x64)
+  %aa = call i32 @lml_str_eq(ptr %line, ptr @oc_arm)
+  %arch = sub i32 %ax, %aa
+  %same = icmp eq i32 %arch, %machine
+  %width = call i32 @lml_str_eq(ptr %line, ptr @oc_width)
+  %wide = icmp ne i32 %width, 0
+  %metadata = or i1 %same, %wide
+  %valid_header = and i1 %ready, %metadata
+  br i1 %valid_header, label %win_next, label %err_parse
+win_field:
+  %brace = call i32 @lml_str_eq(ptr %line, ptr @oc_end)
+  %closing = icmp ne i32 %brace, 0
+  br i1 %closing, label %win_close, label %win_name
+win_close:
+  %inner = icmp eq i32 %state, 3
+  %new_state = select i1 %inner, i32 2, i32 0
+  store i32 %new_state, ptr %block
+  br i1 %is_named, label %win_next, label %err_parse
+win_name:
+  %name = call i32 @lml_str_starts_with(ptr %line, ptr @oc_vp_name)
+  %is_name = icmp ne i32 %name, 0
+  br i1 %is_name, label %win_check, label %win_info
+win_info:
+  %colon = call i32 @lml_str_find(ptr %line, ptr @oc_colon)
+  %field = icmp sgt i32 %colon, 0
+  %info = and i1 %field, %is_named
+  br i1 %info, label %win_key, label %err_parse
+win_key:
+  ; Only accept fields emitted by --coff-imports, never a second
+  ; format, file or misspelled name inside an import block.
+  %separator = getelementptr i8, ptr %line, i32 %colon
+  store i8 0, ptr %separator
+  %recognized = call i1 @oc_member(ptr %line, ptr @oc_fields)
+  %value = getelementptr i8, ptr %separator, i64 1
+  %first_byte = load i8, ptr %value
+  %has_value = icmp ne i8 %first_byte, 0
+  %valid_info = and i1 %recognized, %has_value
+  br i1 %valid_info, label %win_next, label %err_parse
+win_check:
+  %dll = getelementptr i8, ptr %line, i64 5
+  call void @lml_str_trim_inplace(ptr %dll)
+  ; Exact membership excludes every CRT family, paths, and empty names.
+  %member = call i1 @oc_member(ptr %dll, ptr @oc_dlls)
+  %unique = select i1 %is_named, i1 false, i1 %member
+  br i1 %unique, label %win_accept, label %err_crt_line
+win_accept:
+  store i1 true, ptr %named
+  %k = call i32 @lml_str_eq(ptr %dll, ptr @oc_kernel)
+  %kernel = icmp ne i32 %k, 0
+  %previous = load i1, ptr %system
+  %have = or i1 %previous, %kernel
+  store i1 %have, ptr %system
   br label %win_next
 win_next:
-  %saw_file_n = phi i32 [ 1, %win_got_file ], [ %saw_file, %win_skip ]
   br label %win_loop
 win_eof:
-  %w_ok = icmp ne i32 %saw_file, 0
-  br i1 %w_ok, label %ret1, label %err_parse
+  %required = load i1, ptr %system
+  %complete = and i1 %required, %outside
+  br i1 %complete, label %ret1, label %err_parse
 
 mac_loop:
   %mpos = phi i32 [ 0, %chk_m_disp ], [ %mpos1, %mac_next ]
@@ -1463,7 +1899,10 @@ mac_loop:
   %mdone = icmp sge i32 %mpos, %len
   br i1 %mdone, label %mac_eof, label %mac_rd
 mac_rd:
-  %mpos1 = call i32 @oc_next_lower_line(ptr %data, i32 %len, i32 %mpos, ptr %line)
+  %mpos1 = call i32 @oc_next_lower_line(ptr %data, i32 %len, i32 %mpos, ptr %line, i1 true)
+  %merr = icmp slt i32 %mpos1, 0
+  br i1 %merr, label %err_parse, label %m_valid
+m_valid:
   %mc0 = load i8, ptr %line, align 1
   %ml_emp = icmp eq i8 %mc0, 0
   br i1 %ml_emp, label %mac_skip, label %mac_chk_hdr
@@ -1475,70 +1914,80 @@ mac_chk_hdr:
   %is_hdr = icmp eq i8 %last_c, 58
   br i1 %is_hdr, label %mac_got_hdr, label %mac_entry
 mac_got_hdr:
-  br label %mac_next
+  %initial = icmp eq i32 %saw_hdr, 0
+  %nonempty = icmp ugt i32 %mlen, 1
+  %header_ok = and i1 %initial, %nonempty
+  br i1 %header_ok, label %mac_next, label %err_parse
 mac_entry:
   %no_hdr_yet = icmp eq i32 %saw_hdr, 0
   br i1 %no_hdr_yet, label %err_parse, label %mac_extract
 mac_extract:
-  br label %mt_loop
-mt_loop:
-  %ti = phi i32 [ 0, %mac_extract ], [ %ti1, %mt_put ]
-  %t_lim = icmp sge i32 %ti, 511
-  br i1 %t_lim, label %mt_done, label %mt_rd
-mt_rd:
-  %ti64 = zext i32 %ti to i64
-  %lp_t = getelementptr i8, ptr %line, i64 %ti64
-  %tc = load i8, ptr %lp_t, align 1
-  %t0 = icmp eq i8 %tc, 0
-  %t1 = icmp eq i8 %tc, 32
-  %t2 = icmp eq i8 %tc, 9
-  %t3 = icmp eq i8 %tc, 40
-  %ta = or i1 %t0, %t1
-  %tb = or i1 %t2, %t3
-  %tstop = or i1 %ta, %tb
-  br i1 %tstop, label %mt_done, label %mt_put
-mt_put:
-  %tp_t = getelementptr i8, ptr %tok, i64 %ti64
-  store i8 %tc, ptr %tp_t, align 1
-  %ti1 = add i32 %ti, 1
-  br label %mt_loop
-mt_done:
-  %te64 = zext i32 %ti to i64
-  %tep = getelementptr i8, ptr %tok, i64 %te64
-  store i8 0, ptr %tep, align 1
-  %m1 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_mcrt_1)
-  %m2 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_mcrt_2)
-  %m3 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_mcrt_3)
-  %m4 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_mcrt_4)
-  %m5 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_mcrt_5)
-  %m6 = call i32 @oc_reject_if_contains(ptr %tok, ptr @oc_mcrt_6)
+  %version_ok = call i1 @oc_strip_version(ptr %line)
+  %safe = call i32 @oc_reject_if_contains(ptr %line, ptr @oc_up)
+  %suffix = call i32 @lml_str_ends_with(ptr %line, ptr @oc_upend)
+  %trail = call i32 @lml_str_ends_with(ptr %line, ptr @oc_slash)
+  %bad_end = or i32 %suffix, %trail
+  %path_ok = icmp ugt i32 %safe, %bad_end
+  %install_ok = and i1 %version_ok, %path_ok
+  br i1 %install_ok, label %mac_validate, label %err_parse
+mac_validate:
+  br label %mac_fold
+mac_fold:
+  %idx = phi i32 [ 0, %mac_validate ], [ %inc, %mac_fold ]
+  %src = getelementptr i8, ptr %line, i32 %idx
+  %dst = getelementptr i8, ptr %folded, i32 %idx
+  %byte = load i8, ptr %src
+  %lower = call i8 @lml_ascii_lower(i8 %byte)
+  store i8 %lower, ptr %dst
+  %inc = add i32 %idx, 1
+  %end = icmp eq i8 %byte, 0
+  br i1 %end, label %mac_deny, label %mac_fold
+mac_deny:
+  %m1 = call i32 @oc_reject_if_contains(ptr %folded, ptr @oc_mcrt_1)
+  %m2 = call i32 @oc_reject_if_contains(ptr %folded, ptr @oc_mcrt_2)
+  %m3 = call i32 @oc_reject_if_contains(ptr %folded, ptr @oc_mcrt_3)
+  %m4 = call i32 @oc_reject_if_contains(ptr %folded, ptr @oc_mcrt_4)
+  %m5 = call i32 @oc_reject_if_contains(ptr %folded, ptr @oc_mcrt_5)
+  %m6 = call i32 @oc_reject_if_contains(ptr %folded, ptr @oc_mcrt_6)
   %ma = and i32 %m1, %m2
   %mb = and i32 %m3, %m4
   %mc = and i32 %m5, %m6
   %md = and i32 %ma, %mb
   %mok = and i32 %md, %mc
   %m_clean = icmp ne i32 %mok, 0
-  br i1 %m_clean, label %mac_allow, label %err_crt_tok
+  br i1 %m_clean, label %mac_allow, label %err_crt_line
 mac_allow:
-  %is_sys = call i32 @lml_str_eq(ptr %tok, ptr @oc_vp_libsys)
+  %is_sys = call i32 @lml_str_eq(ptr %line, ptr @oc_vp_libsys)
   %b_sys = icmp ne i32 %is_sys, 0
-  br i1 %b_sys, label %mac_skip, label %mac_chk_libs
+  br i1 %b_sys, label %mac_system, label %mac_chk_libs
+mac_system:
+  store i1 true, ptr %system
+  br label %mac_skip
 mac_chk_libs:
   %allow_extra = icmp ne i32 %has_libs, 0
-  br i1 %allow_extra, label %mac_allow_sys, label %err_crt_tok
+  br i1 %allow_extra, label %mac_allow_sys, label %err_crt_line
 mac_allow_sys:
-  %is_fw = call i32 @lml_str_starts_with(ptr %tok, ptr @oc_vp_sysfw)
-  %is_ob = call i32 @lml_str_starts_with(ptr %tok, ptr @oc_vp_libobjc)
-  %ok_ex = or i32 %is_fw, %is_ob
+  %is_fw = call i32 @lml_str_starts_with(ptr %line, ptr @oc_vp_sysfw)
+  %is_ob = call i32 @lml_str_starts_with(ptr %line, ptr @oc_vp_libobjc)
+  %objc = icmp ne i32 %is_ob, 0
+  br i1 %objc, label %mac_objc, label %mac_framework
+mac_objc:
+  %tail = getelementptr i8, ptr %line, i64 17
+  %simple = call i32 @oc_reject_if_contains(ptr %tail, ptr @oc_slash)
+  %dylib = call i32 @lml_str_ends_with(ptr %line, ptr @oc_dylib)
+  %ob_ok = and i32 %simple, %dylib
+  br label %mac_framework
+mac_framework:
+  %ok_ex = phi i32 [ %is_fw, %mac_allow_sys ], [ %ob_ok, %mac_objc ]
   %b_ex = icmp ne i32 %ok_ex, 0
-  br i1 %b_ex, label %mac_skip, label %err_crt_tok
+  br i1 %b_ex, label %mac_skip, label %err_crt_line
 mac_skip:
   br label %mac_next
 mac_next:
   %saw_hdr_n = phi i32 [ 1, %mac_got_hdr ], [ %saw_hdr, %mac_skip ]
   br label %mac_loop
 mac_eof:
-  %m_ok = icmp ne i32 %saw_hdr, 0
+  %m_ok = load i1, ptr %system
   br i1 %m_ok, label %ret1, label %err_parse
 
 err_crt_line:
@@ -1547,15 +1996,6 @@ err_crt_line:
 pr_crt_line:
   call void @cli_err(ptr @oc_err_crt)
   call void @cli_err(ptr %line)
-  call void @cli_err(ptr @oc_nl)
-  ret i32 0
-
-err_crt_tok:
-  %q2 = icmp ne i32 %quiet, 0
-  br i1 %q2, label %ret0, label %pr_crt_tok
-pr_crt_tok:
-  call void @cli_err(ptr @oc_err_crt)
-  call void @cli_err(ptr %tok)
   call void @cli_err(ptr @oc_nl)
   ret i32 0
 

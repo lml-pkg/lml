@@ -1,31 +1,22 @@
 ; tests/test_macos.ll -- macOS CLI OS backend unit tests
 ; (host identity, getcwd, POSIX lexical path join, libSystem file roundtrip, argv execution).
 
-%struct.LmlByteBuf = type { ptr, i32, i32 }
 %struct.LmlStrList = type { ptr, i32, i32 }
 
+declare hidden void @test_backend_files(ptr, ptr)
+declare hidden i32 @test_child_output(ptr, ptr)
+declare i32 @mkdir(ptr, i16 zeroext)
+declare i32 @fork()
+declare i32 @waitpid(i32, ptr, i32)
+declare void @_exit(i32) noreturn
+declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 declare void @lml_test_record(ptr, i32)
-declare void @lml_buf_init(ptr)
-declare void @lml_buf_free(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
-declare i32 @lml_str_find(ptr, ptr)
 
-declare void @cli_slist_init(ptr)
-declare void @cli_slist_free(ptr)
-declare i32 @cli_slist_push(ptr, ptr)
 declare ptr @cli_host_os()
 declare i32 @cli_get_pid()
 declare i32 @cli_get_cwd(ptr, i32)
 declare i32 @cli_path_join(ptr, ptr, ptr, i32)
-declare i32 @cli_file_exists(ptr)
-declare i32 @cli_is_symlink(ptr)
-declare i64 @cli_file_mtime(ptr)
-declare i64 @cli_file_size(ptr)
-declare i32 @cli_write_file(ptr, ptr, i32)
-declare i32 @cli_read_file(ptr, ptr)
-declare i32 @cli_delete_file(ptr)
-declare i32 @cli_find_tool(ptr, ptr, i32)
-declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 
 @t_mac_os = private unnamed_addr constant [20 x i8] c"macos/host_cwd_path\00", align 1
 @t_mac_fs = private unnamed_addr constant [19 x i8] c"macos/fs_roundtrip\00", align 1
@@ -35,20 +26,29 @@ declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 @d_p_base = private unnamed_addr constant [7 x i8] c"/a/b/c\00", align 1
 @d_p_rel = private unnamed_addr constant [9 x i8] c"../d/./e\00", align 1
 @d_p_exp = private unnamed_addr constant [9 x i8] c"/a/b/d/e\00", align 1
-@d_tmp_file = private unnamed_addr constant [25 x i8] c"build/lml_macos_test.tmp\00", align 1
-@d_payload = private unnamed_addr constant [16 x i8] c"hello-libsystem\00", align 1
-@d_tool_echo = private unnamed_addr constant [5 x i8] c"echo\00", align 1
-@d_echo_arg = private unnamed_addr constant [20 x i8] c"a b \22quoted\22 $HOME\00\00", align 1
 
-define dso_local void @test_platform_extra() nounwind {
+@sh = private unnamed_addr constant [8 x i8] c"/bin/sh\00"
+@dash_c = private unnamed_addr constant [3 x i8] c"-c\00"
+@show_args = private unnamed_addr constant [47 x i8] c"printf '%s:<%s>:<%s>:<%s>' \22$#\22 \22$1\22 \22$2\22 \22$3\22\00"
+@arg0 = private unnamed_addr constant [5 x i8] c"test\00"
+@arg1 = private unnamed_addr constant [4 x i8] c"a b\00"
+@arg2 = private unnamed_addr constant [1 x i8] c"\00"
+@arg3 = private unnamed_addr constant [15 x i8] c"\22quoted\22 $HOME\00"
+@expected = private unnamed_addr constant [28 x i8] c"3:<a b>:<>:<\22quoted\22 $HOME>\00"
+@shell_args_items = private constant [7 x ptr] [ptr @sh, ptr @dash_c, ptr @show_args, ptr @arg0, ptr @arg1, ptr @arg2, ptr @arg3]
+@shell_args = private constant %struct.LmlStrList { ptr @shell_args_items, i32 7, i32 7 }
+@t_mac_pr = private unnamed_addr constant [26 x i8] c"macos/parallel_exit_codes\00"
+@true_cmd = private unnamed_addr constant [5 x i8] c"true\00"
+@false_cmd = private unnamed_addr constant [6 x i8] c"false\00"
+@yes_items = private constant [3 x ptr] [ptr @sh, ptr @dash_c, ptr @true_cmd]
+@yes = private constant %struct.LmlStrList { ptr @yes_items, i32 3, i32 3 }
+@no_items = private constant [3 x ptr] [ptr @sh, ptr @dash_c, ptr @false_cmd]
+@no = private constant %struct.LmlStrList { ptr @no_items, i32 3, i32 3 }
+
+define dso_local void @test_platform_extra(ptr %dir) nounwind {
 entry:
   %cwd = alloca [512 x i8], align 1
   %joined = alloca [128 x i8], align 1
-  %fbuf = alloca %struct.LmlByteBuf, align 8
-  %echo_exe = alloca [512 x i8], align 1
-  %argv = alloca %struct.LmlStrList, align 8
-  %cap = alloca %struct.LmlByteBuf, align 8
-  %ec = alloca i32, align 4
 
   %hos = call ptr @cli_host_os()
   %os_eq = call i32 @lml_str_eq(ptr %hos, ptr @d_macos)
@@ -77,63 +77,55 @@ entry:
   %ooki = zext i1 %ook to i32
   call void @lml_test_record(ptr @t_mac_os, i32 %ooki)
 
-  %wr = call i32 @cli_write_file(ptr @d_tmp_file, ptr @d_payload, i32 15)
-  %ex1 = call i32 @cli_file_exists(ptr @d_tmp_file)
-  %sym0 = call i32 @cli_is_symlink(ptr @d_tmp_file)
-  %sz = call i64 @cli_file_size(ptr @d_tmp_file)
-  %mt = call i64 @cli_file_mtime(ptr @d_tmp_file)
-  call void @lml_buf_init(ptr %fbuf)
-  %rd = call i32 @cli_read_file(ptr @d_tmp_file, ptr %fbuf)
-  %dp = getelementptr %struct.LmlByteBuf, ptr %fbuf, i64 0, i32 0
-  %fdata = load ptr, ptr %dp, align 8
-  %feq = call i32 @lml_str_eq(ptr %fdata, ptr @d_payload)
-  call void @lml_buf_free(ptr %fbuf)
-  %del = call i32 @cli_delete_file(ptr @d_tmp_file)
-  %ex2 = call i32 @cli_file_exists(ptr @d_tmp_file)
-  %f1 = icmp ne i32 %wr, 0
-  %f2 = icmp ne i32 %ex1, 0
-  %f3 = icmp eq i64 %sz, 15
-  %f4 = icmp ne i64 %mt, 0
-  %f5 = icmp ne i32 %rd, 0
-  %f6 = icmp ne i32 %feq, 0
-  %f7 = icmp ne i32 %del, 0
-  %f8 = icmp eq i32 %ex2, 0
-  %f9 = icmp eq i32 %sym0, 0
-  %fa = and i1 %f1, %f2
-  %fb = and i1 %f3, %f4
-  %fc = and i1 %f5, %f6
-  %fd = and i1 %f7, %f8
-  %fab = and i1 %fa, %fb
-  %fcd = and i1 %fc, %fd
-  %fok0 = and i1 %fab, %fcd
-  %fok = and i1 %fok0, %f9
-  %foki = zext i1 %fok to i32
-  call void @lml_test_record(ptr @t_mac_fs, i32 %foki)
-
-  %fe = call i32 @cli_find_tool(ptr @d_tool_echo, ptr %echo_exe, i32 512)
-  %has_e = icmp ne i32 %fe, 0
-  br i1 %has_e, label %run_echo, label %echo_fail
-run_echo:
-  call void @cli_slist_init(ptr %argv)
-  call void @lml_buf_init(ptr %cap)
-  %a0 = call i32 @cli_slist_push(ptr %argv, ptr %echo_exe)
-  %a1 = call i32 @cli_slist_push(ptr %argv, ptr @d_echo_arg)
-  %rp = call i32 @cli_run_argv(ptr %argv, ptr null, ptr %cap, ptr %ec)
-  call void @cli_slist_free(ptr %argv)
-  %ecv = load i32, ptr %ec, align 4
-  %cdp = getelementptr %struct.LmlByteBuf, ptr %cap, i64 0, i32 0
-  %cds = load ptr, ptr %cdp, align 8
-  %efnd = call i32 @lml_str_find(ptr %cds, ptr @d_echo_arg)
-  call void @lml_buf_free(ptr %cap)
-  %r1 = icmp ne i32 %rp, 0
-  %r2 = icmp eq i32 %ecv, 0
-  %r3 = icmp sge i32 %efnd, 0
-  %r12 = and i1 %r1, %r2
-  %rok = and i1 %r12, %r3
-  %roki = zext i1 %rok to i32
-  call void @lml_test_record(ptr @t_mac_av, i32 %roki)
+  call void @test_backend_files(ptr %dir, ptr @t_mac_fs)
+  %args = call i32 @test_child_output(ptr @shell_args, ptr @expected)
+  call void @lml_test_record(ptr @t_mac_av, i32 %args)
+  call void @test_parallel()
   ret void
-echo_fail:
-  call void @lml_test_record(ptr @t_mac_av, i32 0)
+}
+
+define dso_local i32 @test_mkdir_exclusive(ptr %dir) nounwind {
+entry:
+  %rc = call i32 @mkdir(ptr %dir, i16 zeroext 448)
+  %ok = icmp eq i32 %rc, 0
+  %created = zext i1 %ok to i32
+  ret i32 %created
+}
+
+; Darwin's cli_spawn_argv and cli_wait_any are stubs. Run the synchronous
+; backend in two processes and verify both child statuses independently.
+define internal void @test_parallel() nounwind {
+entry:
+  %ec = alloca i32, align 4
+  %status = alloca i32, align 4
+  store i32 -1, ptr %status
+  %pid = call i32 @fork()
+  %child = icmp eq i32 %pid, 0
+  br i1 %child, label %run_true, label %parent
+run_true:
+  %a = call i32 @cli_run_argv(ptr @yes, ptr null, ptr null, ptr %ec)
+  %code = load i32, ptr %ec
+  %ran = icmp eq i32 %a, 1
+  %result = select i1 %ran, i32 %code, i32 127
+  call void @_exit(i32 %result)
+  unreachable
+parent:
+  %spawned = icmp sgt i32 %pid, 0
+  br i1 %spawned, label %run_false, label %finish
+run_false:
+  %b = call i32 @cli_run_argv(ptr @no, ptr null, ptr null, ptr %ec)
+  %value = load i32, ptr %ec
+  %waited = call i32 @waitpid(i32 %pid, ptr %status, i32 0)
+  %raw = load i32, ptr %status
+  %reaped = icmp eq i32 %waited, %pid
+  %zero = icmp eq i32 %raw, 0
+  %one = icmp eq i32 %value, 1
+  %codes = and i1 %zero, %one
+  %valid = and i1 %codes, %reaped
+  %ok = select i1 %valid, i32 %b, i32 0
+  br label %finish
+finish:
+  %passed = phi i32 [ 0, %parent ], [ %ok, %run_false ]
+  call void @lml_test_record(ptr @t_mac_pr, i32 %passed)
   ret void
 }

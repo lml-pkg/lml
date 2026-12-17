@@ -19,7 +19,7 @@
   %struct.LmlStrList, %struct.LmlStrList,
   [16 x i8], [260 x i8]
 }
-%struct.LmlLockEntry = type { [128 x i8], [512 x i8], [64 x i8], [512 x i8] }
+%struct.LmlLockEntry = type { [128 x i8], [512 x i8], [512 x i8], [68 x i8] }
 %struct.LmlLockFile = type { ptr, i32, i32 }
 %struct.LmlResolved = type { %struct.LmlStrList, %struct.LmlStrList, %struct.LmlStrList, %struct.LmlLockFile, i32 }
 
@@ -55,8 +55,11 @@ declare i64 @cli_hash64(ptr, i32)
 declare ptr @cli_host_os()
 declare ptr @cli_host_arch()
 declare ptr @cli_host_triple()
-declare i32 @cli_is_case_insensitive_fs()
-declare void @cli_get_args(ptr)
+declare i32 @cli_get_args_checked(ptr)
+declare i32 @cli_path_kind_nofollow(ptr)
+declare i32 @cli_write_file_excl(ptr, ptr, i32)
+declare i32 @cli_dir_is_case_insensitive(ptr)
+declare i32 @cli_slist_contains(ptr, ptr, i32)
 declare i32 @cli_get_env(ptr, ptr, i32)
 declare i32 @cli_get_cwd(ptr, i32)
 declare i32 @cli_get_pid()
@@ -66,7 +69,6 @@ declare void @cli_path_basename(ptr, ptr, i32)
 declare void @cli_path_stem(ptr, ptr, i32)
 declare void @cli_path_sanitize_id(ptr, ptr, i32)
 declare i32 @cli_file_exists(ptr)
-declare i32 @cli_path_exists_nofollow(ptr)
 declare i32 @cli_mkdir_p(ptr)
 declare i64 @cli_file_mtime(ptr)
 declare i64 @cli_file_size(ptr)
@@ -74,8 +76,9 @@ declare i32 @cli_read_file(ptr, ptr)
 declare i32 @cli_write_file(ptr, ptr, i32)
 declare i32 @cli_delete_file(ptr)
 declare i32 @cli_move_file_replace(ptr, ptr)
-declare i32 @cli_remove_dir_recursive(ptr)
-declare void @cli_scan_files_ext(ptr, ptr, i32, ptr)
+declare i32 @cli_remove_rel_dir_in_cwd(ptr)
+declare i32 @cli_run_argv_stdout(ptr, ptr, ptr, ptr)
+declare i32 @cli_scan_files_ext_checked(ptr, ptr, i32, ptr)
 declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 declare i32 @cli_supports_parallel()
 declare i32 @cli_cpu_count()
@@ -99,7 +102,9 @@ declare void @cli_manifest_free(ptr)
 declare i32 @cli_manifest_add_dep(ptr, ptr, ptr, i32)
 declare i32 @cli_manifest_remove_dep(ptr, ptr, i32)
 declare i32 @cli_manifest_load(ptr, ptr, ptr, ptr)
-declare i32 @cli_manifest_save(ptr, ptr)
+declare i32 @cli_manifest_serialize(ptr, ptr)
+declare i32 @cli_manifest_load_buf(ptr, i32, ptr, ptr, ptr)
+declare i32 @cli_lock_serialize(ptr, ptr)
 declare i32 @cli_lock_save(ptr, ptr)
 declare void @cli_resolved_free(ptr)
 declare i32 @cli_pkg_supports_target(ptr, ptr, ptr)
@@ -154,8 +159,34 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @s_thin = private unnamed_addr constant [5 x i8] c"thin\00", align 1
 @s_pgo = private unnamed_addr constant [4 x i8] c"pgo\00", align 1
 @s_thin_cache = private unnamed_addr constant [14 x i8] c"thinlto-cache\00", align 1
+@m_input = private unnamed_addr constant [52 x i8] c"lml: failed to read arguments or working directory\0A\00", align 1
+@m_rollback = private unnamed_addr constant [40 x i8] c"lml: rollback failed, original file at \00", align 1
+@m_manifest_rb = private unnamed_addr constant [58 x i8] c"lml: failed to restore lml.json after lock write failure\0A\00", align 1
+@m_oom = private unnamed_addr constant [55 x i8] c"lml: failed to allocate buffer or construct arguments\0A\00", align 1
+@m_err_wait = private unnamed_addr constant [54 x i8] c"lml: wait failed, draining outstanding compiler jobs\0A\00", align 1
+@m_err_scan = private unnamed_addr constant [28 x i8] c"lml: directory scan failed\0A\00", align 1
+@m_err_path = private unnamed_addr constant [40 x i8] c"lml: unsafe or inaccessible build path\0A\00", align 1
+@av_dash = private unnamed_addr constant [2 x i8] c"-\00", align 1
+@av_dry = private unnamed_addr constant [5 x i8] c"-###\00", align 1
+@av_x = private unnamed_addr constant [3 x i8] c"-x\00", align 1
+@av_ir = private unnamed_addr constant [3 x i8] c"ir\00", align 1
+@av_ro_file = private unnamed_addr constant [15 x i8] c"--file-headers\00", align 1
+@av_ro_program = private unnamed_addr constant [18 x i8] c"--program-headers\00", align 1
+@av_fatal = private unnamed_addr constant [17 x i8] c"--fatal-warnings\00", align 1
+@av_wl_fatal = private unnamed_addr constant [21 x i8] c"-Wl,--fatal-warnings\00", align 1
+@av_po_attr = private unnamed_addr constant [20 x i8] c"-plugin-opt=-mattr=\00", align 1
+@av_w_attr = private unnamed_addr constant [15 x i8] c"/mllvm:-mattr=\00", align 1
+@s_plus = private unnamed_addr constant [2 x i8] c"+\00", align 1
+@s_no = private unnamed_addr constant [3 x i8] c"no\00", align 1
+@m_dyn_start = private unnamed_addr constant [98 x i8] c"lml: dynamic Linux linking supplies _start via the CRT. Define main and remove the _start entry.\0A\00", align 1
+@s_elf_fmt = private unnamed_addr constant [16 x i8] c"\0AFormat: elf64-\00", align 1
+@s_elf_type = private unnamed_addr constant [26 x i8] c"\0A  Type: Executable (0x2)\00", align 1
+@s_elf_ph = private unnamed_addr constant [18 x i8] c"\0AProgramHeaders [\00", align 1
+@s_elf_load = private unnamed_addr constant [20 x i8] c"\0A    Type: PT_LOAD \00", align 1
+@m_bad_elf = private unnamed_addr constant [62 x i8] c"lml: incomplete ELF report or invalid executable entry point\0A\00", align 1
+@m_old_kept = private unnamed_addr constant [44 x i8] c"lml: could not remove previous executable: \00", align 1
 @s_link_stamp = private unnamed_addr constant [12 x i8] c".link.stamp\00", align 1
-@s_stamp_hdr = private unnamed_addr constant [13 x i8] c"lml-link-v1\0A\00", align 1
+@s_stamp_hdr = private unnamed_addr constant [13 x i8] c"lml-link-v2\0A\00", align 1
 @s_st_bcs = private unnamed_addr constant [6 x i8] c"bcs:\0A\00", align 1
 @s_st_libs = private unnamed_addr constant [7 x i8] c"libs:\0A\00", align 1
 
@@ -192,15 +223,14 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 ; File names & defaults
 @s_lml_json = private unnamed_addr constant [9 x i8] c"lml.json\00", align 1
 @s_lml_lock = private unnamed_addr constant [9 x i8] c"lml.lock\00", align 1
-@s_build_dir = private unnamed_addr constant [6 x i8] c"build\00", align 1
-@s_obj_dir = private unnamed_addr constant [10 x i8] c"build/obj\00", align 1
-@s_tobj_dir = private unnamed_addr constant [15 x i8] c"build/test-obj\00", align 1
+@s_build = private unnamed_addr constant [6 x i8] c"build\00", align 1
+@s_obj_dir = private unnamed_addr constant [4 x i8] c"obj\00", align 1
+@s_tobj_dir = private unnamed_addr constant [9 x i8] c"test-obj\00", align 1
 @s_src_dir = private unnamed_addr constant [4 x i8] c"src\00", align 1
 @s_tests_dir = private unnamed_addr constant [6 x i8] c"tests\00", align 1
 @s_src_main = private unnamed_addr constant [12 x i8] c"src/main.ll\00", align 1
 @s_test_main = private unnamed_addr constant [19 x i8] c"tests/test_main.ll\00", align 1
-@s_test_exe_w = private unnamed_addr constant [22 x i8] c"build/test_runner.exe\00", align 1
-@s_test_exe_u = private unnamed_addr constant [18 x i8] c"build/test_runner\00", align 1
+@s_test_exe_u = private unnamed_addr constant [12 x i8] c"test_runner\00", align 1
 @s_res_name = private unnamed_addr constant [8 x i8] c"app.res\00", align 1
 @s_ext_ll = private unnamed_addr constant [4 x i8] c".ll\00", align 1
 @s_ext_bc = private unnamed_addr constant [4 x i8] c".bc\00", align 1
@@ -239,7 +269,7 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @av_O1 = private unnamed_addr constant [4 x i8] c"-O1\00", align 1
 @av_O2 = private unnamed_addr constant [4 x i8] c"-O2\00", align 1
 @av_O3 = private unnamed_addr constant [4 x i8] c"-O3\00", align 1
-@av_flto = private unnamed_addr constant [6 x i8] c"-flto\00", align 1
+@av_flto = private unnamed_addr constant [11 x i8] c"-flto=full\00", align 1
 @av_flto_thin = private unnamed_addr constant [11 x i8] c"-flto=thin\00", align 1
 @av_prof_use = private unnamed_addr constant [22 x i8] c"-fprofile-sample-use=\00", align 1
 @av_nosp = private unnamed_addr constant [21 x i8] c"-fno-stack-protector\00", align 1
@@ -250,7 +280,7 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @av_nostdlib = private unnamed_addr constant [10 x i8] c"-nostdlib\00", align 1
 @av_fuse_lld = private unnamed_addr constant [13 x i8] c"-fuse-ld=lld\00", align 1
 @av_gc_sec = private unnamed_addr constant [14 x i8] c"--gc-sections\00", align 1
-@av_icf_all = private unnamed_addr constant [10 x i8] c"--icf=all\00", align 1
+@av_icf_safe = private unnamed_addr constant [11 x i8] c"--icf=safe\00", align 1
 @av_strip_all = private unnamed_addr constant [12 x i8] c"--strip-all\00", align 1
 @av_z = private unnamed_addr constant [3 x i8] c"-z\00", align 1
 @av_nosep = private unnamed_addr constant [16 x i8] c"noseparate-code\00", align 1
@@ -263,8 +293,8 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @av_thin_cache = private unnamed_addr constant [21 x i8] c"--thinlto-cache-dir=\00", align 1
 @av_e = private unnamed_addr constant [3 x i8] c"-e\00", align 1
 @av_wl_gc = private unnamed_addr constant [18 x i8] c"-Wl,--gc-sections\00", align 1
-@av_wl_icf = private unnamed_addr constant [14 x i8] c"-Wl,--icf=all\00", align 1
-@av_wl_thin_cache = private unnamed_addr constant [25 x i8] c"-Wl,--thinlto-cache-dir=\00", align 1
+@av_wl_icf = private unnamed_addr constant [15 x i8] c"-Wl,--icf=safe\00", align 1
+
 @av_wl_s = private unnamed_addr constant [7 x i8] c"-Wl,-s\00", align 1
 @av_wl_nosep = private unnamed_addr constant [23 x i8] c"-Wl,-z,noseparate-code\00", align 1
 @av_wl_bid = private unnamed_addr constant [20 x i8] c"-Wl,--build-id=none\00", align 1
@@ -333,9 +363,9 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @m_err_mval = private unnamed_addr constant [32 x i8] c"lml: missing value for option: \00", align 1
 @m_err_xarg = private unnamed_addr constant [27 x i8] c"lml: unexpected argument: \00", align 1
 @m_err_man = private unnamed_addr constant [38 x i8] c"lml: lml.json not found in directory\0A\00", align 1
-@m_err_exists = private unnamed_addr constant [30 x i8] c"lml: lml.json already exists\0A\00", align 1
+@m_err_exists = private unnamed_addr constant [57 x i8] c"lml: init destination already exists or is inaccessible\0A\00", align 1
 @m_err_pname = private unnamed_addr constant [28 x i8] c"lml: invalid project name: \00", align 1
-@m_err_bad_out = private unnamed_addr constant [35 x i8] c"lml: unsafe manifest output path: \00", align 1
+@m_err_bad_out = private unnamed_addr constant [26 x i8] c"lml: unsafe output path: \00", align 1
 @m_err_bad_rc = private unnamed_addr constant [31 x i8] c"lml: unsafe manifest rc path: \00", align 1
 @m_err_write = private unnamed_addr constant [27 x i8] c"lml: failed to write file\0A\00", align 1
 @m_err_add_u = private unnamed_addr constant [38 x i8] c"Usage: lml add <name> <spec> [--dev]\0A\00", align 1
@@ -571,22 +601,25 @@ define internal i32 @cmd_init(ptr %args) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %dir = alloca [1024 x i8], align 1
-  %name = alloca [128 x i8], align 1
+  %name = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
   %main_path = alloca [1024 x i8], align 1
   %test_path = alloca [1024 x i8], align 1
   %m = alloca %struct.LmlManifest, align 8
   %fbuf = alloca %struct.LmlByteBuf, align 8
   %n_cwd = call i32 @cli_get_cwd(ptr %cwd, i32 1024)
+  %cwd_ok = icmp sgt i32 %n_cwd, 0
+  br i1 %cwd_ok, label %parse_init, label %err_wr
+parse_init:
   store i8 0, ptr %name, align 1
 
   %lp = getelementptr %struct.LmlStrList, ptr %args, i64 0, i32 1
   %argc = load i32, ptr %lp, align 4
   br label %arg_loop
 arg_loop:
-  %i = phi i32 [ 2, %entry ], [ %i1, %arg_next ]
-  %is_win_gui = phi i32 [ 0, %entry ], [ %is_win_n, %arg_next ]
-  %has_nm = phi i32 [ 0, %entry ], [ %has_nm_n, %arg_next ]
+  %i = phi i32 [ 2, %parse_init ], [ %i1, %arg_next ]
+  %is_win_gui = phi i32 [ 0, %parse_init ], [ %is_win_n, %arg_next ]
+  %has_nm = phi i32 [ 0, %parse_init ], [ %has_nm_n, %arg_next ]
   %end = icmp sge i32 %i, %argc
   br i1 %end, label %prep_dir, label %arg_rd
 arg_rd:
@@ -615,7 +648,10 @@ err_extra:
   ret i32 1
 chk_valid_nm:
   %vn = call i32 @cli_validate_proj_name(ptr %a)
-  %vn_ok = icmp ne i32 %vn, 0
+  %valid_name = icmp ne i32 %vn, 0
+  %arg_len = call i32 @lml_str_len(ptr %a)
+  %fits_name = icmp ult i32 %arg_len, 128
+  %vn_ok = and i1 %valid_name, %fits_name
   br i1 %vn_ok, label %set_nm, label %err_bad_nm
 err_bad_nm:
   call void @cli_err(ptr @m_err_pname)
@@ -635,26 +671,39 @@ prep_dir:
   %use_sub = icmp ne i32 %has_nm, 0
   br i1 %use_sub, label %sub_dir, label %cur_dir
 sub_dir:
-  %j_dir = call i32 @cli_path_join(ptr %cwd, ptr %name, ptr %dir, i32 1024)
+  %j_dir = call i32 @cli_join_confined(ptr %cwd, ptr %name, ptr %dir, i32 1024)
   %j_dir_ok = icmp ne i32 %j_dir, 0
-  br i1 %j_dir_ok, label %sub_dir_mk, label %err_wr
-sub_dir_mk:
-  %mk = call i32 @cli_mkdir_p(ptr %dir)
-  %mk_ok = icmp ne i32 %mk, 0
-  br i1 %mk_ok, label %chk_man, label %err_wr
+  br i1 %j_dir_ok, label %chk_man, label %err_wr
 cur_dir:
   %cc = call i32 @lml_str_copy(ptr %dir, i32 1024, ptr %cwd)
-  call void @cli_path_basename(ptr %cwd, ptr %name, i32 128)
-  br label %chk_man
-
+  call void @cli_path_basename(ptr %cwd, ptr %name, i32 1024)
+  %len = call i32 @lml_str_len(ptr %name)
+  %fits = icmp ult i32 %len, 128
+  %valid = call i32 @cli_validate_proj_name(ptr %name)
+  %good = icmp ne i32 %valid, 0
+  %accept = and i1 %fits, %good
+  br i1 %accept, label %chk_man, label %bad_default
+bad_default:
+  call void @cli_err(ptr @m_err_pname)
+  call void @cli_err(ptr %name)
+  call void @cli_err(ptr @m_nl)
+  ret i32 1
 chk_man:
-  %j_man = call i32 @cli_path_join(ptr %dir, ptr @s_lml_json, ptr %man_path, i32 1024)
-  %j_man_ok = icmp ne i32 %j_man, 0
-  br i1 %j_man_ok, label %chk_man_ex, label %err_wr
-chk_man_ex:
-  %ex = call i32 @cli_file_exists(ptr %man_path)
-  %has_m = icmp ne i32 %ex, 0
-  br i1 %has_m, label %err_exists, label %write_files
+  %j_man = call i32 @cli_join_confined(ptr %dir, ptr @s_lml_json, ptr %man_path, i32 1024)
+  %j_main = call i32 @cli_join_confined(ptr %dir, ptr @s_src_main, ptr %main_path, i32 1024)
+  %j_test = call i32 @cli_join_confined(ptr %dir, ptr @s_test_main, ptr %test_path, i32 1024)
+  %joined = and i32 %j_man, %j_main
+  %joined_all = and i32 %joined, %j_test
+  %paths_ok = icmp ne i32 %joined_all, 0
+  br i1 %paths_ok, label %preflight, label %err_wr
+preflight:
+  %man_kind = call i32 @cli_path_kind_nofollow(ptr %man_path)
+  %main_kind = call i32 @cli_path_kind_nofollow(ptr %main_path)
+  %test_kind = call i32 @cli_path_kind_nofollow(ptr %test_path)
+  %any = or i32 %man_kind, %main_kind
+  %all = or i32 %any, %test_kind
+  %absent = icmp eq i32 %all, 0
+  br i1 %absent, label %write_files, label %err_exists
 err_exists:
   call void @cli_err(ptr @m_err_exists)
   ret i32 1
@@ -675,6 +724,14 @@ write_files:
   %p2 = call i32 @cli_slist_push(ptr %f9, ptr @s_test_main)
   %p3 = call i32 @cli_slist_push(ptr %f10, ptr @s_src_main)
 
+  %sources = and i32 %p1, %p2
+  %lists = and i32 %sources, %p3
+  %ready = icmp ne i32 %lists, 0
+  br i1 %ready, label %init_host, label %fail_manifest
+fail_manifest:
+  call void @cli_manifest_free(ptr %m)
+  br label %err_wr
+init_host:
   %hos = call ptr @cli_host_os()
   %hk = call i32 @os_kind_from_name(ptr %hos)
   %gui_b = icmp ne i32 %is_win_gui, 0
@@ -688,10 +745,7 @@ chk_host_mac:
 
 init_linux:
   %cl_e = call i32 @lml_str_copy(ptr %f2, i32 64, ptr @s_ent_elf)
-  %sv_l = call i32 @cli_manifest_save(ptr %man_path, ptr %m)
-  call void @cli_manifest_free(ptr %m)
-  %sv_l_ok = icmp ne i32 %sv_l, 0
-  br i1 %sv_l_ok, label %init_linux_tpl, label %err_wr
+  br label %init_linux_tpl
 init_linux_tpl:
   %harch = call ptr @cli_host_arch()
   %is_arm_i = call i32 @lml_str_eq_icase(ptr %harch, ptr @s_arch_arm64)
@@ -702,10 +756,7 @@ init_linux_tpl:
 
 init_macos:
   %cm_e = call i32 @lml_str_copy(ptr %f2, i32 64, ptr @s_ent_mac)
-  %sv_m = call i32 @cli_manifest_save(ptr %man_path, ptr %m)
-  call void @cli_manifest_free(ptr %m)
-  %sv_m_ok = icmp ne i32 %sv_m, 0
-  br i1 %sv_m_ok, label %emit_templates, label %err_wr
+  br label %emit_templates
 
 init_win:
   %sub_s = select i1 %gui_b, ptr @s_os_win, ptr @s_console
@@ -714,10 +765,8 @@ init_win:
   %c3 = call i32 @lml_str_copy(ptr %f3, i32 32, ptr %sub_s)
   ; M5: Emit "winLibs" (field 21) regardless of host OS
   %p4 = call i32 @cli_slist_push(ptr %f21, ptr @s_k32)
-  %sv_w = call i32 @cli_manifest_save(ptr %man_path, ptr %m)
-  call void @cli_manifest_free(ptr %m)
-  %sv_w_ok = icmp ne i32 %sv_w, 0
-  br i1 %sv_w_ok, label %init_win_tpl, label %err_wr
+  %win_ok = icmp ne i32 %p4, 0
+  br i1 %win_ok, label %init_win_tpl, label %fail_manifest
 init_win_tpl:
   %w_main = select i1 %gui_b, ptr @tpl_win_gui, ptr @tpl_win_con
   br label %emit_templates
@@ -726,40 +775,43 @@ emit_templates:
   %main_tpl = phi ptr [ %l_main, %init_linux_tpl ], [ @tpl_mac_main, %init_macos ], [ %w_main, %init_win_tpl ]
   %test_tpl = phi ptr [ %l_test, %init_linux_tpl ], [ @tpl_mac_test, %init_macos ], [ @tpl_win_test, %init_win_tpl ]
 
-  %j_main = call i32 @cli_path_join(ptr %dir, ptr @s_src_main, ptr %main_path, i32 1024)
-  %j_main_ok = icmp ne i32 %j_main, 0
-  br i1 %j_main_ok, label %emit_main_wr, label %err_wr
-emit_main_wr:
   call void @lml_buf_init(ptr %fbuf)
-  %b2 = call i32 @lml_buf_push_cstr(ptr %fbuf, ptr %main_tpl)
-  %fdp = getelementptr %struct.LmlByteBuf, ptr %fbuf, i64 0, i32 0
-  %flp = getelementptr %struct.LmlByteBuf, ptr %fbuf, i64 0, i32 1
-  %fd1 = load ptr, ptr %fdp, align 8
-  %fl1 = load i32, ptr %flp, align 4
-  %w1 = call i32 @cli_write_file(ptr %main_path, ptr %fd1, i32 %fl1)
-  call void @lml_buf_free(ptr %fbuf)
+  %serialized = call i32 @cli_manifest_serialize(ptr %m, ptr %fbuf)
+  call void @cli_manifest_free(ptr %m)
+  %serialized_ok = icmp ne i32 %serialized, 0
+  br i1 %serialized_ok, label %emit_main, label %fail_buf
+emit_main:
+  %ml = call i32 @lml_str_len(ptr %main_tpl)
+  %w1 = call i32 @cli_write_file_excl(ptr %main_path, ptr %main_tpl, i32 %ml)
   %w1_ok = icmp ne i32 %w1, 0
-  br i1 %w1_ok, label %emit_test, label %err_wr
-
+  br i1 %w1_ok, label %emit_test, label %fail_buf
 emit_test:
-  %j_test = call i32 @cli_path_join(ptr %dir, ptr @s_test_main, ptr %test_path, i32 1024)
-  %j_test_ok = icmp ne i32 %j_test, 0
-  br i1 %j_test_ok, label %emit_test_wr, label %err_wr
-emit_test_wr:
-  call void @lml_buf_init(ptr %fbuf)
-  %b4 = call i32 @lml_buf_push_cstr(ptr %fbuf, ptr %test_tpl)
-  %fd2 = load ptr, ptr %fdp, align 8
-  %fl2 = load i32, ptr %flp, align 4
-  %w2 = call i32 @cli_write_file(ptr %test_path, ptr %fd2, i32 %fl2)
-  call void @lml_buf_free(ptr %fbuf)
+  %tl = call i32 @lml_str_len(ptr %test_tpl)
+  %w2 = call i32 @cli_write_file_excl(ptr %test_path, ptr %test_tpl, i32 %tl)
   %w2_ok = icmp ne i32 %w2, 0
-  br i1 %w2_ok, label %done_init, label %err_wr
-
+  br i1 %w2_ok, label %emit_manifest, label %undo_main
+emit_manifest:
+  %fd = load ptr, ptr %fbuf
+  %flp = getelementptr %struct.LmlByteBuf, ptr %fbuf, i64 0, i32 1
+  %fl = load i32, ptr %flp
+  %w3 = call i32 @cli_write_file_excl(ptr %man_path, ptr %fd, i32 %fl)
+  %w3_ok = icmp ne i32 %w3, 0
+  br i1 %w3_ok, label %done_init, label %undo_test
+undo_test:
+  %dt = call i32 @cli_delete_file(ptr %test_path)
+  br label %undo_main
+undo_main:
+  %dm = call i32 @cli_delete_file(ptr %main_path)
+  br label %fail_buf
+fail_buf:
+  call void @lml_buf_free(ptr %fbuf)
+  br label %err_wr
 err_wr:
   call void @cli_err(ptr @m_err_write)
   ret i32 1
 
 done_init:
+  call void @lml_buf_free(ptr %fbuf)
   call void @cli_out(ptr @m_init_ok)
   call void @cli_out(ptr %name)
   call void @cli_out(ptr @m_nl)
@@ -772,12 +824,6 @@ done_init:
 
 define internal i32 @cmd_add(ptr %args) nounwind {
 entry:
-  %cwd = alloca [1024 x i8], align 1
-  %man_path = alloca [1024 x i8], align 1
-  %lock_path = alloca [1024 x i8], align 1
-  %m_save = alloca %struct.LmlManifest, align 8
-  %m_res = alloca %struct.LmlManifest, align 8
-  %res = alloca %struct.LmlResolved, align 8
   %lp = getelementptr %struct.LmlStrList, ptr %args, i64 0, i32 1
   %argc = load i32, ptr %lp, align 4
   br label %arg_loop
@@ -832,52 +878,19 @@ usage:
   ret i32 1
 
 load:
-  %nc = call i32 @cli_get_cwd(ptr %cwd, i32 1024)
-  %ja1 = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_json, ptr %man_path, i32 1024)
-  %ja2 = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_lock, ptr %lock_path, i32 1024)
-  %ja_ok = and i32 %ja1, %ja2
-  %ja_good = icmp ne i32 %ja_ok, 0
-  br i1 %ja_good, label %load_m1, label %no_man
-load_m1:
-  ; Load top-level manifest (preserves raw "targets" & unknown keys for saving)
-  %ld1 = call i32 @cli_manifest_load(ptr %man_path, ptr null, ptr null, ptr %m_save)
-  %ld1_ok = icmp ne i32 %ld1, 0
-  br i1 %ld1_ok, label %load_res, label %no_man
-no_man:
-  call void @cli_err(ptr @m_err_man)
-  ret i32 1
-load_res:
-  ; Also load target-merged manifest for host OS/arch so target deps are resolved into lml.lock
-  %ho = call ptr @cli_host_os()
-  %ha = call ptr @cli_host_arch()
-  %ld2 = call i32 @cli_manifest_load(ptr %man_path, ptr %ho, ptr %ha, ptr %m_res)
-  %ld2_ok = icmp ne i32 %ld2, 0
-  br i1 %ld2_ok, label %do_add, label %fail_save_only
-fail_save_only:
-  call void @cli_manifest_free(ptr %m_save)
-  call void @cli_err(ptr @m_err_man)
-  ret i32 1
-do_add:
-  %ad1 = call i32 @cli_manifest_add_dep(ptr %m_save, ptr %name, ptr %spec, i32 %is_dev)
-  %ad2 = call i32 @cli_manifest_add_dep(ptr %m_res, ptr %name, ptr %spec, i32 %is_dev)
-  ; C4: Pass update_lock=0 so unrelated locked dependencies are NOT upgraded!
-  %rs = call i32 @cli_resolve_all(ptr %cwd, ptr %m_res, ptr %ho, ptr %ha, i32 1, i32 0, ptr %res)
-  %rs_ok = icmp ne i32 %rs, 0
-  br i1 %rs_ok, label %save, label %fail
-save:
-  %sm = call i32 @cli_manifest_save(ptr %man_path, ptr %m_save)
-  %sm_ok = icmp ne i32 %sm, 0
-  br i1 %sm_ok, label %save_lk, label %fail_wr
-save_lk:
-  %lk_p = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 3
-  %sl = call i32 @cli_lock_save(ptr %lock_path, ptr %lk_p)
-  %sl_ok = icmp ne i32 %sl, 0
-  br i1 %sl_ok, label %done_ok, label %fail_wr
-fail_wr:
-  call void @cli_err(ptr @m_err_write)
-  call void @cli_resolved_free(ptr %res)
-  call void @cli_manifest_free(ptr %m_res)
-  call void @cli_manifest_free(ptr %m_save)
+  %nl = call i32 @lml_str_len(ptr %name)
+  %nm1 = sub i32 %nl, 1
+  %name_ok = icmp ult i32 %nm1, 127
+  %sl = call i32 @lml_str_len(ptr %spec)
+  %sm1 = sub i32 %sl, 1
+  %spec_ok = icmp ult i32 %sm1, 511
+  %inputs_ok = and i1 %name_ok, %spec_ok
+  br i1 %inputs_ok, label %update, label %usage
+update:
+  %result = call i32 @change_dep(ptr %name, ptr %spec, i32 %is_dev)
+  %ok = icmp ne i32 %result, 0
+  br i1 %ok, label %done_ok, label %fail
+fail:
   ret i32 1
 done_ok:
   call void @cli_out(ptr @m_add_ok)
@@ -885,24 +898,11 @@ done_ok:
   call void @cli_out(ptr @m_sp)
   call void @cli_out(ptr %spec)
   call void @cli_out(ptr @m_nl)
-  call void @cli_resolved_free(ptr %res)
-  call void @cli_manifest_free(ptr %m_res)
-  call void @cli_manifest_free(ptr %m_save)
   ret i32 0
-fail:
-  call void @cli_manifest_free(ptr %m_res)
-  call void @cli_manifest_free(ptr %m_save)
-  ret i32 1
 }
 
 define internal i32 @cmd_remove(ptr %args) nounwind {
 entry:
-  %cwd = alloca [1024 x i8], align 1
-  %man_path = alloca [1024 x i8], align 1
-  %lock_path = alloca [1024 x i8], align 1
-  %m_save = alloca %struct.LmlManifest, align 8
-  %m_res = alloca %struct.LmlManifest, align 8
-  %res = alloca %struct.LmlResolved, align 8
   %lp = getelementptr %struct.LmlStrList, ptr %args, i64 0, i32 1
   %argc = load i32, ptr %lp, align 4
   br label %arg_loop
@@ -948,63 +948,151 @@ usage:
   ret i32 1
 
 load:
-  %nc = call i32 @cli_get_cwd(ptr %cwd, i32 1024)
-  %jr1 = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_json, ptr %man_path, i32 1024)
-  %jr2 = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_lock, ptr %lock_path, i32 1024)
-  %jr_ok = and i32 %jr1, %jr2
-  %jr_good = icmp ne i32 %jr_ok, 0
-  br i1 %jr_good, label %load_rm, label %no_man
-load_rm:
-  %ld = call i32 @cli_manifest_load(ptr %man_path, ptr null, ptr null, ptr %m_save)
-  %ld_ok = icmp ne i32 %ld, 0
-  br i1 %ld_ok, label %do_rm, label %no_man
-no_man:
-  call void @cli_err(ptr @m_err_man)
+  %nl = call i32 @lml_str_len(ptr %name)
+  %nm1 = sub i32 %nl, 1
+  %name_ok = icmp ult i32 %nm1, 127
+  br i1 %name_ok, label %update, label %usage
+update:
+  %result = call i32 @change_dep(ptr %name, ptr null, i32 %is_dev)
+  %ok = icmp ne i32 %result, 0
+  br i1 %ok, label %done_ok, label %fail
+fail:
   ret i32 1
-do_rm:
-  ; C4: Strictly respect --dev (0 -> dependencies only, 1 -> devDependencies only)
-  %r = call i32 @cli_manifest_remove_dep(ptr %m_save, ptr %name, i32 %is_dev)
-  %found = icmp ne i32 %r, 0
-  br i1 %found, label %save, label %not_found
-not_found:
-  call void @cli_err(ptr @m_err_notf)
-  call void @cli_err(ptr %name)
-  call void @cli_err(ptr @m_nl)
-  call void @cli_manifest_free(ptr %m_save)
-  ret i32 1
-save:
-  %sm = call i32 @cli_manifest_save(ptr %man_path, ptr %m_save)
-  call void @cli_manifest_free(ptr %m_save)
-  %sm_ok = icmp ne i32 %sm, 0
-  br i1 %sm_ok, label %re_resolve, label %err_wr
-err_wr:
-  call void @cli_err(ptr @m_err_write)
-  ret i32 1
-re_resolve:
-  ; LML-L3: Propagate reload, resolution, and lockfile write failures (fail closed)
-  %ho = call ptr @cli_host_os()
-  %ha = call ptr @cli_host_arch()
-  %ld2 = call i32 @cli_manifest_load(ptr %man_path, ptr %ho, ptr %ha, ptr %m_res)
-  %ld2_ok = icmp ne i32 %ld2, 0
-  br i1 %ld2_ok, label %do_res, label %no_man
-do_res:
-  %rs = call i32 @cli_resolve_all(ptr %cwd, ptr %m_res, ptr %ho, ptr %ha, i32 1, i32 0, ptr %res)
-  call void @cli_manifest_free(ptr %m_res)
-  %rs_ok = icmp ne i32 %rs, 0
-  br i1 %rs_ok, label %save_lk, label %fail_res
-fail_res:
-  ret i32 1
-save_lk:
-  %lk_p = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 3
-  %sl = call i32 @cli_lock_save(ptr %lock_path, ptr %lk_p)
-  call void @cli_resolved_free(ptr %res)
-  %sl_ok = icmp ne i32 %sl, 0
-  br i1 %sl_ok, label %done_ok, label %err_wr
 done_ok:
   call void @cli_out(ptr @m_rm_ok)
   call void @cli_out(ptr %name)
   call void @cli_out(ptr @m_nl)
   ret i32 0
+}
+
+; A null spec selects removal. Keep the exact original bytes for rollback.
+define internal i32 @change_dep(ptr %name, ptr %spec, i32 %is_dev) nounwind {
+entry:
+  %cwd = alloca [1024 x i8], align 1
+  %man_path = alloca [1024 x i8], align 1
+  %lock_path = alloca [1024 x i8], align 1
+  %m_base = alloca %struct.LmlManifest, align 8
+  %m_res = alloca %struct.LmlManifest, align 8
+  %res = alloca %struct.LmlResolved, align 8
+  %original = alloca %struct.LmlByteBuf, align 8
+  %json = alloca %struct.LmlByteBuf, align 8
+  %lock = alloca %struct.LmlByteBuf, align 8
+  %nc = call i32 @cli_get_cwd(ptr %cwd, i32 1024)
+  %cwd_ok = icmp sgt i32 %nc, 0
+  br i1 %cwd_ok, label %have_cwd, label %bad_cwd
+bad_cwd:
+  call void @cli_err(ptr @m_input)
+  ret i32 1
+have_cwd:
+  call void @lml_buf_init(ptr %original)
+  call void @lml_buf_init(ptr %json)
+  call void @lml_buf_init(ptr %lock)
+  %jm = call i32 @confined_file(ptr %cwd, ptr @s_lml_json, ptr %man_path, i32 1024)
+  %jl = call i32 @confined_file(ptr %cwd, ptr @s_lml_lock, ptr %lock_path, i32 1024)
+  %both = and i32 %jm, %jl
+  %paths_ok = icmp ne i32 %both, 0
+  br i1 %paths_ok, label %read, label %bad_manifest
+read:
+  %rd = call i32 @cli_read_file(ptr %man_path, ptr %original)
+  %rd_ok = icmp ne i32 %rd, 0
+  br i1 %rd_ok, label %parse, label %bad_manifest
+parse:
+  %old_data = load ptr, ptr %original
+  %old_lp = getelementptr %struct.LmlByteBuf, ptr %original, i64 0, i32 1
+  %old_len = load i32, ptr %old_lp
+  %ld = call i32 @cli_manifest_load_buf(ptr %old_data, i32 %old_len, ptr null, ptr null, ptr %m_base)
+  %ld_ok = icmp ne i32 %ld, 0
+  br i1 %ld_ok, label %mutate, label %bad_manifest
+bad_manifest:
+  call void @cli_err(ptr @m_err_man)
+  br label %fail
+mutate:
+  %remove = icmp eq ptr %spec, null
+  br i1 %remove, label %do_remove, label %do_add
+do_remove:
+  %rm = call i32 @cli_manifest_remove_dep(ptr %m_base, ptr %name, i32 %is_dev)
+  %found = icmp ne i32 %rm, 0
+  br i1 %found, label %serialize, label %not_found
+not_found:
+  call void @cli_err(ptr @m_err_notf)
+  call void @cli_err(ptr %name)
+  call void @cli_err(ptr @m_nl)
+  call void @cli_manifest_free(ptr %m_base)
+  br label %fail
+do_add:
+  %ad = call i32 @cli_manifest_add_dep(ptr %m_base, ptr %name, ptr %spec, i32 %is_dev)
+  %added = icmp ne i32 %ad, 0
+  br i1 %added, label %serialize, label %add_failed
+add_failed:
+  call void @cli_manifest_free(ptr %m_base)
+  br label %write_error
+serialize:
+  %sm = call i32 @cli_manifest_serialize(ptr %m_base, ptr %json)
+  call void @cli_manifest_free(ptr %m_base)
+  %sm_ok = icmp ne i32 %sm, 0
+  br i1 %sm_ok, label %reload, label %write_error
+reload:
+  ; Reapply targets to the edited top level before resolving or publishing.
+  %data = load ptr, ptr %json
+  %lp = getelementptr %struct.LmlByteBuf, ptr %json, i64 0, i32 1
+  %len = load i32, ptr %lp
+  %ho = call ptr @cli_host_os()
+  %ha = call ptr @cli_host_arch()
+  %merged = call i32 @cli_manifest_load_buf(ptr %data, i32 %len, ptr %ho, ptr %ha, ptr %m_res)
+  %merged_ok = icmp ne i32 %merged, 0
+  br i1 %merged_ok, label %resolve, label %bad_manifest
+resolve:
+  %supported = call i32 @cli_pkg_supports_target(ptr %m_res, ptr %ho, ptr %ha)
+  %compatible = icmp ne i32 %supported, 0
+  br i1 %compatible, label %resolve_deps, label %unsupported
+unsupported:
+  call void @cli_err(ptr @m_err_plat)
+  call void @cli_err(ptr %ho)
+  call void @cli_err(ptr @m_dash)
+  call void @cli_err(ptr %ha)
+  call void @cli_err(ptr @m_nl)
+  call void @cli_manifest_free(ptr %m_res)
+  br label %fail
+resolve_deps:
+  %rs = call i32 @cli_resolve_all(ptr %cwd, ptr %m_res, ptr %ho, ptr %ha, i32 1, i32 0, ptr %res)
+  call void @cli_manifest_free(ptr %m_res)
+  %rs_ok = icmp ne i32 %rs, 0
+  br i1 %rs_ok, label %serialize_lock, label %fail
+serialize_lock:
+  %lk_p = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 3
+  %sl = call i32 @cli_lock_serialize(ptr %lk_p, ptr %lock)
+  call void @cli_resolved_free(ptr %res)
+  %sl_ok = icmp ne i32 %sl, 0
+  br i1 %sl_ok, label %write_json, label %write_error
+write_json:
+  %wj = call i32 @cli_write_file(ptr %man_path, ptr %data, i32 %len)
+  %wj_ok = icmp ne i32 %wj, 0
+  br i1 %wj_ok, label %write_lock, label %write_error
+write_lock:
+  %ldat = load ptr, ptr %lock
+  %llp = getelementptr %struct.LmlByteBuf, ptr %lock, i64 0, i32 1
+  %llen = load i32, ptr %llp
+  %wl = call i32 @cli_write_file(ptr %lock_path, ptr %ldat, i32 %llen)
+  %wl_ok = icmp ne i32 %wl, 0
+  br i1 %wl_ok, label %cleanup, label %restore
+restore:
+  %rb = call i32 @cli_write_file(ptr %man_path, ptr %old_data, i32 %old_len)
+  %rb_ok = icmp ne i32 %rb, 0
+  br i1 %rb_ok, label %write_error, label %rollback_error
+rollback_error:
+  call void @cli_err(ptr @m_manifest_rb)
+  br label %fail
+write_error:
+  call void @cli_err(ptr @m_err_write)
+  br label %fail
+fail:
+  br label %cleanup
+cleanup:
+  %ok = phi i32 [ 0, %fail ], [ 1, %write_lock ]
+  call void @lml_buf_free(ptr %lock)
+  call void @lml_buf_free(ptr %json)
+  call void @lml_buf_free(ptr %original)
+  ret i32 %ok
 }
 
 define internal i32 @cmd_install(ptr %args) nounwind {
@@ -1039,8 +1127,14 @@ arg_next:
 
 load:
   %nc = call i32 @cli_get_cwd(ptr %cwd, i32 1024)
-  %ji1 = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_json, ptr %man_path, i32 1024)
-  %ji2 = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_lock, ptr %lock_path, i32 1024)
+  %cwd_ok = icmp sgt i32 %nc, 0
+  br i1 %cwd_ok, label %have_cwd, label %bad_cwd
+bad_cwd:
+  call void @cli_err(ptr @m_input)
+  ret i32 1
+have_cwd:
+  %ji1 = call i32 @confined_file(ptr %cwd, ptr @s_lml_json, ptr %man_path, i32 1024)
+  %ji2 = call i32 @confined_file(ptr %cwd, ptr @s_lml_lock, ptr %lock_path, i32 1024)
   %ji_ok = and i32 %ji1, %ji2
   %ji_good = icmp ne i32 %ji_ok, 0
   br i1 %ji_good, label %load_inst, label %no_man
@@ -1054,6 +1148,17 @@ no_man:
   call void @cli_err(ptr @m_err_man)
   ret i32 1
 resolve:
+  %supported = call i32 @cli_pkg_supports_target(ptr %m, ptr %ho, ptr %ha)
+  %compatible = icmp ne i32 %supported, 0
+  br i1 %compatible, label %resolve_deps, label %unsupported
+unsupported:
+  call void @cli_err(ptr @m_err_plat)
+  call void @cli_err(ptr %ho)
+  call void @cli_err(ptr @m_dash)
+  call void @cli_err(ptr %ha)
+  call void @cli_err(ptr @m_nl)
+  br label %fail
+resolve_deps:
   %rs = call i32 @cli_resolve_all(ptr %cwd, ptr %m, ptr %ho, ptr %ha, i32 1, i32 %upd, ptr %res)
   %rs_ok = icmp ne i32 %rs, 0
   br i1 %rs_ok, label %save, label %fail
@@ -1092,7 +1197,7 @@ fail:
 ; ============================================================================
 
 ; Pushes `<pfx><val>` onto argv if val is non-null and non-empty.
-define internal void @push_prefixed_arg(ptr %argv, ptr %pfx, ptr %val) nounwind {
+define internal i32 @push_prefixed_arg(ptr %argv, ptr %pfx, ptr %val) nounwind {
 entry:
   %buf = alloca [1088 x i8], align 1
   %is_null = icmp eq ptr %val, null
@@ -1105,9 +1210,9 @@ emit:
   %c1 = call i32 @lml_str_copy(ptr %buf, i32 1088, ptr %pfx)
   %c2 = call i32 @lml_str_append(ptr %buf, i32 1088, ptr %val)
   %p1 = call i32 @cli_slist_push(ptr %argv, ptr %buf)
-  br label %done
+  ret i32 %p1
 done:
-  ret void
+  ret i32 1
 }
 
 ; Returns default parallel job count: clamp(cli_cpu_count(), 1, 16).
@@ -1210,75 +1315,137 @@ ret0:
   ret i32 0
 }
 
-define internal void @stamp_push_line(ptr %buf, ptr %s) nounwind {
+; Append a fixed-width digest of the bytes actually read. A missing input
+; or allocation failure must never produce a usable partial cache key.
+define internal i32 @append_file_hash(ptr %buf, ptr %path) nounwind {
+entry:
+  %bytes = alloca %struct.LmlByteBuf, align 8
+  call void @lml_buf_init(ptr %bytes)
+  %read = call i32 @cli_read_file(ptr %path, ptr %bytes)
+  %ok = icmp ne i32 %read, 0
+  br i1 %ok, label %hash, label %cleanup
+hash:
+  %data = load ptr, ptr %bytes
+  %lp = getelementptr %struct.LmlByteBuf, ptr %bytes, i64 0, i32 1
+  %len = load i32, ptr %lp
+  %h = call i64 @cli_hash64(ptr %data, i32 %len)
+  %push = call i32 @lml_buf_push_u64_hex16(ptr %buf, i64 %h)
+  br label %cleanup
+cleanup:
+  %result = phi i32 [ 0, %entry ], [ %push, %hash ]
+  call void @lml_buf_free(ptr %bytes)
+  ret i32 %result
+}
+
+define internal i32 @stamp_push_line(ptr %buf, ptr %s) nounwind {
 entry:
   %nn = icmp ne ptr %s, null
   br i1 %nn, label %push_s, label %push_nl
 push_s:
   %p1 = call i32 @lml_buf_push_cstr(ptr %buf, ptr %s)
-  br label %push_nl
+  %ok = icmp ne i32 %p1, 0
+  br i1 %ok, label %push_nl, label %fail
+fail:
+  ret i32 0
 push_nl:
-  %p2 = call i32 @lml_buf_push_u8(ptr %buf, i8 10)
-  ret void
+  %p2 = call i32 @lml_buf_push_u8(ptr %buf, i8 0)
+  ret i32 %p2
 }
 
-define internal void @stamp_push_u32(ptr %buf, i32 %v) nounwind {
+define internal i32 @stamp_push_u32(ptr %buf, i32 %v) nounwind {
 entry:
   %p1 = call i32 @lml_buf_push_u32_dec(ptr %buf, i32 %v)
   %p2 = call i32 @lml_buf_push_u8(ptr %buf, i8 10)
-  ret void
+  %ok = and i32 %p1, %p2
+  ret i32 %ok
 }
 
-define internal void @build_link_stamp(ptr %out_buf, ptr %clang_ver, ptr %use_lnk, ptr %tgt_triple, ptr %tgt_arch, i32 %os_k, i32 %eff_mode, i32 %eff_lto_thin, i32 %elf_mode, i32 %is_w, i32 %skip_crt, ptr %eff_cpu_s, ptr %eff_prof, ptr %use_ent, ptr %sdk_lib, ptr %use_res, ptr %out_path, ptr %bcs, ptr %rlibs) nounwind {
+define internal i32 @build_link_stamp(ptr %out_buf, ptr %clang_ver, ptr %use_lnk, ptr %tgt_triple, ptr %tgt_arch, i32 %os_k, i32 %eff_mode, i32 %eff_lto_thin, i32 %elf_mode, i32 %is_w, i32 %skip_crt, ptr %eff_cpu_s, ptr %eff_prof, ptr %use_ent, ptr %sdk_lib, ptr %use_res, ptr %out_path, ptr %bcs, ptr %rlibs) nounwind {
 entry:
+  %linker = call i32 @tool_fingerprint(ptr %use_lnk, ptr %out_buf, ptr null)
+  %valid = icmp ne i32 %linker, 0
+  br i1 %valid, label %header, label %fail
+header:
   %h = call i32 @lml_buf_push_cstr(ptr %out_buf, ptr @s_stamp_hdr)
-  call void @stamp_push_line(ptr %out_buf, ptr %clang_ver)
-  call void @stamp_push_line(ptr %out_buf, ptr %use_lnk)
-  call void @stamp_push_line(ptr %out_buf, ptr %tgt_triple)
-  call void @stamp_push_line(ptr %out_buf, ptr %tgt_arch)
-  call void @stamp_push_u32(ptr %out_buf, i32 %os_k)
-  call void @stamp_push_u32(ptr %out_buf, i32 %eff_mode)
-  call void @stamp_push_u32(ptr %out_buf, i32 %eff_lto_thin)
-  call void @stamp_push_u32(ptr %out_buf, i32 %elf_mode)
-  call void @stamp_push_u32(ptr %out_buf, i32 %is_w)
-  call void @stamp_push_u32(ptr %out_buf, i32 %skip_crt)
-  call void @stamp_push_line(ptr %out_buf, ptr %eff_cpu_s)
-  call void @stamp_push_line(ptr %out_buf, ptr %eff_prof)
-  call void @stamp_push_line(ptr %out_buf, ptr %use_ent)
-  call void @stamp_push_line(ptr %out_buf, ptr %sdk_lib)
-  call void @stamp_push_line(ptr %out_buf, ptr %use_res)
-  call void @stamp_push_line(ptr %out_buf, ptr %out_path)
+  %arg1 = call i32 @stamp_push_line(ptr %out_buf, ptr %clang_ver)
+  %arg2 = call i32 @stamp_push_line(ptr %out_buf, ptr %use_lnk)
+  %arg3 = call i32 @stamp_push_line(ptr %out_buf, ptr %tgt_triple)
+  %arg4 = call i32 @stamp_push_line(ptr %out_buf, ptr %tgt_arch)
+  %arg5 = call i32 @stamp_push_u32(ptr %out_buf, i32 %os_k)
+  %arg6 = call i32 @stamp_push_u32(ptr %out_buf, i32 %eff_mode)
+  %arg7 = call i32 @stamp_push_u32(ptr %out_buf, i32 %eff_lto_thin)
+  %arg8 = call i32 @stamp_push_u32(ptr %out_buf, i32 %elf_mode)
+  %arg9 = call i32 @stamp_push_u32(ptr %out_buf, i32 %is_w)
+  %arg10 = call i32 @stamp_push_u32(ptr %out_buf, i32 %skip_crt)
+  %arg11 = call i32 @stamp_push_line(ptr %out_buf, ptr %eff_cpu_s)
+  %arg12 = call i32 @stamp_push_line(ptr %out_buf, ptr %eff_prof)
+  %arg13 = call i32 @stamp_push_line(ptr %out_buf, ptr %use_ent)
+  %arg14 = call i32 @stamp_push_line(ptr %out_buf, ptr %sdk_lib)
+  %arg15 = call i32 @stamp_push_line(ptr %out_buf, ptr %use_res)
+  %arg16 = call i32 @stamp_push_line(ptr %out_buf, ptr %out_path)
   %bh = call i32 @lml_buf_push_cstr(ptr %out_buf, ptr @s_st_bcs)
+  %ok_arg1 = and i32 %h, %arg1
+  %ok_arg2 = and i32 %ok_arg1, %arg2
+  %ok_arg3 = and i32 %ok_arg2, %arg3
+  %ok_arg4 = and i32 %ok_arg3, %arg4
+  %ok_arg5 = and i32 %ok_arg4, %arg5
+  %ok_arg6 = and i32 %ok_arg5, %arg6
+  %ok_arg7 = and i32 %ok_arg6, %arg7
+  %ok_arg8 = and i32 %ok_arg7, %arg8
+  %ok_arg9 = and i32 %ok_arg8, %arg9
+  %ok_arg10 = and i32 %ok_arg9, %arg10
+  %ok_arg11 = and i32 %ok_arg10, %arg11
+  %ok_arg12 = and i32 %ok_arg11, %arg12
+  %ok_arg13 = and i32 %ok_arg12, %arg13
+  %ok_arg14 = and i32 %ok_arg13, %arg14
+  %ok_arg15 = and i32 %ok_arg14, %arg15
+  %ok_arg16 = and i32 %ok_arg15, %arg16
+  %ok_bh = and i32 %ok_arg16, %bh
+  %check1 = icmp ne i32 %ok_bh, 0
+  br i1 %check1, label %entry_ok1, label %fail
+entry_ok1:
   %blp = getelementptr %struct.LmlStrList, ptr %bcs, i64 0, i32 1
   %bcnt = load i32, ptr %blp, align 4
   %has_b = icmp sgt i32 %bcnt, 0
   br i1 %has_b, label %bloop, label %libs_hdr
 bloop:
-  %bi = phi i32 [ 0, %entry ], [ %bi1, %bloop ]
+  %bi = phi i32 [ 0, %entry_ok1 ], [ %bi1, %bloop_ok2 ]
   %bp = call ptr @cli_slist_get(ptr %bcs, i32 %bi)
-  call void @stamp_push_line(ptr %out_buf, ptr %bp)
+  %arg17 = call i32 @stamp_push_line(ptr %out_buf, ptr %bp)
+  %check2 = icmp ne i32 %arg17, 0
+  br i1 %check2, label %bloop_ok2, label %fail
+bloop_ok2:
   %bi1 = add i32 %bi, 1
   %bmore = icmp slt i32 %bi1, %bcnt
   br i1 %bmore, label %bloop, label %libs_hdr
 libs_hdr:
   %lh = call i32 @lml_buf_push_cstr(ptr %out_buf, ptr @s_st_libs)
+  %check3 = icmp ne i32 %lh, 0
+  br i1 %check3, label %libs_hdr_ok3, label %fail
+libs_hdr_ok3:
   %llp = getelementptr %struct.LmlStrList, ptr %rlibs, i64 0, i32 1
   %lcnt = load i32, ptr %llp, align 4
   %has_l = icmp sgt i32 %lcnt, 0
   br i1 %has_l, label %lloop, label %done
 lloop:
-  %li = phi i32 [ 0, %libs_hdr ], [ %li1, %lloop ]
+  %li = phi i32 [ 0, %libs_hdr_ok3 ], [ %li1, %lloop_ok4 ]
   %lp = call ptr @cli_slist_get(ptr %rlibs, i32 %li)
-  call void @stamp_push_line(ptr %out_buf, ptr %lp)
+  %arg18 = call i32 @stamp_push_line(ptr %out_buf, ptr %lp)
+  %check4 = icmp ne i32 %arg18, 0
+  br i1 %check4, label %lloop_ok4, label %fail
+lloop_ok4:
   %li1 = add i32 %li, 1
   %lmore = icmp slt i32 %li1, %lcnt
   br i1 %lmore, label %lloop, label %done
 done:
-  ret void
+  ret i32 1
+fail:
+  ret i32 0
 }
 
 ; Checks whether relink can be skipped: out_path exists, mtime >= max(man, lock, res, prof, all bcs),
-; and <out_path>.link.stamp matches expected_stamp byte-for-byte.
+; and <out_path>.link.stamp matches the inputs and binary digest byte-for-byte.
+; Return -1 if the output cannot be hashed.
 define internal i32 @can_skip_link(ptr %out_path, ptr %stamp_path, ptr %expected_stamp, ptr %man_path, ptr %lock_path, ptr %bcs, ptr %use_res, ptr %eff_prof) nounwind {
 entry:
   %old_stamp = alloca %struct.LmlByteBuf, align 8
@@ -1347,7 +1514,15 @@ chk_stamp:
   %rd_ok = icmp ne i32 %rd, 0
   br i1 %rd_ok, label %cmp_stamp, label %fail_stamp
 cmp_stamp:
-  %eq = call i32 @buf_eq(ptr %old_stamp, ptr %expected_stamp)
+  ; Restore the input-only length on a miss. A fresh link hashes its own
+  ; staged file before installation, never another writer's published file.
+  %lenp = getelementptr %struct.LmlByteBuf, ptr %expected_stamp, i64 0, i32 1
+  %base = load i32, ptr %lenp
+  %digest = call i32 @append_file_hash(ptr %expected_stamp, ptr %out_path)
+  %match = call i32 @buf_eq(ptr %old_stamp, ptr %expected_stamp)
+  store i32 %base, ptr %lenp
+  %digest_ok = icmp ne i32 %digest, 0
+  %eq = select i1 %digest_ok, i32 %match, i32 -1
   call void @lml_buf_free(ptr %old_stamp)
   ret i32 %eq
 fail_stamp:
@@ -1358,33 +1533,52 @@ ret0:
 }
 
 ; Builds clang compile argv for one .ll source -> .bc/.o object.
-define internal void @push_cc_argv(ptr %argv, ptr %clang_exe, ptr %target_triple, ptr %target_arch, ptr %cpu_opt, ptr %opt_fl, i32 %is_dbg, i32 %lto_thin, ptr %profile_path, ptr %src, ptr %bc_path) nounwind {
+define internal i32 @push_cc_argv(ptr %argv, ptr %clang_exe, ptr %target_triple, ptr %target_arch, ptr %cpu_opt, ptr %opt_fl, i32 %is_dbg, i32 %lto_thin, ptr %profile_path, ptr %src, ptr %bc_path) nounwind {
 entry:
   %a0 = call i32 @cli_slist_push(ptr %argv, ptr %clang_exe)
   %a1 = call i32 @cli_slist_push(ptr %argv, ptr @av_target)
   %a2 = call i32 @cli_slist_push(ptr %argv, ptr %target_triple)
-  call void @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt)
+  %arg1 = call i32 @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt)
   %a3 = call i32 @cli_slist_push(ptr %argv, ptr %opt_fl)
+  %ok_a1 = and i32 %a0, %a1
+  %ok_a2 = and i32 %ok_a1, %a2
+  %ok_arg1 = and i32 %ok_a2, %arg1
+  %ok_a3 = and i32 %ok_arg1, %a3
+  %check1 = icmp ne i32 %ok_a3, 0
+  br i1 %check1, label %entry_ok1, label %fail
+entry_ok1:
   %dbg_b = icmp ne i32 %is_dbg, 0
   br i1 %dbg_b, label %cc_prof, label %cc_lto
 cc_lto:
   %thin_b = icmp ne i32 %lto_thin, 0
   %lto_fl = select i1 %thin_b, ptr @av_flto_thin, ptr @av_flto
   %a4 = call i32 @cli_slist_push(ptr %argv, ptr %lto_fl)
-  br label %cc_prof
+  %check2 = icmp ne i32 %a4, 0
+  br i1 %check2, label %cc_prof, label %fail
 cc_prof:
-  call void @push_prefixed_arg(ptr %argv, ptr @av_prof_use, ptr %profile_path)
+  %arg2 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_prof_use, ptr %profile_path)
   %a5 = call i32 @cli_slist_push(ptr %argv, ptr @av_nosp)
   %a6 = call i32 @cli_slist_push(ptr %argv, ptr @av_wno)
   %a7 = call i32 @cli_slist_push(ptr %argv, ptr @av_c)
   %a8 = call i32 @cli_slist_push(ptr %argv, ptr %src)
   %a9 = call i32 @cli_slist_push(ptr %argv, ptr @av_o)
   %a10 = call i32 @cli_slist_push(ptr %argv, ptr %bc_path)
-  ret void
+  %ok_a5 = and i32 %arg2, %a5
+  %ok_a6 = and i32 %ok_a5, %a6
+  %ok_a7 = and i32 %ok_a6, %a7
+  %ok_a8 = and i32 %ok_a7, %a8
+  %ok_a9 = and i32 %ok_a8, %a9
+  %ok_a10 = and i32 %ok_a9, %a10
+  %check3 = icmp ne i32 %ok_a10, 0
+  br i1 %check3, label %cc_prof_ok3, label %fail
+cc_prof_ok3:
+  ret i32 1
+fail:
+  ret i32 0
 }
 
 ; Pushes `-march=<cpu>` (x86_64) or `-mcpu=<cpu>` (aarch64) as a single argv token.
-define internal void @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt) nounwind {
+define internal i32 @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt) nounwind {
 entry:
   %buf = alloca [128 x i8], align 1
   %is_null = icmp eq ptr %cpu_opt, null
@@ -1400,66 +1594,106 @@ emit:
   %c1 = call i32 @lml_str_copy(ptr %buf, i32 128, ptr %pfx)
   %c2 = call i32 @lml_str_append(ptr %buf, i32 128, ptr %cpu_opt)
   %p1 = call i32 @cli_slist_push(ptr %argv, ptr %buf)
-  br label %done
+  ret i32 %p1
 done:
-  ret void
+  ret i32 1
 }
 
-; Captures first line of `clang --version` (or falls back to clang_exe path) for H8 cache key.
-define internal void @get_clang_version(ptr %clang_exe, ptr %out_ver, i32 %cap) nounwind {
+; Hash the complete tool version, or Clang's expanded -### native CPU/features.
+; Dry-run has no file inputs or outputs and writes its cc1 command to stderr.
+define internal i32 @tool_fingerprint(ptr %tool, ptr %key, ptr %native_arch) nounwind {
 entry:
   %argv = alloca %struct.LmlStrList, align 8
-  %capb = alloca %struct.LmlByteBuf, align 8
-  %ec = alloca i32, align 4
+  %cap = alloca %struct.LmlByteBuf, align 8
+  %ec = alloca i32
   call void @cli_slist_init(ptr %argv)
-  call void @lml_buf_init(ptr %capb)
-  %p0 = call i32 @cli_slist_push(ptr %argv, ptr %clang_exe)
-  %p1 = call i32 @cli_slist_push(ptr %argv, ptr @c_v2)
-  %rp = call i32 @cli_run_argv(ptr %argv, ptr null, ptr %capb, ptr %ec)
+  call void @lml_buf_init(ptr %cap)
+  %a0 = call i32 @cli_slist_push(ptr %argv, ptr %tool)
+  %check1 = icmp ne i32 %a0, 0
+  br i1 %check1, label %entry_ok1, label %fail
+entry_ok1:
+  %dry = icmp ne ptr %native_arch, null
+  br i1 %dry, label %cpu, label %version
+version:
+  %v = call i32 @cli_slist_push(ptr %argv, ptr @c_v2)
+  %check2 = icmp ne i32 %v, 0
+  br i1 %check2, label %run, label %fail
+cpu:
+  %a1 = call i32 @cli_slist_push(ptr %argv, ptr @av_dry)
+  %a2 = call i32 @push_cpu_argv(ptr %argv, ptr %native_arch, ptr @s_cpu_native)
+  %a3 = call i32 @cli_slist_push(ptr %argv, ptr @av_x)
+  %a4 = call i32 @cli_slist_push(ptr %argv, ptr @av_ir)
+  %a5 = call i32 @cli_slist_push(ptr %argv, ptr @av_c)
+  %a6 = call i32 @cli_slist_push(ptr %argv, ptr @av_dash)
+  %a7 = call i32 @cli_slist_push(ptr %argv, ptr @av_o)
+  %a8 = call i32 @cli_slist_push(ptr %argv, ptr @av_dash)
+  %ok_a2 = and i32 %a1, %a2
+  %ok_a3 = and i32 %ok_a2, %a3
+  %ok_a4 = and i32 %ok_a3, %a4
+  %ok_a5 = and i32 %ok_a4, %a5
+  %ok_a6 = and i32 %ok_a5, %a6
+  %ok_a7 = and i32 %ok_a6, %a7
+  %ok_a8 = and i32 %ok_a7, %a8
+  %check3 = icmp ne i32 %ok_a8, 0
+  br i1 %check3, label %run, label %fail
+run:
+  %rp = call i32 @cli_run_argv(ptr %argv, ptr null, ptr %cap, ptr %ec)
+  %code = load i32, ptr %ec
+  %lp = getelementptr %struct.LmlByteBuf, ptr %cap, i64 0, i32 1
+  %len = load i32, ptr %lp
+  %ran = icmp ne i32 %rp, 0
+  %success = icmp eq i32 %code, 0
+  %has_output = icmp sgt i32 %len, 0
+  %ok = and i1 %ran, %success
+  %valid = and i1 %ok, %has_output
+  br i1 %valid, label %digest, label %fail
+digest:
+  %data = load ptr, ptr %cap
+  %hash = call i64 @cli_hash64(ptr %data, i32 %len)
+  %p = call i32 @lml_buf_push_u64_hex16(ptr %key, i64 %hash)
+  br label %cleanup
+fail:
+  br label %cleanup
+cleanup:
+  %result = phi i32 [ %p, %digest ], [ 0, %fail ]
   call void @cli_slist_free(ptr %argv)
-  %ecv = load i32, ptr %ec, align 4
-  %dp = getelementptr %struct.LmlByteBuf, ptr %capb, i64 0, i32 0
-  %lp = getelementptr %struct.LmlByteBuf, ptr %capb, i64 0, i32 1
-  %data = load ptr, ptr %dp, align 8
-  %len = load i32, ptr %lp, align 4
-  %ok1 = icmp ne i32 %rp, 0
-  %ok2 = icmp eq i32 %ecv, 0
-  %ok3 = icmp sgt i32 %len, 0
-  %ok12 = and i1 %ok1, %ok2
-  %ok = and i1 %ok12, %ok3
-  br i1 %ok, label %copy_line, label %fallback
-copy_line:
-  %maxc = sub i32 %cap, 1
-  br label %cloop
-cloop:
-  %i = phi i32 [ 0, %copy_line ], [ %i1, %cnext ]
-  %end1 = icmp sge i32 %i, %len
-  %end2 = icmp sge i32 %i, %maxc
-  %end = or i1 %end1, %end2
-  br i1 %end, label %cdone, label %crd
-crd:
-  %i64 = zext i32 %i to i64
-  %sp = getelementptr i8, ptr %data, i64 %i64
-  %ch = load i8, ptr %sp, align 1
-  %is_nl = icmp eq i8 %ch, 10
-  %is_cr = icmp eq i8 %ch, 13
-  %stop = or i1 %is_nl, %is_cr
-  br i1 %stop, label %cdone, label %cnext
-cnext:
-  %op = getelementptr i8, ptr %out_ver, i64 %i64
-  store i8 %ch, ptr %op, align 1
-  %i1 = add i32 %i, 1
-  br label %cloop
-cdone:
-  %end64 = zext i32 %i to i64
-  %ep = getelementptr i8, ptr %out_ver, i64 %end64
-  store i8 0, ptr %ep, align 1
-  call void @lml_buf_free(ptr %capb)
-  ret void
-fallback:
-  %fb = call i32 @lml_str_copy(ptr %out_ver, i32 %cap, ptr %clang_exe)
-  call void @lml_buf_free(ptr %capb)
-  ret void
+  call void @lml_buf_free(ptr %cap)
+  ret i32 %result
+}
+
+; Compact fingerprint shared by every object and the link stamp.
+define internal i32 @get_clang_version(ptr %clang, ptr %arch, ptr %cpu, i1 %mac, ptr %out) nounwind {
+entry:
+  %key = alloca %struct.LmlByteBuf, align 8
+  %sdk = alloca [1024 x i8], align 1
+  call void @lml_buf_init(ptr %key)
+  %ver = call i32 @tool_fingerprint(ptr %clang, ptr %key, ptr null)
+  %ver_ok = icmp ne i32 %ver, 0
+  br i1 %ver_ok, label %native, label %fail
+native:
+  %nat = call i32 @lml_str_eq_icase(ptr %cpu, ptr @s_cpu_native)
+  %is_nat = icmp ne i32 %nat, 0
+  br i1 %is_nat, label %features, label %check_sdk
+features:
+  %feat = call i32 @tool_fingerprint(ptr %clang, ptr %key, ptr %arch)
+  %feat_ok = icmp ne i32 %feat, 0
+  br i1 %feat_ok, label %check_sdk, label %fail
+check_sdk:
+  br i1 %mac, label %sdkroot, label %done
+sdkroot:
+  %n = call i32 @cli_get_env(ptr @s_env_sdkroot, ptr %sdk, i32 1024)
+  %h = call i64 @cli_hash64(ptr %sdk, i32 %n)
+  %push = call i32 @lml_buf_push_u64_hex16(ptr %key, i64 %h)
+  %push_ok = icmp ne i32 %push, 0
+  br i1 %push_ok, label %done, label %fail
+done:
+  %data = load ptr, ptr %key
+  %copied = call i32 @lml_str_copy(ptr %out, i32 256, ptr %data)
+  call void @lml_buf_free(ptr %key)
+  ret i32 1
+fail:
+  call void @lml_buf_free(ptr %key)
+  ret i32 0
 }
 
 ; Compiles .ll sources into content-keyed .bc (or .o for O0) objects (parallel on Linux when jobs > 1).
@@ -1472,6 +1706,9 @@ entry:
   %key_buf = alloca %struct.LmlByteBuf, align 8
   %name_buf = alloca %struct.LmlByteBuf, align 8
   %bc_path = alloca [1024 x i8], align 1
+  %tmp_path = alloca [1024 x i8], align 1
+  %temps = alloca %struct.LmlStrList, align 8
+  %profile_hash = alloca %struct.LmlByteBuf, align 8
   %todo_srcs = alloca %struct.LmlStrList, align 8
   %todo_bcs = alloca %struct.LmlStrList, align 8
   %argv = alloca %struct.LmlStrList, align 8
@@ -1488,6 +1725,15 @@ prep:
   %mk = call i32 @cli_mkdir_p(ptr %obj_dir)
   call void @cli_slist_init(ptr %todo_srcs)
   call void @cli_slist_init(ptr %todo_bcs)
+  call void @cli_slist_init(ptr %temps)
+  call void @lml_buf_init(ptr %profile_hash)
+  %pid = call i32 @cli_get_pid()
+  %mk_ok = icmp ne i32 %mk, 0
+  br i1 %mk_ok, label %options, label %fail_setup
+fail_setup:
+  call void @cli_err(ptr @m_err_path)
+  br label %ret0_free
+options:
 
   %is_dbg = icmp eq i32 %mode, 1
   %is_dbg_i = zext i1 %is_dbg to i32
@@ -1510,7 +1756,9 @@ chk_prof0:
   br i1 %has_prof, label %prof_mt, label %prof_z
 prof_mt:
   %pmt = call i64 @cli_file_mtime(ptr %profile_path)
-  br label %chk_cnt
+  %ph = call i32 @append_file_hash(ptr %profile_hash, ptr %profile_path)
+  %ph_ok = icmp ne i32 %ph, 0
+  br i1 %ph_ok, label %chk_cnt, label %fail_setup
 prof_z:
   br label %chk_cnt
 
@@ -1527,30 +1775,31 @@ scan_loop:
   call void @cli_path_stem(ptr %src, ptr %stem, i32 128)
   call void @cli_path_sanitize_id(ptr %stem, ptr %san, i32 64)
 
-  ; H8: Hash (src_path \0 triple \0 opt \0 cpu \0 lto_flag \0 profile \0 clang_ver) -> 16-hex cache key
+  ; Object paths carry source and profile content digests into the link stamp.
   call void @lml_buf_init(ptr %key_buf)
-  %k0 = call i32 @lml_buf_push_cstr(ptr %key_buf, ptr %src)
-  %k1 = call i32 @lml_buf_push_u8(ptr %key_buf, i8 0)
-  %k2 = call i32 @lml_buf_push_cstr(ptr %key_buf, ptr %target_triple)
-  %k3 = call i32 @lml_buf_push_u8(ptr %key_buf, i8 0)
-  %k4 = call i32 @lml_buf_push_cstr(ptr %key_buf, ptr %opt_fl)
-  %k5 = call i32 @lml_buf_push_u8(ptr %key_buf, i8 0)
-  %has_cpu_p = icmp ne ptr %cpu_opt, null
-  br i1 %has_cpu_p, label %k_push_cpu, label %k_after_cpu
-k_push_cpu:
-  %k6 = call i32 @lml_buf_push_cstr(ptr %key_buf, ptr %cpu_opt)
-  br label %k_after_cpu
-k_after_cpu:
-  %k7 = call i32 @lml_buf_push_u8(ptr %key_buf, i8 0)
-  %k8 = call i32 @lml_buf_push_cstr(ptr %key_buf, ptr %lto_s)
-  %k9 = call i32 @lml_buf_push_u8(ptr %key_buf, i8 0)
-  br i1 %has_pp, label %k_push_prof, label %k_after_prof
-k_push_prof:
-  %kp = call i32 @lml_buf_push_cstr(ptr %key_buf, ptr %profile_path)
-  br label %k_after_prof
-k_after_prof:
-  %kp0 = call i32 @lml_buf_push_u8(ptr %key_buf, i8 0)
-  %k10 = call i32 @lml_buf_push_cstr(ptr %key_buf, ptr %clang_ver)
+  %profile_data = load ptr, ptr %profile_hash
+  %k0 = call i32 @stamp_push_line(ptr %key_buf, ptr @s_stamp_hdr)
+  %k1 = call i32 @stamp_push_line(ptr %key_buf, ptr %src)
+  %k2 = call i32 @stamp_push_line(ptr %key_buf, ptr %target_triple)
+  %k3 = call i32 @stamp_push_line(ptr %key_buf, ptr %opt_fl)
+  %k4 = call i32 @stamp_push_line(ptr %key_buf, ptr %cpu_opt)
+  %k5 = call i32 @stamp_push_line(ptr %key_buf, ptr %lto_s)
+  %k6 = call i32 @stamp_push_line(ptr %key_buf, ptr %profile_path)
+  %k7 = call i32 @stamp_push_line(ptr %key_buf, ptr %profile_data)
+  %k8 = call i32 @stamp_push_line(ptr %key_buf, ptr %clang_ver)
+  %k9 = call i32 @append_file_hash(ptr %key_buf, ptr %src)
+  %ok_k1 = and i32 %k0, %k1
+  %ok_k2 = and i32 %ok_k1, %k2
+  %ok_k3 = and i32 %ok_k2, %k3
+  %ok_k4 = and i32 %ok_k3, %k4
+  %ok_k5 = and i32 %ok_k4, %k5
+  %ok_k6 = and i32 %ok_k5, %k6
+  %ok_k7 = and i32 %ok_k6, %k7
+  %ok_k8 = and i32 %ok_k7, %k8
+  %ok_k9 = and i32 %ok_k8, %k9
+  %check1 = icmp ne i32 %ok_k9, 0
+  br i1 %check1, label %scan_loop_ok1, label %fail_key
+scan_loop_ok1:
   %kdp = getelementptr %struct.LmlByteBuf, ptr %key_buf, i64 0, i32 0
   %klp = getelementptr %struct.LmlByteBuf, ptr %key_buf, i64 0, i32 1
   %kdata = load ptr, ptr %kdp, align 8
@@ -1562,17 +1811,28 @@ k_after_prof:
   %p1 = call i32 @lml_buf_push_cstr(ptr %name_buf, ptr %san)
   %p2 = call i32 @lml_buf_push_cstr(ptr %name_buf, ptr @m_us)
   %p3 = call i32 @lml_buf_push_u64_hex16(ptr %name_buf, i64 %hval)
+  %ok_p2 = and i32 %p1, %p2
+  %ok_p3 = and i32 %ok_p2, %p3
+  %check2 = icmp ne i32 %ok_p3, 0
+  br i1 %check2, label %scan_loop_ok2, label %fail_name
+scan_loop_ok2:
   %obj_ext = select i1 %is_dbg, ptr @s_ext_o, ptr @s_ext_bc
   %p4 = call i32 @lml_buf_push_cstr(ptr %name_buf, ptr %obj_ext)
+  %check3 = icmp ne i32 %p4, 0
+  br i1 %check3, label %scan_loop_ok3, label %fail_name
+scan_loop_ok3:
   %ndp = getelementptr %struct.LmlByteBuf, ptr %name_buf, i64 0, i32 0
   %nstr = load ptr, ptr %ndp, align 8
   %cp_rel = call i32 @lml_str_copy(ptr %rel_bc, i32 256, ptr %nstr)
   call void @lml_buf_free(ptr %name_buf)
-  %j_bc = call i32 @cli_path_join(ptr %obj_dir, ptr %rel_bc, ptr %bc_path, i32 1024)
+  %j_bc = call i32 @confined_file(ptr %obj_dir, ptr %rel_bc, ptr %bc_path, i32 1024)
   %j_bc_ok = icmp ne i32 %j_bc, 0
   br i1 %j_bc_ok, label %push_bc, label %fail_scan
 push_bc:
   %ps = call i32 @cli_slist_push(ptr %out_bcs, ptr %bc_path)
+  %check4 = icmp ne i32 %ps, 0
+  br i1 %check4, label %push_bc_ok4, label %fail_scan
+push_bc_ok4:
   %force = icmp ne i32 %rebuild, 0
   br i1 %force, label %queue_cc, label %chk_mtime
 chk_mtime:
@@ -1589,11 +1849,33 @@ chk_mtime:
   %skip = and i1 %hb, %fsp
   br i1 %skip, label %scan_next, label %queue_cc
 queue_cc:
+  %temp_ok = call i32 @make_build_temp_path(ptr %bc_path, ptr @s_tmp_dot, i32 %pid, i32 %i, i32 0, ptr %tmp_path, i32 1024)
+  %temp_ready = icmp ne i32 %temp_ok, 0
+  br i1 %temp_ready, label %reserve_object, label %fail_scan
+reserve_object:
+  ; Claim the temporary leaf exclusively. Only claimed files enter cleanup.
+  %claim = call i32 @cli_write_file_excl(ptr %tmp_path, ptr @s_dot, i32 0)
+  %claimed = icmp ne i32 %claim, 0
+  br i1 %claimed, label %enqueue, label %fail_scan
+enqueue:
+  %qt = call i32 @cli_slist_push(ptr %temps, ptr %tmp_path)
+  %tracked = icmp ne i32 %qt, 0
+  br i1 %tracked, label %queue_job, label %untracked
+untracked:
+  %discard = call i32 @cli_delete_file(ptr %tmp_path)
+  br label %fail_scan
+queue_job:
   %qs = call i32 @cli_slist_push(ptr %todo_srcs, ptr %src)
   %qb = call i32 @cli_slist_push(ptr %todo_bcs, ptr %bc_path)
   %q_ok = and i32 %qs, %qb
   %q_good = icmp ne i32 %q_ok, 0
   br i1 %q_good, label %scan_next, label %fail_scan
+fail_key:
+  call void @lml_buf_free(ptr %key_buf)
+  br label %fail_scan
+fail_name:
+  call void @lml_buf_free(ptr %name_buf)
+  br label %fail_scan
 fail_scan:
   call void @cli_err(ptr @m_err_cc)
   call void @cli_err(ptr %src)
@@ -1628,19 +1910,30 @@ choose_exec:
 ser_loop:
   %si = phi i32 [ 0, %choose_exec ], [ %si1, %ser_next ]
   %ssrc = call ptr @cli_slist_get(ptr %todo_srcs, i32 %si)
-  %sbc = call ptr @cli_slist_get(ptr %todo_bcs, i32 %si)
+  %sbc = call ptr @cli_slist_get(ptr %temps, i32 %si)
   call void @cli_out(ptr @m_cc_pfx)
   call void @cli_out(ptr %ssrc)
   call void @cli_out(ptr @m_nl)
   call void @cli_slist_init(ptr %argv)
-  call void @push_cc_argv(ptr %argv, ptr %clang_exe, ptr %target_triple, ptr %target_arch, ptr %cpu_opt, ptr %opt_fl, i32 %is_dbg_i, i32 %lto_thin, ptr %profile_path, ptr %ssrc, ptr %sbc)
+  %arg1 = call i32 @push_cc_argv(ptr %argv, ptr %clang_exe, ptr %target_triple, ptr %target_arch, ptr %cpu_opt, ptr %opt_fl, i32 %is_dbg_i, i32 %lto_thin, ptr %profile_path, ptr %ssrc, ptr %sbc)
+  %check5 = icmp ne i32 %arg1, 0
+  br i1 %check5, label %ser_loop_ok5, label %ser_args_fail
+ser_loop_ok5:
   %rp = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
   call void @cli_slist_free(ptr %argv)
   %ecv = load i32, ptr %ec, align 4
   %ok1 = icmp ne i32 %rp, 0
   %ok2 = icmp eq i32 %ecv, 0
   %ok = and i1 %ok1, %ok2
-  br i1 %ok, label %ser_next, label %ser_fail
+  br i1 %ok, label %publish_serial, label %ser_fail
+publish_serial:
+  %dest = call ptr @cli_slist_get(ptr %todo_bcs, i32 %si)
+  %moved = call i32 @cli_move_file_replace(ptr %sbc, ptr %dest)
+  %published = icmp ne i32 %moved, 0
+  br i1 %published, label %ser_next, label %ser_fail
+ser_args_fail:
+  call void @cli_slist_free(ptr %argv)
+  br label %ser_fail
 ser_fail:
   call void @cli_err(ptr @m_err_cc)
   call void @cli_err(ptr %ssrc)
@@ -1697,12 +1990,15 @@ find_slot_next:
 
 spawn_in_slot:
   %psrc = call ptr @cli_slist_get(ptr %todo_srcs, i32 %next_k)
-  %pbc = call ptr @cli_slist_get(ptr %todo_bcs, i32 %next_k)
+  %pbc = call ptr @cli_slist_get(ptr %temps, i32 %next_k)
   call void @cli_out(ptr @m_cc_pfx)
   call void @cli_out(ptr %psrc)
   call void @cli_out(ptr @m_nl)
   call void @cli_slist_init(ptr %argv)
-  call void @push_cc_argv(ptr %argv, ptr %clang_exe, ptr %target_triple, ptr %target_arch, ptr %cpu_opt, ptr %opt_fl, i32 %is_dbg_i, i32 %lto_thin, ptr %profile_path, ptr %psrc, ptr %pbc)
+  %arg2 = call i32 @push_cc_argv(ptr %argv, ptr %clang_exe, ptr %target_triple, ptr %target_arch, ptr %cpu_opt, ptr %opt_fl, i32 %is_dbg_i, i32 %lto_thin, ptr %profile_path, ptr %psrc, ptr %pbc)
+  %check6 = icmp ne i32 %arg2, 0
+  br i1 %check6, label %spawn_in_slot_ok6, label %spawn_args_fail
+spawn_in_slot_ok6:
   %cpid = call i64 @cli_spawn_argv(ptr %argv, ptr null)
   call void @cli_slist_free(ptr %argv)
   %sp_ok_p = icmp sgt i64 %cpid, 0
@@ -1714,6 +2010,9 @@ spawn_ok:
   %nk1 = add i32 %next_k, 1
   %rn1 = add i32 %running, 1
   br label %par_iter_done
+spawn_args_fail:
+  call void @cli_slist_free(ptr %argv)
+  br label %spawn_err
 spawn_err:
   call void @cli_err(ptr @m_err_cc)
   call void @cli_err(ptr %psrc)
@@ -1725,7 +2024,38 @@ do_wait:
   %w_ok = icmp sgt i64 %wpid, 0
   br i1 %w_ok, label %match_slot, label %wait_err
 wait_err:
-  br label %par_finish_fail
+  ; wait_any is the portable wait primitive. Retry once per outstanding
+  ; slot, matching returned PIDs so unrelated children don't count.
+  call void @cli_err(ptr @m_err_wait)
+  br label %drain
+drain:
+  %left = phi i32 [ %running, %wait_err ], [ %remaining, %drain_next ]
+  %tries = phi i32 [ %running, %wait_err ], [ %budget, %drain_next ]
+  %child = call i64 @cli_wait_any(ptr %ec)
+  %got = icmp sgt i64 %child, 0
+  br i1 %got, label %drain_find, label %drain_next
+drain_find:
+  %di = phi i32 [ 0, %drain ], [ %di1, %drain_miss ]
+  %dpid = getelementptr i64, ptr %slot_pid, i32 %di
+  %active = load i64, ptr %dpid
+  %match = icmp eq i64 %child, %active
+  br i1 %match, label %drain_hit, label %drain_miss
+drain_miss:
+  %di1 = add i32 %di, 1
+  %again = icmp slt i32 %di1, %eff_jobs
+  br i1 %again, label %drain_find, label %drain_next
+drain_hit:
+  store i64 0, ptr %dpid
+  br label %drain_next
+drain_next:
+  %hit = phi i32 [ 1, %drain_hit ], [ 0, %drain_miss ], [ 0, %drain ]
+  %remaining = sub i32 %left, %hit
+  %spent = sub i32 %hit, 1
+  %budget = add i32 %tries, %spent
+  %more_left = icmp sgt i32 %remaining, 0
+  %retry = icmp sgt i32 %budget, 0
+  %keep = and i1 %more_left, %retry
+  br i1 %keep, label %drain, label %ret0_free
 match_slot:
   %ms = phi i32 [ 0, %do_wait ], [ %ms1, %match_slot_next ]
   %ms64 = zext i32 %ms to i64
@@ -1744,7 +2074,13 @@ reap_slot:
   %rn_dec = sub i32 %running, 1
   %wec = load i32, ptr %ec, align 4
   %wec_ok = icmp eq i32 %wec, 0
-  br i1 %wec_ok, label %par_iter_done, label %reap_fail
+  br i1 %wec_ok, label %publish_parallel, label %reap_fail
+publish_parallel:
+  %from = call ptr @cli_slist_get(ptr %temps, i32 %midx)
+  %to = call ptr @cli_slist_get(ptr %todo_bcs, i32 %midx)
+  %mv = call i32 @cli_move_file_replace(ptr %from, ptr %to)
+  %mv_ok = icmp ne i32 %mv, 0
+  br i1 %mv_ok, label %par_iter_done, label %reap_fail
 reap_fail:
   %fsrc = call ptr @cli_slist_get(ptr %todo_srcs, i32 %midx)
   call void @cli_err(ptr @m_err_cc)
@@ -1753,36 +2089,126 @@ reap_fail:
   br label %par_iter_done
 
 par_iter_done:
-  %next_k_n = phi i32 [ %nk1, %spawn_ok ], [ %next_k, %spawn_err ], [ %next_k, %match_slot_next ], [ %next_k, %reap_slot ], [ %next_k, %reap_fail ]
-  %running_n = phi i32 [ %rn1, %spawn_ok ], [ %running, %spawn_err ], [ %running, %match_slot_next ], [ %rn_dec, %reap_slot ], [ %rn_dec, %reap_fail ]
-  %failed_n = phi i32 [ %failed, %spawn_ok ], [ 1, %spawn_err ], [ %failed, %match_slot_next ], [ %failed, %reap_slot ], [ 1, %reap_fail ]
+  %next_k_n = phi i32 [ %nk1, %spawn_ok ], [ %next_k, %spawn_err ], [ %next_k, %match_slot_next ], [ %next_k, %publish_parallel ], [ %next_k, %reap_fail ]
+  %running_n = phi i32 [ %rn1, %spawn_ok ], [ %running, %spawn_err ], [ %running, %match_slot_next ], [ %rn_dec, %publish_parallel ], [ %rn_dec, %reap_fail ]
+  %failed_n = phi i32 [ %failed, %spawn_ok ], [ 1, %spawn_err ], [ %failed, %match_slot_next ], [ %failed, %publish_parallel ], [ 1, %reap_fail ]
   br label %par_loop
 
 par_finish:
   %par_ok = icmp eq i32 %failed, 0
   br i1 %par_ok, label %ret1_free, label %ret0_free
-par_finish_fail:
-  br label %ret0_free
-
 ret1_free:
-  call void @cli_slist_free(ptr %todo_bcs)
-  call void @cli_slist_free(ptr %todo_srcs)
-  ret i32 1
+  br label %cleanup
 ret0_free:
+  %lenp = getelementptr %struct.LmlStrList, ptr %temps, i64 0, i32 1
+  %len = load i32, ptr %lenp
+  br label %clean_loop
+clean_loop:
+  %n = phi i32 [ %len, %ret0_free ], [ %prev, %clean_file ]
+  %done = icmp eq i32 %n, 0
+  br i1 %done, label %cleanup, label %clean_file
+clean_file:
+  %prev = sub i32 %n, 1
+  %path = call ptr @cli_slist_get(ptr %temps, i32 %prev)
+  %del = call i32 @cli_delete_file(ptr %path)
+  br label %clean_loop
+cleanup:
+  %success = phi i32 [ 1, %ret1_free ], [ 0, %clean_loop ]
+  call void @lml_buf_free(ptr %profile_hash)
+  call void @cli_slist_free(ptr %temps)
   call void @cli_slist_free(ptr %todo_bcs)
   call void @cli_slist_free(ptr %todo_srcs)
-  ret i32 0
+  ret i32 %success
 }
 
-; Invokes llvm-readobj / otool / llvm-objdump via cli_run_argv; FAIL-CLOSED on spawn error or non-zero exit.
+; Both supported Linux ABIs use little-endian ELF64. Verify the entry is
+; backed by file bytes in an executable PT_LOAD. Bound the complete table
+; before indexing, and reject PT_INTERP even if the report omits a segment.
+define internal i1 @valid_elf_entry(ptr %bytes) nounwind {
+entry:
+  %lp = getelementptr %struct.LmlByteBuf, ptr %bytes, i64 0, i32 1
+  %len = load i32, ptr %lp
+  %size = zext i32 %len to i64
+  %header_ok = icmp sge i32 %len, 64
+  br i1 %header_ok, label %header, label %fail
+header:
+  %data = load ptr, ptr %bytes
+  %entry_ptr = getelementptr i8, ptr %data, i64 24
+  %offset_ptr = getelementptr i8, ptr %data, i64 32
+  %stride_ptr = getelementptr i8, ptr %data, i64 54
+  %count_ptr = getelementptr i8, ptr %data, i64 56
+  %addr = load i64, ptr %entry_ptr, align 1
+  %offset = load i64, ptr %offset_ptr, align 1
+  %stride = load i16, ptr %stride_ptr, align 1
+  %count16 = load i16, ptr %count_ptr, align 1
+  %count = zext i16 %count16 to i64
+  %table_size = mul i64 %count, 56
+  %has_entry = icmp ne i64 %addr, 0
+  %stride_ok = icmp eq i16 %stride, 56
+  %start_ok = icmp ult i64 %offset, %size
+  %available = sub i64 %size, %offset
+  %fits = icmp ule i64 %table_size, %available
+  %range = and i1 %start_ok, %fits
+  %layout = and i1 %stride_ok, %has_entry
+  %valid = and i1 %range, %layout
+  br i1 %valid, label %loop, label %fail
+loop:
+  %pos = phi i64 [ 0, %header ], [ %next, %segment ]
+  %found = phi i1 [ false, %header ], [ %hit, %segment ]
+  %done = icmp eq i64 %pos, %table_size
+  br i1 %done, label %finish, label %read
+read:
+  %start = add i64 %offset, %pos
+  %ph = getelementptr i8, ptr %data, i64 %start
+  %type = load i32, ptr %ph, align 1
+  %interp = icmp eq i32 %type, 3
+  br i1 %interp, label %fail, label %segment
+segment:
+  %fp = getelementptr i8, ptr %ph, i64 4
+  %op = getelementptr i8, ptr %ph, i64 8
+  %vp = getelementptr i8, ptr %ph, i64 16
+  %sp = getelementptr i8, ptr %ph, i64 32
+  %mp = getelementptr i8, ptr %ph, i64 40
+  %flags = load i32, ptr %fp, align 1
+  %off = load i64, ptr %op, align 1
+  %va = load i64, ptr %vp, align 1
+  %filesz = load i64, ptr %sp, align 1
+  %memsz = load i64, ptr %mp, align 1
+  %loadable = icmp eq i32 %type, 1
+  %executable = trunc i32 %flags to i1
+  %code = and i1 %loadable, %executable
+  %delta = sub i64 %addr, %va
+  %inside = icmp ult i64 %delta, %filesz
+  %mapped = icmp ule i64 %filesz, %memsz
+  %in_code = and i1 %inside, %code
+  %off_ok = icmp ult i64 %off, %size
+  %remaining = sub i64 %size, %off
+  %size_ok = icmp ule i64 %filesz, %remaining
+  %on_disk = and i1 %off_ok, %size_ok
+  %backed = and i1 %on_disk, %mapped
+  %match = and i1 %in_code, %backed
+  %hit = or i1 %found, %match
+  %next = add i64 %pos, 56
+  br label %loop
+finish:
+  ret i1 %found
+fail:
+  ret i1 false
+}
+
+; Parse stdout only. A checker diagnostic must never stand in for a report.
 define internal i32 @verify_zero_crt(ptr %checker_exe, i32 %use_objdump_mac, ptr %bin_path, i32 %os_kind, i32 %has_libs) nounwind {
 entry:
   %argv = alloca %struct.LmlStrList, align 8
+  %image = alloca %struct.LmlByteBuf, align 8
   %cap = alloca %struct.LmlByteBuf, align 8
   %ec = alloca i32, align 4
   call void @cli_slist_init(ptr %argv)
   call void @lml_buf_init(ptr %cap)
   %a0 = call i32 @cli_slist_push(ptr %argv, ptr %checker_exe)
+  %check1 = icmp ne i32 %a0, 0
+  br i1 %check1, label %entry_ok1, label %fail_args
+entry_ok1:
   %is_l = icmp eq i32 %os_kind, 1
   %is_m = icmp eq i32 %os_kind, 2
   br i1 %is_l, label %push_elf, label %chk_m
@@ -1790,29 +2216,44 @@ chk_m:
   br i1 %is_m, label %push_mac, label %push_win
 push_win:
   %aw = call i32 @cli_slist_push(ptr %argv, ptr @av_ro_coff)
-  br label %push_bin
+  %check2 = icmp ne i32 %aw, 0
+  br i1 %check2, label %push_bin, label %fail_args
 push_elf:
+  %fh = call i32 @cli_slist_push(ptr %argv, ptr @av_ro_file)
+  %ph = call i32 @cli_slist_push(ptr %argv, ptr @av_ro_program)
   %ae = call i32 @cli_slist_push(ptr %argv, ptr @av_ro_need)
-  br label %push_bin
+  %ok_ph = and i32 %fh, %ph
+  %ok_ae = and i32 %ok_ph, %ae
+  %check3 = icmp ne i32 %ok_ae, 0
+  br i1 %check3, label %push_bin, label %fail_args
 push_mac:
   %is_od = icmp ne i32 %use_objdump_mac, 0
   br i1 %is_od, label %push_od, label %push_ot
 push_ot:
   %ao = call i32 @cli_slist_push(ptr %argv, ptr @av_otool_L)
-  br label %push_bin
+  %check4 = icmp ne i32 %ao, 0
+  br i1 %check4, label %push_bin, label %fail_args
 push_od:
   %ad1 = call i32 @cli_slist_push(ptr %argv, ptr @av_od_macho)
   %ad2 = call i32 @cli_slist_push(ptr %argv, ptr @av_od_dylib)
-  br label %push_bin
+  %ok_ad2 = and i32 %ad1, %ad2
+  %check5 = icmp ne i32 %ok_ad2, 0
+  br i1 %check5, label %push_bin, label %fail_args
 push_bin:
   %ab = call i32 @cli_slist_push(ptr %argv, ptr %bin_path)
-  %rp = call i32 @cli_run_argv(ptr %argv, ptr null, ptr %cap, ptr %ec)
+  %check6 = icmp ne i32 %ab, 0
+  br i1 %check6, label %push_bin_ok6, label %fail_args
+push_bin_ok6:
+  %rp = call i32 @cli_run_argv_stdout(ptr %argv, ptr null, ptr %cap, ptr %ec)
   call void @cli_slist_free(ptr %argv)
   %ecv = load i32, ptr %ec, align 4
   %ok1 = icmp ne i32 %rp, 0
   %ok2 = icmp eq i32 %ecv, 0
   %ok = and i1 %ok1, %ok2
   br i1 %ok, label %parse_out, label %fail_run
+fail_args:
+  call void @cli_slist_free(ptr %argv)
+  br label %fail_run
 fail_run:
   call void @cli_err(ptr @m_err_crt_run)
   call void @cli_err(ptr %checker_exe)
@@ -1825,6 +2266,32 @@ parse_out:
   %data = load ptr, ptr %dp, align 8
   %len = load i32, ptr %lp, align 4
   %res = call i32 @cli_verify_zero_crt_output(ptr %data, i32 %len, i32 %os_kind, i32 %has_libs, i32 0)
+  %parsed = icmp ne i32 %res, 0
+  %check_headers = and i1 %parsed, %is_l
+  br i1 %check_headers, label %elf_headers, label %finish
+elf_headers:
+  %fmt = call i32 @lml_str_find(ptr %data, ptr @s_elf_fmt)
+  %typ = call i32 @lml_str_find(ptr %data, ptr @s_elf_type)
+  %phdr = call i32 @lml_str_find(ptr %data, ptr @s_elf_ph)
+  %load = call i32 @lml_str_find(ptr %data, ptr @s_elf_load)
+  %file_fields = or i32 %fmt, %typ
+  %program_fields = or i32 %phdr, %load
+  %all_fields = or i32 %file_fields, %program_fields
+  %complete = icmp sge i32 %all_fields, 0
+  br i1 %complete, label %read_elf, label %bad_elf
+read_elf:
+  call void @lml_buf_init(ptr %image)
+  %rd = call i32 @cli_read_file(ptr %bin_path, ptr %image)
+  %read_ok = icmp ne i32 %rd, 0
+  %valid_entry = call i1 @valid_elf_entry(ptr %image)
+  call void @lml_buf_free(ptr %image)
+  %valid = and i1 %read_ok, %valid_entry
+  br i1 %valid, label %finish, label %bad_elf
+bad_elf:
+  call void @cli_err(ptr @m_bad_elf)
+  call void @lml_buf_free(ptr %cap)
+  ret i32 0
+finish:
   call void @lml_buf_free(ptr %cap)
   ret i32 %res
 }
@@ -1853,7 +2320,60 @@ ret1:
   ret i32 1
 }
 
-; Builds a unique build temp path: "<base_path><mid_sfx><pid>.<seq>[.exe]". Returns 1 on ok, 0 on OOM/overflow.
+; Check each directory before using it as a confinement root.
+define internal i32 @confined_dir(ptr %dir, ptr %rel, ptr %out, i32 %cap) nounwind {
+entry:
+  %joined = call i32 @cli_join_confined(ptr %dir, ptr %rel, ptr %out, i32 %cap)
+  %ok = icmp ne i32 %joined, 0
+  br i1 %ok, label %check, label %fail
+check:
+  %kind = call i32 @cli_path_kind_nofollow(ptr %out)
+  %missing = icmp eq i32 %kind, 0
+  %directory = icmp eq i32 %kind, 2
+  %valid = or i1 %missing, %directory
+  %result = zext i1 %valid to i32
+  ret i32 %result
+fail:
+  ret i32 0
+}
+
+; Only absent or regular files are valid generated file destinations.
+define internal i32 @confined_file(ptr %dir, ptr %rel, ptr %out, i32 %cap) nounwind {
+entry:
+  %joined = call i32 @cli_join_confined(ptr %dir, ptr %rel, ptr %out, i32 %cap)
+  %ok = icmp ne i32 %joined, 0
+  br i1 %ok, label %check, label %fail
+check:
+  %kind = call i32 @cli_path_kind_nofollow(ptr %out)
+  %valid = icmp ult i32 %kind, 2
+  %result = zext i1 %valid to i32
+  ret i32 %result
+fail:
+  ret i32 0
+}
+
+; All generated siblings use the already confined parent and a checked leaf.
+define internal i32 @confined_sibling(ptr %path, ptr %suffix, ptr %out, i1 %fresh) nounwind {
+entry:
+  %dir = alloca [1024 x i8], align 1
+  %leaf = alloca [1088 x i8], align 1
+  call void @cli_path_dirname(ptr %path, ptr %dir, i32 1024)
+  call void @cli_path_basename(ptr %path, ptr %leaf, i32 1088)
+  %n = call i32 @lml_str_append(ptr %leaf, i32 1088, ptr %suffix)
+  %ok = call i32 @confined_file(ptr %dir, ptr %leaf, ptr %out, i32 1024)
+  %valid = icmp ne i32 %ok, 0
+  %check = and i1 %valid, %fresh
+  br i1 %check, label %absent, label %done
+absent:
+  %kind = call i32 @cli_path_kind_nofollow(ptr %out)
+  %free = icmp eq i32 %kind, 0
+  %result = zext i1 %free to i32
+  ret i32 %result
+done:
+  ret i32 %ok
+}
+
+; Construct an unused sibling named <base><suffix><pid>.<seq>[.exe].
 define internal i32 @make_build_temp_path(ptr %base_path, ptr %mid_sfx, i32 %pid, i32 %seq, i32 %add_exe, ptr %out_buf, i32 %cap) nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
@@ -1861,15 +2381,13 @@ entry:
   br i1 %cap_ok, label %build, label %ret0
 build:
   call void @lml_buf_init(ptr %buf)
-  %a1 = call i32 @lml_buf_push_cstr(ptr %buf, ptr %base_path)
   %a2 = call i32 @lml_buf_push_cstr(ptr %buf, ptr %mid_sfx)
   %a3 = call i32 @lml_buf_push_u32_dec(ptr %buf, i32 %pid)
   %a4 = call i32 @lml_buf_push_cstr(ptr %buf, ptr @s_dot)
   %a5 = call i32 @lml_buf_push_u32_dec(ptr %buf, i32 %seq)
-  %b1 = and i32 %a1, %a2
-  %b2 = and i32 %a3, %a4
-  %b3 = and i32 %b1, %b2
-  %ok0 = and i32 %b3, %a5
+  %b1 = and i32 %a2, %a3
+  %b2 = and i32 %a4, %a5
+  %ok0 = and i32 %b1, %b2
   %want_exe = icmp ne i32 %add_exe, 0
   br i1 %want_exe, label %push_exe, label %chk_ok
 push_exe:
@@ -1890,13 +2408,69 @@ chk_fit:
   %can = and i1 %nn, %fits
   br i1 %can, label %copy_it, label %fail_free
 copy_it:
-  %cp = call i32 @lml_str_copy(ptr %out_buf, i32 %cap, ptr %ds)
+  %cp = call i32 @confined_sibling(ptr %base_path, ptr %ds, ptr %out_buf, i1 true)
   call void @lml_buf_free(ptr %buf)
-  ret i32 1
+  ret i32 %cp
 fail_free:
   call void @lml_buf_free(ptr %buf)
   br label %ret0
 ret0:
+  ret i32 0
+}
+
+; Clang accepts model+crc+nofp. LLVM backends take model and +crc,-fp
+; separately. The CPU validator bounds input to 63 bytes.
+define internal i32 @push_lto_cpu(ptr %argv, ptr %arch, ptr %cpu, ptr %model_flag, ptr %attr_flag) nounwind {
+entry:
+  %model = alloca [64 x i8], align 1
+  %attrs = alloca [128 x i8], align 1
+  %arm = call i32 @lml_str_eq_icase(ptr %arch, ptr @s_arch_arm64)
+  %is_arm = icmp ne i32 %arm, 0
+  %pos = call i32 @lml_str_find(ptr %cpu, ptr @s_plus)
+  %has = icmp sge i32 %pos, 0
+  %split = and i1 %is_arm, %has
+  br i1 %split, label %separate, label %plain
+plain:
+  %result = call i32 @push_prefixed_arg(ptr %argv, ptr %model_flag, ptr %cpu)
+  ret i32 %result
+separate:
+  %cap = add i32 %pos, 1
+  %copied = call i32 @lml_str_copy(ptr %model, i32 %cap, ptr %cpu)
+  %p = call i32 @push_prefixed_arg(ptr %argv, ptr %model_flag, ptr %model)
+  %ok = icmp ne i32 %p, 0
+  %first = getelementptr i8, ptr %cpu, i32 %cap
+  br i1 %ok, label %feature, label %fail
+feature:
+  %start = phi ptr [ %first, %separate ], [ %next, %comma ]
+  %dst = phi ptr [ %attrs, %separate ], [ %after_comma, %comma ]
+  %no = call i32 @lml_str_starts_with(ptr %start, ptr @s_no)
+  %neg = icmp ne i32 %no, 0
+  %sign = select i1 %neg, i8 45, i8 43
+  store i8 %sign, ptr %dst
+  %skip = select i1 %neg, i32 2, i32 0
+  %src0 = getelementptr i8, ptr %start, i32 %skip
+  %dst0 = getelementptr i8, ptr %dst, i64 1
+  br label %copy
+copy:
+  %src = phi ptr [ %src0, %feature ], [ %next, %advance ]
+  %out = phi ptr [ %dst0, %feature ], [ %inc, %advance ]
+  %c = load i8, ptr %src
+  %next = getelementptr i8, ptr %src, i64 1
+  %inc = getelementptr i8, ptr %out, i64 1
+  switch i8 %c, label %advance [ i8 0, label %finish
+                                  i8 43, label %comma ]
+advance:
+  store i8 %c, ptr %out
+  br label %copy
+comma:
+  store i8 44, ptr %out
+  %after_comma = getelementptr i8, ptr %out, i64 1
+  br label %feature
+finish:
+  store i8 0, ptr %out
+  %a = call i32 @push_prefixed_arg(ptr %argv, ptr %attr_flag, ptr %attrs)
+  ret i32 %a
+fail:
   ret i32 0
 }
 
@@ -1939,18 +2513,27 @@ find_ll:
   %has_ll = icmp ne i32 %fll, 0
   br i1 %has_ll, label %run_llvm_link, label %push_linker_exe
 run_llvm_link:
-  %cb1 = call i32 @lml_str_copy(ptr %comb_bc, i32 1088, ptr %out_path)
-  %cb2 = call i32 @lml_str_append(ptr %comb_bc, i32 1088, ptr @s_comb_bc)
-  %co1 = call i32 @lml_str_copy(ptr %comb_o, i32 1088, ptr %out_path)
-  %co2 = call i32 @lml_str_append(ptr %comb_o, i32 1088, ptr @s_comb_o)
+  %cb = call i32 @confined_sibling(ptr %out_path, ptr @s_comb_bc, ptr %comb_bc, i1 true)
+  %co = call i32 @confined_sibling(ptr %out_path, ptr @s_comb_o, ptr %comb_o, i1 true)
+  %confined = and i32 %cb, %co
+  %ready = icmp ne i32 %confined, 0
+  br i1 %ready, label %ll_args, label %fail
+ll_args:
+  store i32 1, ptr %mac_used_comb
   %ll0 = call i32 @cli_slist_push(ptr %argv, ptr %ll_exe)
   %ll1 = call i32 @cli_slist_push(ptr %argv, ptr @av_o)
   %ll2 = call i32 @cli_slist_push(ptr %argv, ptr %comb_bc)
-  br label %ll_bloop
+  %ok_ll1 = and i32 %ll0, %ll1
+  %ok_ll2 = and i32 %ok_ll1, %ll2
+  %check1 = icmp ne i32 %ok_ll2, 0
+  br i1 %check1, label %ll_bloop, label %args_fail
 ll_bloop:
-  %lbi = phi i32 [ 0, %run_llvm_link ], [ %lbi1, %ll_bloop ]
+  %lbi = phi i32 [ 0, %ll_args ], [ %lbi1, %ll_bloop_ok2 ]
   %lbp = call ptr @cli_slist_get(ptr %bcs, i32 %lbi)
   %lb_p = call i32 @cli_slist_push(ptr %argv, ptr %lbp)
+  %check2 = icmp ne i32 %lb_p, 0
+  br i1 %check2, label %ll_bloop_ok2, label %args_fail
+ll_bloop_ok2:
   %lbi1 = add i32 %lbi, 1
   %lb_more = icmp slt i32 %lbi1, %m_bcnt
   br i1 %lb_more, label %ll_bloop, label %ll_exec
@@ -1976,15 +2559,29 @@ run_comb_cc:
   %cc0 = call i32 @cli_slist_push(ptr %argv, ptr %lld_exe)
   %cc1 = call i32 @cli_slist_push(ptr %argv, ptr @av_target)
   %cc2 = call i32 @cli_slist_push(ptr %argv, ptr %target_triple)
-  call void @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt)
+  %arg1 = call i32 @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt)
   %cc3 = call i32 @cli_slist_push(ptr %argv, ptr %mc_of)
-  call void @push_prefixed_arg(ptr %argv, ptr @av_prof_use, ptr %profile_path)
+  %arg2 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_prof_use, ptr %profile_path)
   %cc4 = call i32 @cli_slist_push(ptr %argv, ptr @av_nosp)
   %cc5 = call i32 @cli_slist_push(ptr %argv, ptr @av_wno)
   %cc6 = call i32 @cli_slist_push(ptr %argv, ptr @av_c)
   %cc7 = call i32 @cli_slist_push(ptr %argv, ptr %comb_bc)
   %cc8 = call i32 @cli_slist_push(ptr %argv, ptr @av_o)
   %cc9 = call i32 @cli_slist_push(ptr %argv, ptr %comb_o)
+  %ok_cc1 = and i32 %cc0, %cc1
+  %ok_cc2 = and i32 %ok_cc1, %cc2
+  %ok_arg1 = and i32 %ok_cc2, %arg1
+  %ok_cc3 = and i32 %ok_arg1, %cc3
+  %ok_arg2 = and i32 %ok_cc3, %arg2
+  %ok_cc4 = and i32 %ok_arg2, %cc4
+  %ok_cc5 = and i32 %ok_cc4, %cc5
+  %ok_cc6 = and i32 %ok_cc5, %cc6
+  %ok_cc7 = and i32 %ok_cc6, %cc7
+  %ok_cc8 = and i32 %ok_cc7, %cc8
+  %ok_cc9 = and i32 %ok_cc8, %cc9
+  %check3 = icmp ne i32 %ok_cc9, 0
+  br i1 %check3, label %run_comb_cc_ok3, label %args_fail
+run_comb_cc_ok3:
   %rp_cc = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
   call void @cli_slist_free(ptr %argv)
   call void @cli_slist_init(ptr %argv)
@@ -2003,6 +2600,9 @@ mac_comb_ready:
 
 push_linker_exe:
   %a0 = call i32 @cli_slist_push(ptr %argv, ptr %lld_exe)
+  %check4 = icmp ne i32 %a0, 0
+  br i1 %check4, label %push_linker_exe_ok4, label %args_fail
+push_linker_exe_ok4:
   br i1 %is_l, label %elf_dispatch, label %chk_mac_fl
 chk_mac_fl:
   br i1 %is_m, label %mac_flags, label %win_flags
@@ -2012,71 +2612,109 @@ elf_dispatch:
   br i1 %is_elf_lld, label %elf_flags, label %elf_clang_flags
 
 elf_flags:
+  %fatal = call i32 @cli_slist_push(ptr %argv, ptr @av_fatal)
   %ef1 = call i32 @cli_slist_push(ptr %argv, ptr @av_static)
+  %ok_ef1 = and i32 %fatal, %ef1
+  %check5 = icmp ne i32 %ok_ef1, 0
+  br i1 %check5, label %elf_flags_ok5, label %args_fail
+elf_flags_ok5:
   br i1 %is_rel, label %elf_add_opt, label %elf_tail
 elf_add_opt:
   %ef2 = call i32 @cli_slist_push(ptr %argv, ptr @av_gc_sec)
-  %ef3 = call i32 @cli_slist_push(ptr %argv, ptr @av_icf_all)
+  %ef3 = call i32 @cli_slist_push(ptr %argv, ptr @av_icf_safe)
   %ef4 = call i32 @cli_slist_push(ptr %argv, ptr @av_strip_all)
   %ef5 = call i32 @cli_slist_push(ptr %argv, ptr @av_z)
   %ef6 = call i32 @cli_slist_push(ptr %argv, ptr @av_nosep)
   %ef7 = call i32 @cli_slist_push(ptr %argv, ptr @av_bid_none)
+  %ok_ef3 = and i32 %ef2, %ef3
+  %ok_ef4 = and i32 %ok_ef3, %ef4
+  %ok_ef5 = and i32 %ok_ef4, %ef5
+  %ok_ef6 = and i32 %ok_ef5, %ef6
+  %ok_ef7 = and i32 %ok_ef6, %ef7
+  %check6 = icmp ne i32 %ok_ef7, 0
+  br i1 %check6, label %elf_add_opt_ok6, label %args_fail
+elf_add_opt_ok6:
   %el_o3 = icmp eq i32 %opt_mode, 4
   br i1 %el_o3, label %elf_add_lto3, label %elf_chk_lto2
 elf_add_lto3:
   %ef_l3 = call i32 @cli_slist_push(ptr %argv, ptr @av_lto_o3)
-  br label %elf_lto_extra
+  %check7 = icmp ne i32 %ef_l3, 0
+  br i1 %check7, label %elf_lto_extra, label %args_fail
 elf_chk_lto2:
   %el_o2 = icmp eq i32 %opt_mode, 3
   br i1 %el_o2, label %elf_add_lto2, label %elf_chk_lto1
 elf_add_lto2:
   %ef_l2 = call i32 @cli_slist_push(ptr %argv, ptr @av_lto_o2)
-  br label %elf_lto_extra
+  %check8 = icmp ne i32 %ef_l2, 0
+  br i1 %check8, label %elf_lto_extra, label %args_fail
 elf_chk_lto1:
   ; LML-L2: Pass --lto-O1 for opt_mode == 2 (O1)
   %el_o1 = icmp eq i32 %opt_mode, 2
   br i1 %el_o1, label %elf_add_lto1, label %elf_lto_extra
 elf_add_lto1:
   %ef_l1 = call i32 @cli_slist_push(ptr %argv, ptr @av_lto_o1)
-  br label %elf_lto_extra
+  %check9 = icmp ne i32 %ef_l1, 0
+  br i1 %check9, label %elf_lto_extra, label %args_fail
 elf_lto_extra:
   ; Direct ld.lld LTO target CPU, ThinLTO cache dir, and Sample-PGO profile
-  call void @push_prefixed_arg(ptr %argv, ptr @av_po_mcpu, ptr %cpu_opt)
-  call void @push_prefixed_arg(ptr %argv, ptr @av_po_sprof, ptr %profile_path)
+  %arg3 = call i32 @push_lto_cpu(ptr %argv, ptr %target_arch, ptr %cpu_opt, ptr @av_po_mcpu, ptr @av_po_attr)
+  %arg4 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_po_sprof, ptr %profile_path)
+  %ok_arg4 = and i32 %arg3, %arg4
+  %check10 = icmp ne i32 %ok_arg4, 0
+  br i1 %check10, label %elf_lto_extra_ok10, label %args_fail
+elf_lto_extra_ok10:
   br i1 %is_thin, label %elf_add_tcache, label %elf_tail
 elf_add_tcache:
-  call void @push_prefixed_arg(ptr %argv, ptr @av_thin_cache, ptr %thin_cache_dir)
-  br label %elf_tail
+  %arg5 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_thin_cache, ptr %thin_cache_dir)
+  %check11 = icmp ne i32 %arg5, 0
+  br i1 %check11, label %elf_tail, label %args_fail
 elf_tail:
   %ef8 = call i32 @cli_slist_push(ptr %argv, ptr @av_e)
   %ef9 = call i32 @cli_slist_push(ptr %argv, ptr %entry_sym)
   %ef10 = call i32 @cli_slist_push(ptr %argv, ptr @av_o)
   %ef11 = call i32 @cli_slist_push(ptr %argv, ptr %out_path)
-  br label %add_bcs
+  %ok_ef9 = and i32 %ef8, %ef9
+  %ok_ef10 = and i32 %ok_ef9, %ef10
+  %ok_ef11 = and i32 %ok_ef10, %ef11
+  %check12 = icmp ne i32 %ok_ef11, 0
+  br i1 %check12, label %add_bcs, label %args_fail
 
 elf_clang_flags:
+  %fatal_cl = call i32 @cli_slist_push(ptr %argv, ptr @av_wl_fatal)
   %ecf1 = call i32 @cli_slist_push(ptr %argv, ptr @av_target)
   %ecf2 = call i32 @cli_slist_push(ptr %argv, ptr %target_triple)
-  call void @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt)
+  %arg6 = call i32 @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt)
+  %ok_ecf1 = and i32 %fatal_cl, %ecf1
+  %ok_ecf2 = and i32 %ok_ecf1, %ecf2
+  %ok_arg6 = and i32 %ok_ecf2, %arg6
+  %check13 = icmp ne i32 %ok_arg6, 0
+  br i1 %check13, label %elf_clang_flags_ok13, label %args_fail
+elf_clang_flags_ok13:
   %em_kind = and i32 %elf_mode, 3
   %em_lld_bit = and i32 %elf_mode, 4
   %use_flld = icmp ne i32 %em_lld_bit, 0
   br i1 %use_flld, label %elf_cl_add_lld, label %elf_cl_base
 elf_cl_add_lld:
   %ecf_lld = call i32 @cli_slist_push(ptr %argv, ptr @av_fuse_lld)
-  br label %elf_cl_base
+  %check14 = icmp ne i32 %ecf_lld, 0
+  br i1 %check14, label %elf_cl_base, label %args_fail
 elf_cl_base:
   %is_edyn = icmp eq i32 %em_kind, 2
   br i1 %is_edyn, label %elf_cl_lto_chk, label %elf_cl_st_flags
 elf_cl_st_flags:
   %ecs1 = call i32 @cli_slist_push(ptr %argv, ptr @av_nostdlib)
   %ecs2 = call i32 @cli_slist_push(ptr %argv, ptr @av_static)
-  br label %elf_cl_lto_chk
+  %ok_ecs2 = and i32 %ecs1, %ecs2
+  %check15 = icmp ne i32 %ok_ecs2, 0
+  br i1 %check15, label %elf_cl_lto_chk, label %args_fail
 elf_cl_lto_chk:
   br i1 %is_rel, label %elf_cl_add_opt, label %elf_cl_ent_chk
 elf_cl_add_opt:
   %ec_lto_fl = select i1 %is_thin, ptr @av_flto_thin, ptr @av_flto
   %eclto = call i32 @cli_slist_push(ptr %argv, ptr %ec_lto_fl)
+  %check16 = icmp ne i32 %eclto, 0
+  br i1 %check16, label %elf_cl_add_opt_ok16, label %args_fail
+elf_cl_add_opt_ok16:
   %ec_is_o1 = icmp eq i32 %opt_mode, 2
   %ec_is_o2 = icmp eq i32 %opt_mode, 3
   %ec_is_o3 = icmp eq i32 %opt_mode, 4
@@ -2084,24 +2722,40 @@ elf_cl_add_opt:
   %ec_of1 = select i1 %ec_is_o2, ptr @av_O2, ptr %ec_of0
   %ec_of = select i1 %ec_is_o3, ptr @av_O3, ptr %ec_of1
   %ecf4a = call i32 @cli_slist_push(ptr %argv, ptr %ec_of)
-  call void @push_prefixed_arg(ptr %argv, ptr @av_prof_use, ptr %profile_path)
+  %arg7 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_prof_use, ptr %profile_path)
   %ecf4b = call i32 @cli_slist_push(ptr %argv, ptr @av_wl_gc)
   %ecf4c = call i32 @cli_slist_push(ptr %argv, ptr @av_wl_s)
   %ecf4d = call i32 @cli_slist_push(ptr %argv, ptr @av_wl_nosep)
   %ecf4e = call i32 @cli_slist_push(ptr %argv, ptr @av_wl_bid)
+  %ok_arg7 = and i32 %ecf4a, %arg7
+  %ok_ecf4b = and i32 %ok_arg7, %ecf4b
+  %ok_ecf4c = and i32 %ok_ecf4b, %ecf4c
+  %ok_ecf4d = and i32 %ok_ecf4c, %ecf4d
+  %ok_ecf4e = and i32 %ok_ecf4d, %ecf4e
+  %check17 = icmp ne i32 %ok_ecf4e, 0
+  br i1 %check17, label %elf_cl_add_opt_ok17, label %args_fail
+elf_cl_add_opt_ok17:
   br i1 %use_flld, label %elf_cl_lld_opts, label %elf_cl_chk_dyn
 elf_cl_lld_opts:
   %ecf_icf = call i32 @cli_slist_push(ptr %argv, ptr @av_wl_icf)
+  %check18 = icmp ne i32 %ecf_icf, 0
+  br i1 %check18, label %elf_cl_lld_opts_ok18, label %args_fail
+elf_cl_lld_opts_ok18:
   br i1 %is_thin, label %elf_cl_lld_tcache, label %elf_cl_chk_dyn
 elf_cl_lld_tcache:
-  call void @push_prefixed_arg(ptr %argv, ptr @av_wl_thin_cache, ptr %thin_cache_dir)
-  br label %elf_cl_chk_dyn
+  %xl = call i32 @cli_slist_push(ptr %argv, ptr @av_xlinker)
+  %arg8 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_thin_cache, ptr %thin_cache_dir)
+  %ok_arg8 = and i32 %xl, %arg8
+  %check19 = icmp ne i32 %ok_arg8, 0
+  br i1 %check19, label %elf_cl_chk_dyn, label %args_fail
 elf_cl_chk_dyn:
   br i1 %is_edyn, label %elf_cl_dyn_gc_add, label %elf_cl_ent_chk
 elf_cl_dyn_gc_add:
   %ecf4f = call i32 @cli_slist_push(ptr %argv, ptr @av_wl_asneed)
   %ecf4g = call i32 @cli_slist_push(ptr %argv, ptr @av_wl_packrel)
-  br label %elf_cl_ent_chk
+  %ok_ecf4g = and i32 %ecf4f, %ecf4g
+  %check20 = icmp ne i32 %ok_ecf4g, 0
+  br i1 %check20, label %elf_cl_ent_chk, label %args_fail
 elf_cl_ent_chk:
   br i1 %is_edyn, label %elf_cl_dyn_ent, label %elf_cl_add_ent
 elf_cl_dyn_ent:
@@ -2112,36 +2766,59 @@ elf_cl_add_ent:
   %ce1 = call i32 @lml_str_copy(ptr %tmp, i32 1088, ptr @av_wl_e)
   %ce2 = call i32 @lml_str_append(ptr %tmp, i32 1088, ptr %entry_sym)
   %ecf5 = call i32 @cli_slist_push(ptr %argv, ptr %tmp)
-  br label %elf_cl_out
+  %check21 = icmp ne i32 %ecf5, 0
+  br i1 %check21, label %elf_cl_out, label %args_fail
 elf_cl_out:
   %ecf7 = call i32 @cli_slist_push(ptr %argv, ptr @av_o)
   %ecf8 = call i32 @cli_slist_push(ptr %argv, ptr %out_path)
-  br label %add_bcs
+  %ok_ecf8 = and i32 %ecf7, %ecf8
+  %check22 = icmp ne i32 %ok_ecf8, 0
+  br i1 %check22, label %add_bcs, label %args_fail
 
 mac_flags:
   %mf1 = call i32 @cli_slist_push(ptr %argv, ptr @av_target)
   %mf2 = call i32 @cli_slist_push(ptr %argv, ptr %target_triple)
-  call void @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt)
+  %arg9 = call i32 @push_cpu_argv(ptr %argv, ptr %target_arch, ptr %cpu_opt)
+  %ok_mf2 = and i32 %mf1, %mf2
+  %ok_arg9 = and i32 %ok_mf2, %arg9
+  %check23 = icmp ne i32 %ok_arg9, 0
+  br i1 %check23, label %mac_flags_ok23, label %args_fail
+mac_flags_ok23:
   %sdk_len = call i32 @cli_get_env(ptr @s_env_sdkroot, ptr %sdk_env, i32 1024)
   %has_sdk = icmp sgt i32 %sdk_len, 0
   br i1 %has_sdk, label %mac_add_sdk, label %mac_nostdlib
 mac_add_sdk:
   %mf_sr1 = call i32 @cli_slist_push(ptr %argv, ptr @av_isysroot)
   %mf_sr2 = call i32 @cli_slist_push(ptr %argv, ptr %sdk_env)
-  br label %mac_nostdlib
+  %ok_mf_sr2 = and i32 %mf_sr1, %mf_sr2
+  %check24 = icmp ne i32 %ok_mf_sr2, 0
+  br i1 %check24, label %mac_nostdlib, label %args_fail
 mac_nostdlib:
   %mf3 = call i32 @cli_slist_push(ptr %argv, ptr @av_nostdlib)
+  %check25 = icmp ne i32 %mf3, 0
+  br i1 %check25, label %mac_nostdlib_ok25, label %args_fail
+mac_nostdlib_ok25:
   br i1 %is_rel, label %mac_add_opt, label %mac_tail
 mac_add_opt:
   %mf4 = call i32 @cli_slist_push(ptr %argv, ptr @av_wl_dead)
+  %check26 = icmp ne i32 %mf4, 0
+  br i1 %check26, label %mac_add_opt_ok26, label %args_fail
+mac_add_opt_ok26:
   %used_cb0 = load i32, ptr %mac_used_comb, align 4
   %is_cb0 = icmp ne i32 %used_cb0, 0
   br i1 %is_cb0, label %mac_tail, label %mac_fb_opt
 mac_fb_opt:
   ; ThinLTO or llvm-link fallback: pass opt level, -flto=thin, -cache_path_lto, and sample profile
-  br i1 %is_thin, label %mac_add_thin, label %mac_fb_lvl
+  br i1 %is_thin, label %mac_add_thin, label %mac_add_full
+mac_add_full:
+  %mf_full = call i32 @cli_slist_push(ptr %argv, ptr @av_flto)
+  %check27 = icmp ne i32 %mf_full, 0
+  br i1 %check27, label %mac_fb_lvl, label %args_fail
 mac_add_thin:
   %mf_th = call i32 @cli_slist_push(ptr %argv, ptr @av_flto_thin)
+  %check28 = icmp ne i32 %mf_th, 0
+  br i1 %check28, label %mac_add_thin_ok28, label %args_fail
+mac_add_thin_ok28:
   %m_has_tc = icmp ne ptr %thin_cache_dir, null
   br i1 %m_has_tc, label %mac_chk_tc0, label %mac_fb_lvl
 mac_chk_tc0:
@@ -2153,7 +2830,11 @@ mac_push_tc:
   %mf_mc = call i32 @cli_slist_push(ptr %argv, ptr @av_mac_cache)
   %mf_xl2 = call i32 @cli_slist_push(ptr %argv, ptr @av_xlinker)
   %mf_tcd = call i32 @cli_slist_push(ptr %argv, ptr %thin_cache_dir)
-  br label %mac_fb_lvl
+  %ok_mf_mc = and i32 %mf_xl1, %mf_mc
+  %ok_mf_xl2 = and i32 %ok_mf_mc, %mf_xl2
+  %ok_mf_tcd = and i32 %ok_mf_xl2, %mf_tcd
+  %check29 = icmp ne i32 %ok_mf_tcd, 0
+  br i1 %check29, label %mac_fb_lvl, label %args_fail
 mac_fb_lvl:
   %mf_o1 = icmp eq i32 %opt_mode, 2
   %mf_o2 = icmp eq i32 %opt_mode, 3
@@ -2162,8 +2843,10 @@ mac_fb_lvl:
   %mf_f1 = select i1 %mf_o2, ptr @av_O2, ptr %mf_f0
   %mf_of = select i1 %mf_o3, ptr @av_O3, ptr %mf_f1
   %mf_op = call i32 @cli_slist_push(ptr %argv, ptr %mf_of)
-  call void @push_prefixed_arg(ptr %argv, ptr @av_prof_use, ptr %profile_path)
-  br label %mac_tail
+  %arg10 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_prof_use, ptr %profile_path)
+  %ok_arg10 = and i32 %mf_op, %arg10
+  %check30 = icmp ne i32 %ok_arg10, 0
+  br i1 %check30, label %mac_tail, label %args_fail
 mac_tail:
   ; LML-L2: Mach-O ABI always prepends one leading '_' to LLVM IR symbol names (@_start -> __start, @main -> _main)
   %me1 = call i32 @lml_str_copy(ptr %tmp, i32 1088, ptr @av_wl_eu)
@@ -2171,60 +2854,96 @@ mac_tail:
   %mf5 = call i32 @cli_slist_push(ptr %argv, ptr %tmp)
   %mf7 = call i32 @cli_slist_push(ptr %argv, ptr @av_o)
   %mf8 = call i32 @cli_slist_push(ptr %argv, ptr %out_path)
-  br label %add_bcs
+  %ok_mf7 = and i32 %mf5, %mf7
+  %ok_mf8 = and i32 %ok_mf7, %mf8
+  %check31 = icmp ne i32 %ok_mf8, 0
+  br i1 %check31, label %add_bcs, label %args_fail
 
 win_flags:
   %wf0 = call i32 @cli_slist_push(ptr %argv, ptr @av_w_nologo)
+  %check32 = icmp ne i32 %wf0, 0
+  br i1 %check32, label %win_flags_ok32, label %args_fail
+win_flags_ok32:
   %is_arm_i = call i32 @lml_str_eq_icase(ptr %target_arch, ptr @s_arch_arm64)
   %is_arm = icmp ne i32 %is_arm_i, 0
   %w_mach = select i1 %is_arm, ptr @av_w_arm64, ptr @av_w_x64
   %wf1 = call i32 @cli_slist_push(ptr %argv, ptr %w_mach)
   %wf2 = call i32 @cli_slist_push(ptr %argv, ptr @av_w_nodef)
+  %ok_wf2 = and i32 %wf1, %wf2
+  %check33 = icmp ne i32 %ok_wf2, 0
+  br i1 %check33, label %win_flags_ok33, label %args_fail
+win_flags_ok33:
   %wo1 = call i32 @lml_str_copy(ptr %tmp, i32 1088, ptr @av_w_out)
   %wo2 = call i32 @lml_str_append(ptr %tmp, i32 1088, ptr %out_path)
   %wf3 = call i32 @cli_slist_push(ptr %argv, ptr %tmp)
+  %check34 = icmp ne i32 %wf3, 0
+  br i1 %check34, label %win_flags_ok34, label %args_fail
+win_flags_ok34:
   %win_b = icmp ne i32 %is_windows_sub, 0
   %sub_fl = select i1 %win_b, ptr @av_w_sub_w, ptr @av_w_sub_c
   %wf4 = call i32 @cli_slist_push(ptr %argv, ptr %sub_fl)
+  %check35 = icmp ne i32 %wf4, 0
+  br i1 %check35, label %win_flags_ok35, label %args_fail
+win_flags_ok35:
   %we1 = call i32 @lml_str_copy(ptr %tmp, i32 1088, ptr @av_w_entry)
   %we2 = call i32 @lml_str_append(ptr %tmp, i32 1088, ptr %entry_sym)
   %wf5 = call i32 @cli_slist_push(ptr %argv, ptr %tmp)
+  %check36 = icmp ne i32 %wf5, 0
+  br i1 %check36, label %win_flags_ok36, label %args_fail
+win_flags_ok36:
   br i1 %is_rel, label %win_add_opt, label %win_chk_cpu
 win_add_opt:
   %wf6 = call i32 @cli_slist_push(ptr %argv, ptr @av_w_ref)
   %wf7 = call i32 @cli_slist_push(ptr %argv, ptr @av_w_icf)
   %wf8 = call i32 @cli_slist_push(ptr %argv, ptr @av_w_tm)
   %wf9 = call i32 @cli_slist_push(ptr %argv, ptr @av_w_merge)
+  %ok_wf7 = and i32 %wf6, %wf7
+  %ok_wf8 = and i32 %ok_wf7, %wf8
+  %ok_wf9 = and i32 %ok_wf8, %wf9
+  %check37 = icmp ne i32 %ok_wf9, 0
+  br i1 %check37, label %win_add_opt_ok37, label %args_fail
+win_add_opt_ok37:
   %wl_o3 = icmp eq i32 %opt_mode, 4
   br i1 %wl_o3, label %win_add_lto3, label %win_chk_lto2
 win_add_lto3:
   %wf10 = call i32 @cli_slist_push(ptr %argv, ptr @av_w_lto3)
-  br label %win_lto_extra
+  %check38 = icmp ne i32 %wf10, 0
+  br i1 %check38, label %win_lto_extra, label %args_fail
 win_chk_lto2:
   %wl_o2 = icmp eq i32 %opt_mode, 3
   br i1 %wl_o2, label %win_add_lto2, label %win_chk_lto1
 win_add_lto2:
   %wf10b = call i32 @cli_slist_push(ptr %argv, ptr @av_w_lto2)
-  br label %win_lto_extra
+  %check39 = icmp ne i32 %wf10b, 0
+  br i1 %check39, label %win_lto_extra, label %args_fail
 win_chk_lto1:
   %wl_o1 = icmp eq i32 %opt_mode, 2
   br i1 %wl_o1, label %win_add_lto1, label %win_lto_extra
 win_add_lto1:
   %wf10c = call i32 @cli_slist_push(ptr %argv, ptr @av_w_lto1)
-  br label %win_lto_extra
+  %check40 = icmp ne i32 %wf10c, 0
+  br i1 %check40, label %win_lto_extra, label %args_fail
 win_lto_extra:
-  call void @push_prefixed_arg(ptr %argv, ptr @av_w_sprof, ptr %profile_path)
+  %arg11 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_w_sprof, ptr %profile_path)
+  %check41 = icmp ne i32 %arg11, 0
+  br i1 %check41, label %win_lto_extra_ok41, label %args_fail
+win_lto_extra_ok41:
   br i1 %is_thin, label %win_add_tcache, label %win_chk_cpu
 win_add_tcache:
-  call void @push_prefixed_arg(ptr %argv, ptr @av_w_ltocache, ptr %thin_cache_dir)
-  br label %win_chk_cpu
+  %arg12 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_w_ltocache, ptr %thin_cache_dir)
+  %check42 = icmp ne i32 %arg12, 0
+  br i1 %check42, label %win_chk_cpu, label %args_fail
 win_chk_cpu:
   ; H3: Propagate target CPU into Windows LTO codegen via /mllvm:-mcpu=<cpu>
-  call void @push_prefixed_arg(ptr %argv, ptr @av_w_mcpu, ptr %cpu_opt)
+  %arg13 = call i32 @push_lto_cpu(ptr %argv, ptr %target_arch, ptr %cpu_opt, ptr @av_w_mcpu, ptr @av_w_attr)
+  %check43 = icmp ne i32 %arg13, 0
+  br i1 %check43, label %win_chk_cpu_ok43, label %args_fail
+win_chk_cpu_ok43:
   %wl1 = call i32 @lml_str_copy(ptr %tmp, i32 1088, ptr @av_w_libpath)
   %wl2 = call i32 @lml_str_append(ptr %tmp, i32 1088, ptr %sdk_lib_dir)
   %wf11 = call i32 @cli_slist_push(ptr %argv, ptr %tmp)
-  br label %add_bcs
+  %check44 = icmp ne i32 %wf11, 0
+  br i1 %check44, label %add_bcs, label %args_fail
 
 add_bcs:
   %used_cb = load i32, ptr %mac_used_comb, align 4
@@ -2232,16 +2951,20 @@ add_bcs:
   br i1 %is_cb, label %push_comb_o, label %add_bcs_list
 push_comb_o:
   %pc_o = call i32 @cli_slist_push(ptr %argv, ptr %comb_o)
-  br label %chk_res
+  %check45 = icmp ne i32 %pc_o, 0
+  br i1 %check45, label %chk_res, label %args_fail
 add_bcs_list:
   %blp = getelementptr %struct.LmlStrList, ptr %bcs, i64 0, i32 1
   %bcnt = load i32, ptr %blp, align 4
   %has_b = icmp sgt i32 %bcnt, 0
   br i1 %has_b, label %bloop, label %chk_res
 bloop:
-  %bi = phi i32 [ 0, %add_bcs_list ], [ %bi1, %bloop ]
+  %bi = phi i32 [ 0, %add_bcs_list ], [ %bi1, %bloop_ok46 ]
   %bp = call ptr @cli_slist_get(ptr %bcs, i32 %bi)
   %b1 = call i32 @cli_slist_push(ptr %argv, ptr %bp)
+  %check46 = icmp ne i32 %b1, 0
+  br i1 %check46, label %bloop_ok46, label %args_fail
+bloop_ok46:
   %bi1 = add i32 %bi, 1
   %bmore = icmp slt i32 %bi1, %bcnt
   br i1 %bmore, label %bloop, label %chk_res
@@ -2251,13 +2974,15 @@ chk_res:
   br i1 %has_res, label %add_res, label %add_mac_sys
 add_res:
   %r1 = call i32 @cli_slist_push(ptr %argv, ptr %res_path)
-  br label %add_mac_sys
+  %check47 = icmp ne i32 %r1, 0
+  br i1 %check47, label %add_mac_sys, label %args_fail
 
 add_mac_sys:
   br i1 %is_m, label %push_lsys, label %add_libs
 push_lsys:
   %ms1 = call i32 @cli_slist_push(ptr %argv, ptr @av_lsys)
-  br label %add_libs
+  %check48 = icmp ne i32 %ms1, 0
+  br i1 %check48, label %add_libs, label %args_fail
 
 add_libs:
   %llp = getelementptr %struct.LmlStrList, ptr %libs, i64 0, i32 1
@@ -2266,17 +2991,24 @@ add_libs:
   br i1 %has_l, label %lloop, label %chk_k32_def
 chk_k32_def:
   %is_win = icmp eq i32 %os_kind, 0
-  br i1 %is_win, label %add_k32_def, label %run_lld
+  %has_kernel = call i32 @cli_slist_contains(ptr %libs, ptr @s_k32, i32 1)
+  %missing_kernel = icmp eq i32 %has_kernel, 0
+  %need_kernel = and i1 %is_win, %missing_kernel
+  br i1 %need_kernel, label %add_k32_def, label %run_lld
 add_k32_def:
   %k1 = call i32 @cli_slist_push(ptr %argv, ptr @s_k32)
-  br label %run_lld
+  %check49 = icmp ne i32 %k1, 0
+  br i1 %check49, label %run_lld, label %args_fail
 lloop:
-  %li = phi i32 [ 0, %add_libs ], [ %li1, %lloop ]
+  %li = phi i32 [ 0, %add_libs ], [ %li1, %lloop_ok50 ]
   %lp_s = call ptr @cli_slist_get(ptr %libs, i32 %li)
   %l1 = call i32 @cli_slist_push(ptr %argv, ptr %lp_s)
+  %check50 = icmp ne i32 %l1, 0
+  br i1 %check50, label %lloop_ok50, label %args_fail
+lloop_ok50:
   %li1 = add i32 %li, 1
   %lmore = icmp slt i32 %li1, %lcnt
-  br i1 %lmore, label %lloop, label %run_lld
+  br i1 %lmore, label %lloop, label %chk_k32_def
 
 run_lld:
   %rp = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
@@ -2293,6 +3025,15 @@ chk_lld_res:
   %ok2 = icmp eq i32 %ecv, 0
   %ok = and i1 %ok1, %ok2
   br i1 %ok, label %ret1, label %fail
+args_fail:
+  call void @cli_slist_free(ptr %argv)
+  %using_comb = load i32, ptr %mac_used_comb
+  %cleanup_comb = icmp ne i32 %using_comb, 0
+  br i1 %cleanup_comb, label %drop_comb, label %fail
+drop_comb:
+  %drop_bc = call i32 @cli_delete_file(ptr %comb_bc)
+  %drop_o = call i32 @cli_delete_file(ptr %comb_o)
+  br label %fail
 fail:
   call void @cli_err(ptr @m_err_link)
   ret i32 0
@@ -2300,11 +3041,12 @@ ret1:
   ret i32 1
 }
 
-; Compiles Windows manifest.rc (confined inside %cwd, LML-H1) into <obj_dir>/app.res (LML-L2) via cli_run_argv.
-define internal i32 @compile_rc_if_needed(ptr %cwd, ptr %obj_dir, ptr %rc_field, ptr %rc_exe, i32 %rebuild, ptr %out_res_full, i32 %res_cap, ptr %out_has_res) nounwind {
+; RC files may reference arbitrary icons and headers. Recompile on every
+; invocation into a private resource file, retained only through linking.
+define internal i32 @compile_rc_if_needed(ptr %cwd, ptr %obj_dir, ptr %rc_field, ptr %rc_exe, ptr %out_res_full, ptr %out_has_res) nounwind {
 entry:
   %rc_full = alloca [1024 x i8], align 1
-  %res_dir = alloca [1024 x i8], align 1
+  %res_base = alloca [1024 x i8], align 1
   %argv = alloca %struct.LmlStrList, align 8
   %ec = alloca i32, align 4
   store i32 0, ptr %out_has_res, align 4
@@ -2330,24 +3072,19 @@ run_rc:
   %rc_safe = icmp ne i32 %rc_ok_c, 0
   br i1 %rc_safe, label %join_res_out, label %err_bad_rc
 join_res_out:
-  %jr_ok = call i32 @cli_path_join(ptr %obj_dir, ptr @s_res_name, ptr %out_res_full, i32 %res_cap)
-  %jr_good = icmp ne i32 %jr_ok, 0
-  br i1 %jr_good, label %chk_rc_mtime, label %err_rc
-chk_rc_mtime:
-  %rc_force = icmp ne i32 %rebuild, 0
-  br i1 %rc_force, label %do_rc_exec, label %rc_mt_cmp
-rc_mt_cmp:
-  %tm_rc = call i64 @cli_file_mtime(ptr %rc_full)
-  %tm_res = call i64 @cli_file_mtime(ptr %out_res_full)
-  %has_tm_rc = icmp ne i64 %tm_rc, 0
-  %has_tm_res = icmp ne i64 %tm_res, 0
-  %res_fresh = icmp uge i64 %tm_res, %tm_rc
-  %rc_hb = and i1 %has_tm_rc, %has_tm_res
-  %rc_skip = and i1 %rc_hb, %res_fresh
-  br i1 %rc_skip, label %ok_res, label %do_rc_exec
+  %jr = call i32 @confined_file(ptr %obj_dir, ptr @s_res_name, ptr %res_base, i32 1024)
+  %jr_good = icmp ne i32 %jr, 0
+  br i1 %jr_good, label %temp_res, label %err_rc
+temp_res:
+  %pid = call i32 @cli_get_pid()
+  %made = call i32 @make_build_temp_path(ptr %res_base, ptr @s_tmp_dot, i32 %pid, i32 0, i32 0, ptr %out_res_full, i32 1024)
+  %valid = icmp ne i32 %made, 0
+  br i1 %valid, label %do_rc_exec, label %err_rc
 do_rc_exec:
-  call void @cli_path_dirname(ptr %out_res_full, ptr %res_dir, i32 1024)
-  %mk = call i32 @cli_mkdir_p(ptr %res_dir)
+  %mkdir = call i32 @cli_mkdir_p(ptr %obj_dir)
+  %created = icmp ne i32 %mkdir, 0
+  br i1 %created, label %rc_args, label %err_rc
+rc_args:
   call void @cli_out(ptr @m_rc_pfx)
   call void @cli_out(ptr %rc_full)
   call void @cli_out(ptr @m_nl)
@@ -2357,13 +3094,26 @@ do_rc_exec:
   %a2 = call i32 @cli_slist_push(ptr %argv, ptr @av_rc_fo)
   %a3 = call i32 @cli_slist_push(ptr %argv, ptr %out_res_full)
   %a4 = call i32 @cli_slist_push(ptr %argv, ptr %rc_full)
+  %ok_a1 = and i32 %a0, %a1
+  %ok_a2 = and i32 %ok_a1, %a2
+  %ok_a3 = and i32 %ok_a2, %a3
+  %ok_a4 = and i32 %ok_a3, %a4
+  %check1 = icmp ne i32 %ok_a4, 0
+  br i1 %check1, label %do_rc_exec_ok1, label %args_fail
+do_rc_exec_ok1:
   %rpr = call i32 @cli_run_argv(ptr %argv, ptr %cwd, ptr null, ptr %ec)
   call void @cli_slist_free(ptr %argv)
   %ecr = load i32, ptr %ec, align 4
   %rok1 = icmp ne i32 %rpr, 0
   %rok2 = icmp eq i32 %ecr, 0
   %rok = and i1 %rok1, %rok2
-  br i1 %rok, label %ok_res, label %err_rc
+  br i1 %rok, label %ok_res, label %failed_rc
+failed_rc:
+  %del = call i32 @cli_delete_file(ptr %out_res_full)
+  br label %err_rc
+args_fail:
+  call void @cli_slist_free(ptr %argv)
+  br label %err_rc
 ok_res:
   store i32 1, ptr %out_has_res, align 4
   ret i32 1
@@ -2374,6 +3124,74 @@ ret1:
 ; ============================================================================
 ; `lml build` (C2 / H2 / H3 / H8 / M6 / L2 / XR-2)
 ; ============================================================================
+
+define internal i32 @check_binary(ptr %tmp_out, i32 %os_k, i32 %rl_cnt, i1 %skip) nounwind {
+entry:
+  %ro_exe = alloca [512 x i8], align 1
+  %is_mac_t = icmp eq i32 %os_k, 2
+  br i1 %skip, label %pass, label %find_verifier
+pass:
+  ret i32 1
+find_verifier:
+  br i1 %is_mac_t, label %find_mac_chk, label %find_ro
+find_mac_chk:
+  %fot = call i32 @cli_find_tool(ptr @t_otool, ptr %ro_exe, i32 512)
+  %has_ot = icmp ne i32 %fot, 0
+  br i1 %has_ot, label %do_crt_chk, label %try_od
+try_od:
+  %fod = call i32 @cli_find_tool(ptr @t_objdump, ptr %ro_exe, i32 512)
+  %has_od = icmp ne i32 %fod, 0
+  br i1 %has_od, label %do_crt_chk, label %fail_no_verifier
+find_ro:
+  %fro = call i32 @cli_find_tool(ptr @t_readobj, ptr %ro_exe, i32 512)
+  %has_ro = icmp ne i32 %fro, 0
+  br i1 %has_ro, label %do_crt_chk, label %fail_no_verifier
+
+fail_no_verifier:
+  ; H2: Fail closed when verification tool is missing!
+  %need_tn = select i1 %is_mac_t, ptr @t_otool_or_od, ptr @t_readobj
+  call void @cli_err(ptr @m_err_crt_tool1)
+  call void @cli_err(ptr %need_tn)
+  call void @cli_err(ptr @m_err_crt_tool2)
+  ret i32 0
+
+do_crt_chk:
+  %use_od = phi i32 [ 0, %find_mac_chk ], [ 1, %try_od ], [ 0, %find_ro ]
+  %zc = call i32 @verify_zero_crt(ptr %ro_exe, i32 %use_od, ptr %tmp_out, i32 %os_k, i32 %rl_cnt)
+  ret i32 %zc
+}
+
+define internal void @drop_resource(ptr %path, ptr %has) nounwind {
+entry:
+  %made = load i32, ptr %has
+  %exists = icmp ne i32 %made, 0
+  br i1 %exists, label %remove, label %done
+remove:
+  %del = call i32 @cli_delete_file(ptr %path)
+  br label %done
+done:
+  ret void
+}
+
+; Convert native Windows CLI separators to the manifest relative-path syntax.
+define internal void @normalize_cli_out(ptr %path) nounwind {
+entry:
+  %host = call ptr @cli_host_os()
+  %kind = call i32 @os_kind_from_name(ptr %host)
+  %win = icmp eq i32 %kind, 0
+  br i1 %win, label %loop, label %done
+loop:
+  %p = phi ptr [ %path, %entry ], [ %next, %loop ]
+  %c = load i8, ptr %p
+  %backslash = icmp eq i8 %c, 92
+  %norm = select i1 %backslash, i8 47, i8 %c
+  store i8 %norm, ptr %p
+  %next = getelementptr i8, ptr %p, i64 1
+  %end = icmp eq i8 %c, 0
+  br i1 %end, label %done, label %loop
+done:
+  ret void
+}
 
 define internal i32 @cmd_build(ptr %args) nounwind {
 entry:
@@ -2398,12 +3216,13 @@ entry:
   %clang_exe = alloca [512 x i8], align 1
   %clang_ver = alloca [256 x i8], align 1
   %lld_exe = alloca [512 x i8], align 1
-  %ro_exe = alloca [512 x i8], align 1
   %sdk_lib = alloca [512 x i8], align 1
   %rc_exe = alloca [512 x i8], align 1
+  %build_dir = alloca [1024 x i8], align 1
   %obj_base = alloca [1024 x i8], align 1
   %obj_dir = alloca [1024 x i8], align 1
   %out_path = alloca [1024 x i8], align 1
+  %staging = alloca i1
   %tmp_out = alloca [1024 x i8], align 1
   %old_out = alloca [1024 x i8], align 1
   %out_dir = alloca [1024 x i8], align 1
@@ -2416,6 +3235,7 @@ entry:
   %all_srcs = alloca %struct.LmlStrList, align 8
   %bcs = alloca %struct.LmlStrList, align 8
 
+  store i1 false, ptr %staging
   store i8 0, ptr %out_path, align 1
   store i8 0, ptr %sdk_lib, align 1
   store i8 0, ptr %rc_exe, align 1
@@ -2474,6 +3294,16 @@ chk_f4_v:
   br i1 %has_v, label %f_out_set, label %err_mval
 f_out_set:
   %ov = call ptr @cli_slist_get(ptr %args, i32 %fi_p1)
+  %out_len = call i32 @lml_str_len(ptr %ov)
+  %out_bound = sub i32 %out_len, 1
+  %fits_out = icmp ult i32 %out_bound, 1023
+  br i1 %fits_out, label %copy_out, label %bad_out_len
+bad_out_len:
+  call void @cli_err(ptr @m_err_bad_out)
+  call void @cli_err(ptr %ov)
+  call void @cli_err(ptr @m_nl)
+  ret i32 1
+copy_out:
   %co = call i32 @lml_str_copy(ptr %out_path, i32 1024, ptr %ov)
   %fi_o = add i32 %fi, 2
   br label %flag_next
@@ -2572,11 +3402,11 @@ err_opt:
   call void @cli_err(ptr @m_nl)
   ret i32 1
 flag_next:
-  %fi_n = phi i32 [ %fi_p1, %f_dbg ], [ %fi_p1, %f_reb ], [ %fi_p1, %f_nc ], [ %fi_o, %f_out_set ], [ %fi_t, %f_tgt_set ], [ %fi_opt, %f_opt_set ], [ %fi_cpu, %f_cpu_set ], [ %fi_p1, %f_nat_set ], [ %fi_lto, %f_lto_set ], [ %fi_prof, %f_prof_set ], [ %fi_jobs, %f_jobs_set ], [ %fi_p1, %f_jatt_set ]
-  %dbg_n = phi i32 [ 1, %f_dbg ], [ %is_dbg, %f_reb ], [ %is_dbg, %f_nc ], [ %is_dbg, %f_out_set ], [ %is_dbg, %f_tgt_set ], [ %is_dbg, %f_opt_set ], [ %is_dbg, %f_cpu_set ], [ %is_dbg, %f_nat_set ], [ %is_dbg, %f_lto_set ], [ %is_dbg, %f_prof_set ], [ %is_dbg, %f_jobs_set ], [ %is_dbg, %f_jatt_set ]
-  %reb_n = phi i32 [ %is_reb, %f_dbg ], [ 1, %f_reb ], [ %is_reb, %f_nc ], [ %is_reb, %f_out_set ], [ %is_reb, %f_tgt_set ], [ %is_reb, %f_opt_set ], [ %is_reb, %f_cpu_set ], [ %is_reb, %f_nat_set ], [ %is_reb, %f_lto_set ], [ %is_reb, %f_prof_set ], [ %is_reb, %f_jobs_set ], [ %is_reb, %f_jatt_set ]
-  %chk_n = phi i32 [ %no_chk, %f_dbg ], [ %no_chk, %f_reb ], [ 1, %f_nc ], [ %no_chk, %f_out_set ], [ %no_chk, %f_tgt_set ], [ %no_chk, %f_opt_set ], [ %no_chk, %f_cpu_set ], [ %no_chk, %f_nat_set ], [ %no_chk, %f_lto_set ], [ %no_chk, %f_prof_set ], [ %no_chk, %f_jobs_set ], [ %no_chk, %f_jatt_set ]
-  %tgt_n = phi ptr [ %tgt_arg, %f_dbg ], [ %tgt_arg, %f_reb ], [ %tgt_arg, %f_nc ], [ %tgt_arg, %f_out_set ], [ %tv, %f_tgt_set ], [ %tgt_arg, %f_opt_set ], [ %tgt_arg, %f_cpu_set ], [ %tgt_arg, %f_nat_set ], [ %tgt_arg, %f_lto_set ], [ %tgt_arg, %f_prof_set ], [ %tgt_arg, %f_jobs_set ], [ %tgt_arg, %f_jatt_set ]
+  %fi_n = phi i32 [ %fi_p1, %f_dbg ], [ %fi_p1, %f_reb ], [ %fi_p1, %f_nc ], [ %fi_o, %copy_out ], [ %fi_t, %f_tgt_set ], [ %fi_opt, %f_opt_set ], [ %fi_cpu, %f_cpu_set ], [ %fi_p1, %f_nat_set ], [ %fi_lto, %f_lto_set ], [ %fi_prof, %f_prof_set ], [ %fi_jobs, %f_jobs_set ], [ %fi_p1, %f_jatt_set ]
+  %dbg_n = phi i32 [ 1, %f_dbg ], [ %is_dbg, %f_reb ], [ %is_dbg, %f_nc ], [ %is_dbg, %copy_out ], [ %is_dbg, %f_tgt_set ], [ %is_dbg, %f_opt_set ], [ %is_dbg, %f_cpu_set ], [ %is_dbg, %f_nat_set ], [ %is_dbg, %f_lto_set ], [ %is_dbg, %f_prof_set ], [ %is_dbg, %f_jobs_set ], [ %is_dbg, %f_jatt_set ]
+  %reb_n = phi i32 [ %is_reb, %f_dbg ], [ 1, %f_reb ], [ %is_reb, %f_nc ], [ %is_reb, %copy_out ], [ %is_reb, %f_tgt_set ], [ %is_reb, %f_opt_set ], [ %is_reb, %f_cpu_set ], [ %is_reb, %f_nat_set ], [ %is_reb, %f_lto_set ], [ %is_reb, %f_prof_set ], [ %is_reb, %f_jobs_set ], [ %is_reb, %f_jatt_set ]
+  %chk_n = phi i32 [ %no_chk, %f_dbg ], [ %no_chk, %f_reb ], [ 1, %f_nc ], [ %no_chk, %copy_out ], [ %no_chk, %f_tgt_set ], [ %no_chk, %f_opt_set ], [ %no_chk, %f_cpu_set ], [ %no_chk, %f_nat_set ], [ %no_chk, %f_lto_set ], [ %no_chk, %f_prof_set ], [ %no_chk, %f_jobs_set ], [ %no_chk, %f_jatt_set ]
+  %tgt_n = phi ptr [ %tgt_arg, %f_dbg ], [ %tgt_arg, %f_reb ], [ %tgt_arg, %f_nc ], [ %tgt_arg, %copy_out ], [ %tv, %f_tgt_set ], [ %tgt_arg, %f_opt_set ], [ %tgt_arg, %f_cpu_set ], [ %tgt_arg, %f_nat_set ], [ %tgt_arg, %f_lto_set ], [ %tgt_arg, %f_prof_set ], [ %tgt_arg, %f_jobs_set ], [ %tgt_arg, %f_jatt_set ]
   br label %flag_loop
 
 resolve_tgt:
@@ -2592,6 +3422,12 @@ load_man:
   %is_lin_t = icmp eq i32 %os_k, 1
   %is_mac_t = icmp eq i32 %os_k, 2
   %nc = call i32 @cli_get_cwd(ptr %cwd, i32 1024)
+  %cwd_ok = icmp sgt i32 %nc, 0
+  br i1 %cwd_ok, label %have_cwd, label %bad_cwd
+bad_cwd:
+  call void @cli_err(ptr @m_input)
+  ret i32 1
+have_cwd:
   %jmb = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_json, ptr %man_path, i32 1024)
   %jmb_ok = icmp ne i32 %jmb, 0
   br i1 %jmb_ok, label %load_man_file, label %no_man
@@ -2729,7 +3565,10 @@ no_clang:
   call void @cli_manifest_free(ptr %m)
   ret i32 1
 got_clang:
-  call void @get_clang_version(ptr %clang_exe, ptr %clang_ver, i32 256)
+  %version = call i32 @get_clang_version(ptr %clang_exe, ptr %tgt_arch, ptr %eff_cpu_s, i1 %is_mac_t, ptr %clang_ver)
+  %version_ok = icmp ne i32 %version, 0
+  br i1 %version_ok, label %have_version, label %no_clang
+have_version:
   br i1 %is_mac_t, label %use_clang_link, label %find_lld
 use_clang_link:
   %cl_cp = call i32 @lml_str_copy(ptr %lld_exe, i32 512, ptr %clang_exe)
@@ -2785,7 +3624,7 @@ err_bad_lib:
   ret i32 1
 
 gather_srcs:
-  %ic_fs = call i32 @cli_is_case_insensitive_fs()
+  %ic_fs = call i32 @cli_dir_is_case_insensitive(ptr %cwd)
   call void @cli_slist_init(ptr %all_srcs)
   call void @cli_slist_init(ptr %bcs)
   %rsrcs = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 1
@@ -2794,9 +3633,12 @@ gather_srcs:
   %has_rs = icmp sgt i32 %rslen, 0
   br i1 %has_rs, label %rs_loop, label %add_proj_srcs
 rs_loop:
-  %ri = phi i32 [ 0, %gather_srcs ], [ %ri1, %rs_loop ]
+  %ri = phi i32 [ 0, %gather_srcs ], [ %ri1, %rs_loop_ok1 ]
   %rp_s = call ptr @cli_slist_get(ptr %rsrcs, i32 %ri)
   %pu1 = call i32 @cli_slist_push_unique(ptr %all_srcs, ptr %rp_s, i32 %ic_fs)
+  %check1 = icmp ne i32 %pu1, 0
+  br i1 %check1, label %rs_loop_ok1, label %args_error
+rs_loop_ok1:
   %ri1 = add i32 %ri, 1
   %rmore = icmp slt i32 %ri1, %rslen
   br i1 %rmore, label %rs_loop, label %add_proj_srcs
@@ -2815,7 +3657,8 @@ ms_loop:
   br i1 %jm_s_ok, label %ms_loop_push, label %fail_all
 ms_loop_push:
   %pu2 = call i32 @cli_slist_push_unique(ptr %all_srcs, ptr %src_full, i32 %ic_fs)
-  br label %ms_loop_next
+  %check2 = icmp ne i32 %pu2, 0
+  br i1 %check2, label %ms_loop_next, label %args_error
 ms_loop_next:
   %mi1 = add i32 %mi, 1
   %mmore = icmp slt i32 %mi1, %mslen
@@ -2823,10 +3666,17 @@ ms_loop_next:
 scan_src_dir:
   %js_d = call i32 @cli_path_join(ptr %cwd, ptr @s_src_dir, ptr %src_full, i32 1024)
   %js_d_ok = icmp ne i32 %js_d, 0
-  br i1 %js_d_ok, label %scan_src_go, label %chk_any_src
+  br i1 %js_d_ok, label %scan_src_go, label %fail_all
 scan_src_go:
-  call void @cli_scan_files_ext(ptr %src_full, ptr @s_ext_ll, i32 1, ptr %all_srcs)
-  br label %chk_any_src
+  %src_kind = call i32 @cli_path_kind_nofollow(ptr %src_full)
+  switch i32 %src_kind, label %scan_error [
+    i32 0, label %chk_any_src
+    i32 2, label %scan_src_files
+  ]
+scan_src_files:
+  %scan_result_all_srcs = call i32 @cli_scan_files_ext_checked(ptr %src_full, ptr @s_ext_ll, i32 1, ptr %all_srcs)
+  %check3 = icmp ne i32 %scan_result_all_srcs, 0
+  br i1 %check3, label %chk_any_src, label %scan_error
 
 chk_any_src:
   %aslp = getelementptr %struct.LmlStrList, ptr %all_srcs, i64 0, i32 1
@@ -2838,78 +3688,6 @@ err_nosrc:
   br label %fail_all
 
 do_compile:
-  %cpu_c0 = load i8, ptr %eff_cpu_s, align 1
-  %has_cpu = icmp ne i8 %cpu_c0, 0
-  %job1 = call i32 @cli_path_join(ptr %cwd, ptr @s_obj_dir, ptr %obj_base, i32 1024)
-  %job1_ok = icmp ne i32 %job1, 0
-  br i1 %job1_ok, label %build_tgt_tag, label %fail_all
-build_tgt_tag:
-  %tt1 = call i32 @lml_str_copy(ptr %tgt_tag, i32 192, ptr %tgt_os)
-  %tt2 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
-  %tt3 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr %tgt_arch)
-  %non_def_opt = icmp ne i32 %eff_mode, 0
-  br i1 %non_def_opt, label %tag_add_opt, label %tag_chk_cpu
-tag_add_opt:
-  %to_m1 = icmp eq i32 %eff_mode, 1
-  %to_m2 = icmp eq i32 %eff_mode, 2
-  %to_m3 = icmp eq i32 %eff_mode, 3
-  %to_s0 = select i1 %to_m1, ptr @s_opt_o0, ptr @s_opt_o3
-  %to_s1 = select i1 %to_m2, ptr @s_opt_o1, ptr %to_s0
-  %to_s = select i1 %to_m3, ptr @s_opt_o2, ptr %to_s1
-  %tt4 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
-  %tt5 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr %to_s)
-  br label %tag_chk_cpu
-tag_chk_cpu:
-  br i1 %has_cpu, label %tag_add_cpu, label %tag_chk_thin
-tag_add_cpu:
-  call void @cli_path_sanitize_id(ptr %eff_cpu_s, ptr %cpu_san, i32 64)
-  %tt6 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
-  %tt7 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr %cpu_san)
-  br label %tag_chk_thin
-tag_chk_thin:
-  br i1 %is_thin_b, label %tag_add_thin, label %tag_chk_pgo
-tag_add_thin:
-  %tt8 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
-  %tt9 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @s_thin)
-  br label %tag_chk_pgo
-tag_chk_pgo:
-  %ep_c0 = load i8, ptr %eff_prof, align 1
-  %has_pgo = icmp ne i8 %ep_c0, 0
-  br i1 %has_pgo, label %tag_add_pgo, label %run_cc
-tag_add_pgo:
-  %tt10 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
-  %tt11 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @s_pgo)
-  br label %run_cc
-run_cc:
-  %job2 = call i32 @cli_path_join(ptr %obj_base, ptr %tgt_tag, ptr %obj_dir, i32 1024)
-  %job2_ok = icmp ne i32 %job2, 0
-  br i1 %job2_ok, label %prep_tcache, label %fail_all
-prep_tcache:
-  br i1 %is_thin_b, label %mk_tcache, label %exec_cc
-mk_tcache:
-  %jtc = call i32 @cli_path_join(ptr %obj_dir, ptr @s_thin_cache, ptr %thin_cache_dir, i32 1024)
-  %jtc_ok = icmp ne i32 %jtc, 0
-  br i1 %jtc_ok, label %mk_tcache_d, label %fail_all
-mk_tcache_d:
-  %mktc = call i32 @cli_mkdir_p(ptr %thin_cache_dir)
-  br label %exec_cc
-exec_cc:
-  %cc_ok = call i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %tgt_triple, ptr %tgt_arch, ptr %all_srcs, ptr %obj_dir, i32 %eff_mode, ptr %eff_cpu_s, i32 %eff_lto_thin, ptr %eff_prof, i32 %eff_jobs, i32 %is_reb, ptr %bcs, ptr %recompiled_v)
-  %cc_good = icmp ne i32 %cc_ok, 0
-  br i1 %cc_good, label %chk_rc, label %fail_all
-
-chk_rc:
-  br i1 %is_win_t, label %do_rc, label %prep_link
-do_rc:
-  %rc_field = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 4
-  %rc_ok = call i32 @compile_rc_if_needed(ptr %cwd, ptr %obj_dir, ptr %rc_field, ptr %rc_exe, i32 %is_reb, ptr %res_full, i32 1024, ptr %has_res_v)
-  %rc_good = icmp ne i32 %rc_ok, 0
-  br i1 %rc_good, label %prep_link, label %fail_all
-
-prep_link:
-  %hrv = load i32, ptr %has_res_v, align 4
-  %hrb = icmp ne i32 %hrv, 0
-  %use_res = select i1 %hrb, ptr %res_full, ptr null
   %op0 = load i8, ptr %out_path, align 1
   %has_cli_out = icmp ne i8 %op0, 0
   br i1 %has_cli_out, label %canon_out, label %chk_man_out
@@ -2920,9 +3698,9 @@ chk_man_out:
   br i1 %has_mo, label %use_mo, label %def_out
 use_mo:
   ; LML-H1: Confine manifest-sourced `out` strictly inside cwd (no traversal / symlink escape)
-  %mo_ok = call i32 @cli_join_confined(ptr %cwd, ptr %mo_f, ptr %out_path, i32 1024)
+  %mo_ok = call i32 @confined_file(ptr %cwd, ptr %mo_f, ptr %out_path, i32 1024)
   %mo_good = icmp ne i32 %mo_ok, 0
-  br i1 %mo_good, label %mk_out_dir, label %err_bad_mo
+  br i1 %mo_good, label %check_stamp, label %err_bad_mo
 err_bad_mo:
   call void @cli_err(ptr @m_err_bad_out)
   call void @cli_err(ptr %mo_f)
@@ -2940,7 +3718,7 @@ err_bad_pnm:
   call void @cli_err(ptr @m_nl)
   br label %fail_all
 def_out_build:
-  %do1 = call i32 @lml_str_copy(ptr %out_dir, i32 1024, ptr @s_build_dir)
+  %do1 = call i32 @lml_str_copy(ptr %out_dir, i32 1024, ptr @s_build)
   %do2 = call i32 @lml_str_append(ptr %out_dir, i32 1024, ptr @m_sl)
   %do3 = call i32 @lml_str_append(ptr %out_dir, i32 1024, ptr %nm_f)
   br i1 %is_win_t, label %def_out_exe, label %def_out_join
@@ -2948,24 +3726,25 @@ def_out_exe:
   %do4 = call i32 @lml_str_append(ptr %out_dir, i32 1024, ptr @s_ext_exe)
   br label %def_out_join
 def_out_join:
-  %do_ok = call i32 @cli_join_confined(ptr %cwd, ptr %out_dir, ptr %out_path, i32 1024)
+  %do_ok = call i32 @confined_file(ptr %cwd, ptr %out_dir, ptr %out_path, i32 1024)
   %do_good = icmp ne i32 %do_ok, 0
-  br i1 %do_good, label %mk_out_dir, label %err_bad_def
+  br i1 %do_good, label %check_stamp, label %err_bad_def
 err_bad_def:
   call void @cli_err(ptr @m_err_bad_out)
   call void @cli_err(ptr %out_dir)
   call void @cli_err(ptr @m_nl)
   br label %fail_all
 canon_out:
-  ; Explicit CLI -o/--out remains user-controlled (unconfined)
+  call void @normalize_cli_out(ptr %out_path)
   %co_tmp = call i32 @lml_str_copy(ptr %out_dir, i32 1024, ptr %out_path)
-  %co_ok = call i32 @cli_path_join(ptr %cwd, ptr %out_dir, ptr %out_path, i32 1024)
+  %co_ok = call i32 @confined_file(ptr %cwd, ptr %out_dir, ptr %out_path, i32 1024)
   %co_good = icmp ne i32 %co_ok, 0
-  br i1 %co_good, label %mk_out_dir, label %err_bad_def
-mk_out_dir:
-  call void @cli_path_dirname(ptr %out_path, ptr %out_dir, i32 1024)
-  %mkd = call i32 @cli_mkdir_p(ptr %out_dir)
-
+  br i1 %co_good, label %check_stamp, label %err_bad_def
+check_stamp:
+  %stamp_safe = call i32 @confined_sibling(ptr %out_path, ptr @s_link_stamp, ptr %stamp_path, i1 false)
+  %stamp_valid = icmp ne i32 %stamp_safe, 0
+  br i1 %stamp_valid, label %startup, label %path_error
+startup:
   ; XR-2 + H2: Combine root manifest allowCrt with propagated dependency allowCrt
   %rl_lp = getelementptr %struct.LmlStrList, ptr %rlibs, i64 0, i32 1
   %rl_cnt = load i32, ptr %rl_lp, align 4
@@ -3005,20 +3784,120 @@ mk_out_dir:
   %skip_crt = or i1 %skip_1, %is_lin_dyn
   %skip_crt_i = zext i1 %skip_crt to i32
 
+  %raw_start = call i32 @lml_str_eq(ptr %ent_f, ptr @s_ent_elf)
+  %explicit_start = icmp ne i32 %raw_start, 0
+  %conflict = and i1 %explicit_start, %is_lin_dyn
+  br i1 %conflict, label %bad_start, label %object_paths
+bad_start:
+  call void @cli_err(ptr @m_dyn_start)
+  br label %fail_all
+object_paths:
+  %root = call i32 @confined_dir(ptr %cwd, ptr @s_build, ptr %build_dir, i32 1024)
+  %root_ok = icmp ne i32 %root, 0
+  br i1 %root_ok, label %prepare_objects, label %path_error
+prepare_objects:
+  %cpu_c0 = load i8, ptr %eff_cpu_s, align 1
+  %has_cpu = icmp ne i8 %cpu_c0, 0
+  %job1 = call i32 @confined_dir(ptr %build_dir, ptr @s_obj_dir, ptr %obj_base, i32 1024)
+  %job1_ok = icmp ne i32 %job1, 0
+  br i1 %job1_ok, label %build_tgt_tag, label %path_error
+build_tgt_tag:
+  %tt1 = call i32 @lml_str_copy(ptr %tgt_tag, i32 192, ptr %tgt_os)
+  %tt2 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
+  %tt3 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr %tgt_arch)
+  %non_def_opt = icmp ne i32 %eff_mode, 0
+  br i1 %non_def_opt, label %tag_add_opt, label %tag_chk_cpu
+tag_add_opt:
+  %to_m1 = icmp eq i32 %eff_mode, 1
+  %to_m2 = icmp eq i32 %eff_mode, 2
+  %to_m3 = icmp eq i32 %eff_mode, 3
+  %to_s0 = select i1 %to_m1, ptr @s_opt_o0, ptr @s_opt_o3
+  %to_s1 = select i1 %to_m2, ptr @s_opt_o1, ptr %to_s0
+  %to_s = select i1 %to_m3, ptr @s_opt_o2, ptr %to_s1
+  %tt4 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
+  %tt5 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr %to_s)
+  br label %tag_chk_cpu
+tag_chk_cpu:
+  br i1 %has_cpu, label %tag_add_cpu, label %tag_chk_thin
+tag_add_cpu:
+  call void @cli_path_sanitize_id(ptr %eff_cpu_s, ptr %cpu_san, i32 64)
+  %tt6 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
+  %tt7 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr %cpu_san)
+  br label %tag_chk_thin
+tag_chk_thin:
+  br i1 %is_thin_b, label %tag_add_thin, label %tag_chk_pgo
+tag_add_thin:
+  %tt8 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
+  %tt9 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @s_thin)
+  br label %tag_chk_pgo
+tag_chk_pgo:
+  %ep_c0 = load i8, ptr %eff_prof, align 1
+  %has_pgo = icmp ne i8 %ep_c0, 0
+  br i1 %has_pgo, label %tag_add_pgo, label %run_cc
+tag_add_pgo:
+  %tt10 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
+  %tt11 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @s_pgo)
+  br label %run_cc
+run_cc:
+  %job2 = call i32 @confined_dir(ptr %obj_base, ptr %tgt_tag, ptr %obj_dir, i32 1024)
+  %job2_ok = icmp ne i32 %job2, 0
+  br i1 %job2_ok, label %prep_tcache, label %path_error
+prep_tcache:
+  br i1 %is_thin_b, label %mk_tcache, label %chk_rc
+mk_tcache:
+  %jtc = call i32 @confined_dir(ptr %obj_dir, ptr @s_thin_cache, ptr %thin_cache_dir, i32 1024)
+  %jtc_ok = icmp ne i32 %jtc, 0
+  br i1 %jtc_ok, label %chk_rc, label %path_error
+chk_rc:
+  br i1 %is_win_t, label %do_rc, label %mkdirs
+do_rc:
+  %rc_field = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 4
+  %rc_ok = call i32 @compile_rc_if_needed(ptr %cwd, ptr %obj_dir, ptr %rc_field, ptr %rc_exe, ptr %res_full, ptr %has_res_v)
+  %rc_good = icmp ne i32 %rc_ok, 0
+  br i1 %rc_good, label %mkdirs, label %fail_all
+
+mkdirs:
+  call void @cli_path_dirname(ptr %out_path, ptr %out_dir, i32 1024)
+  %mkd = call i32 @cli_mkdir_p(ptr %out_dir)
+  %mkd_ok = icmp ne i32 %mkd, 0
+  br i1 %mkd_ok, label %check_thin, label %path_error
+check_thin:
+  br i1 %is_thin_b, label %mk_tcache_d, label %exec_cc
+mk_tcache_d:
+  %mktc = call i32 @cli_mkdir_p(ptr %thin_cache_dir)
+  %cache_ok = icmp ne i32 %mktc, 0
+  br i1 %cache_ok, label %exec_cc, label %path_error
+exec_cc:
+  %cc_ok = call i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %tgt_triple, ptr %tgt_arch, ptr %all_srcs, ptr %obj_dir, i32 %eff_mode, ptr %eff_cpu_s, i32 %eff_lto_thin, ptr %eff_prof, i32 %eff_jobs, i32 %is_reb, ptr %bcs, ptr %recompiled_v)
+  %cc_good = icmp ne i32 %cc_ok, 0
+  br i1 %cc_good, label %prep_link, label %fail_all
+
+prep_link:
+  %hrv = load i32, ptr %has_res_v, align 4
+  %hrb = icmp ne i32 %hrv, 0
+  %use_res = select i1 %hrb, ptr %res_full, ptr null
   ; Build link stamp and check no-op relink skip (never skip on --rebuild)
   %jlk = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_lock, ptr %lock_path, i32 1024)
-  %st_c1 = call i32 @lml_str_copy(ptr %stamp_path, i32 1088, ptr %out_path)
-  %st_c2 = call i32 @lml_str_append(ptr %stamp_path, i32 1088, ptr @s_link_stamp)
-  call void @build_link_stamp(ptr %stamp_buf, ptr %clang_ver, ptr %use_lnk, ptr %tgt_triple, ptr %tgt_arch, i32 %os_k, i32 %eff_mode, i32 %eff_lto_thin, i32 %elf_mode, i32 %is_w, i32 %skip_crt_i, ptr %eff_cpu_s, ptr %eff_prof, ptr %use_ent, ptr %sdk_lib, ptr %use_res, ptr %out_path, ptr %bcs, ptr %rlibs)
+  %lock_ok = icmp ne i32 %jlk, 0
+  br i1 %lock_ok, label %make_stamp, label %path_error
+make_stamp:
+  %arg1 = call i32 @build_link_stamp(ptr %stamp_buf, ptr %clang_ver, ptr %use_lnk, ptr %tgt_triple, ptr %tgt_arch, i32 %os_k, i32 %eff_mode, i32 %eff_lto_thin, i32 %elf_mode, i32 %is_w, i32 %skip_crt_i, ptr %eff_cpu_s, ptr %eff_prof, ptr %use_ent, ptr %sdk_lib, ptr %use_res, ptr %out_path, ptr %bcs, ptr %rlibs)
+  %check4 = icmp ne i32 %arg1, 0
+  br i1 %check4, label %make_stamp_ok4, label %args_error
+make_stamp_ok4:
   %recomp_n = load i32, ptr %recompiled_v, align 4
   %no_reb = icmp eq i32 %is_reb, 0
   %no_recomp = icmp eq i32 %recomp_n, 0
-  %try_skip_lk = and i1 %no_reb, %no_recomp
+  %unchanged = and i1 %no_reb, %no_recomp
+  %no_rc = xor i1 %hrb, true
+  %try_skip_lk = and i1 %unchanged, %no_rc
   br i1 %try_skip_lk, label %chk_skip_link, label %prep_stage
 chk_skip_link:
   %can_sk = call i32 @can_skip_link(ptr %out_path, ptr %stamp_path, ptr %stamp_buf, ptr %man_path, ptr %lock_path, ptr %bcs, ptr %use_res, ptr %eff_prof)
-  %do_sk = icmp ne i32 %can_sk, 0
-  br i1 %do_sk, label %up_to_date, label %prep_stage
+  switch i32 %can_sk, label %path_error [
+    i32 0, label %prep_stage
+    i32 1, label %up_to_date
+  ]
 
 up_to_date:
   %usz = call i64 @cli_file_size(ptr %out_path)
@@ -3027,6 +3906,7 @@ up_to_date:
   call void @cli_out(ptr @m_built2)
   call void @cli_out_u64(i64 %usz)
   call void @cli_out(ptr @m_built3_raw)
+  call void @drop_resource(ptr %res_full, ptr %has_res_v)
   call void @lml_buf_free(ptr %stamp_buf)
   call void @cli_slist_free(ptr %bcs)
   call void @cli_slist_free(ptr %all_srcs)
@@ -3042,13 +3922,10 @@ prep_stage:
   store i32 %bseq1, ptr @g_build_seq, align 4
   %is_win_i = zext i1 %is_win_t to i32
   %mk_t1 = call i32 @make_build_temp_path(ptr %out_path, ptr @s_tmp_dot, i32 %bpid, i32 %bseq1, i32 %is_win_i, ptr %tmp_out, i32 1024)
-  %mk_t2 = call i32 @make_build_temp_path(ptr %out_path, ptr @s_old_dot, i32 %bpid, i32 %bseq1, i32 0, ptr %old_out, i32 1024)
-  %mk_t_ok = and i32 %mk_t1, %mk_t2
-  %mk_t_good = icmp ne i32 %mk_t_ok, 0
-  br i1 %mk_t_good, label %del_old_stg, label %fail_all
-del_old_stg:
-  %del_old = call i32 @cli_delete_file(ptr %old_out)
-
+  %stage_ready = icmp ne i32 %mk_t1, 0
+  br i1 %stage_ready, label %link_stage, label %path_error
+link_stage:
+  store i1 true, ptr %staging
   call void @cli_out(ptr @m_link_pfx)
   call void @cli_out(ptr %out_path)
   call void @cli_out(ptr @m_nl)
@@ -3057,76 +3934,85 @@ del_old_stg:
   br i1 %lk_good, label %chk_crt, label %fail_all
 
 chk_crt:
-  ; H2 + XR-2: Skip zero-CRT verification only when --no-check, allowCrt (root or dep), or dynamic Linux link
-  br i1 %skip_crt, label %install_bin, label %find_verifier
-
-find_verifier:
-  br i1 %is_mac_t, label %find_mac_chk, label %find_ro
-find_mac_chk:
-  %fot = call i32 @cli_find_tool(ptr @t_otool, ptr %ro_exe, i32 512)
-  %has_ot = icmp ne i32 %fot, 0
-  br i1 %has_ot, label %do_crt_chk, label %try_od
-try_od:
-  %fod = call i32 @cli_find_tool(ptr @t_objdump, ptr %ro_exe, i32 512)
-  %has_od = icmp ne i32 %fod, 0
-  br i1 %has_od, label %do_crt_chk, label %fail_no_verifier
-find_ro:
-  %fro = call i32 @cli_find_tool(ptr @t_readobj, ptr %ro_exe, i32 512)
-  %has_ro = icmp ne i32 %fro, 0
-  br i1 %has_ro, label %do_crt_chk, label %fail_no_verifier
-
-fail_no_verifier:
-  ; H2: Fail closed when verification tool is missing!
-  %dt_nv = call i32 @cli_delete_file(ptr %tmp_out)
-  %need_tn = select i1 %is_mac_t, ptr @t_otool_or_od, ptr @t_readobj
-  call void @cli_err(ptr @m_err_crt_tool1)
-  call void @cli_err(ptr %need_tn)
-  call void @cli_err(ptr @m_err_crt_tool2)
-  br label %fail_all
-
-do_crt_chk:
-  %use_od = phi i32 [ 0, %find_mac_chk ], [ 1, %try_od ], [ 0, %find_ro ]
-  %zc = call i32 @verify_zero_crt(ptr %ro_exe, i32 %use_od, ptr %tmp_out, i32 %os_k, i32 %rl_cnt)
-  %zc_ok = icmp ne i32 %zc, 0
-  br i1 %zc_ok, label %install_bin, label %fail_crt
-fail_crt:
-  %dt = call i32 @cli_delete_file(ptr %tmp_out)
-  br label %fail_all
-
+  %verified = call i32 @check_binary(ptr %tmp_out, i32 %os_k, i32 %rl_cnt, i1 %skip_crt)
+  %verified_ok = icmp ne i32 %verified, 0
+  br i1 %verified_ok, label %digest_stage, label %fail_all
+digest_stage:
+  %hash = call i32 @append_file_hash(ptr %stamp_buf, ptr %tmp_out)
+  %hashed = icmp ne i32 %hash, 0
+  br i1 %hashed, label %install_bin, label %fail_all
 install_bin:
-  %checked_crt = phi i32 [ 0, %chk_crt ], [ 1, %do_crt_chk ]
   %mv1 = call i32 @cli_move_file_replace(ptr %tmp_out, ptr %out_path)
   %mv1_ok = icmp ne i32 %mv1, 0
   br i1 %mv1_ok, label %done_built, label %try_self_swap
 try_self_swap:
+  ; Only a Windows host can have a locked running .exe. Never move a
+  ; directory, a reparse point, or an existing recovery copy out of the way.
+  %host = call ptr @cli_host_os()
+  %host_kind = call i32 @os_kind_from_name(ptr %host)
+  %on_windows = icmp eq i32 %host_kind, 0
+  %can_swap = and i1 %on_windows, %is_win_t
+  br i1 %can_swap, label %check_old, label %fail_mv
+check_old:
+  %mk_old = call i32 @make_build_temp_path(ptr %out_path, ptr @s_old_dot, i32 %bpid, i32 %bseq1, i32 0, ptr %old_out, i32 1024)
+  %old_free = icmp ne i32 %mk_old, 0
+  %old_kind = call i32 @cli_path_kind_nofollow(ptr %out_path)
+  %regular = icmp eq i32 %old_kind, 1
+  %safe_swap = and i1 %old_free, %regular
+  br i1 %safe_swap, label %move_old, label %fail_mv
+move_old:
   %mv_old = call i32 @cli_move_file_replace(ptr %out_path, ptr %old_out)
+  %moved_old = icmp ne i32 %mv_old, 0
+  br i1 %moved_old, label %swap, label %fail_mv
+swap:
   %mv2 = call i32 @cli_move_file_replace(ptr %tmp_out, ptr %out_path)
   %mv2_ok = icmp ne i32 %mv2, 0
-  br i1 %mv2_ok, label %done_built, label %rollback_swap
-rollback_swap:
-  %moved_old = icmp ne i32 %mv_old, 0
-  br i1 %moved_old, label %do_rollback, label %fail_mv
+  br i1 %mv2_ok, label %drop_old, label %do_rollback
+drop_old:
+  %del_old = call i32 @cli_delete_file(ptr %old_out)
+  %removed = icmp ne i32 %del_old, 0
+  br i1 %removed, label %done_built, label %old_kept
+old_kept:
+  call void @cli_err(ptr @m_old_kept)
+  call void @cli_err(ptr %old_out)
+  call void @cli_err(ptr @m_nl)
+  br label %done_built
 do_rollback:
   %rb_mv = call i32 @cli_move_file_replace(ptr %old_out, ptr %out_path)
+  %restored = icmp ne i32 %rb_mv, 0
+  br i1 %restored, label %fail_mv, label %rollback_error
+rollback_error:
+  call void @cli_err(ptr @m_rollback)
+  call void @cli_err(ptr %old_out)
+  call void @cli_err(ptr @m_nl)
   br label %fail_mv
 fail_mv:
   call void @cli_err(ptr @m_err_mv)
   br label %fail_all
 
 done_built:
+  store i1 false, ptr %staging
   %st_dp = getelementptr %struct.LmlByteBuf, ptr %stamp_buf, i64 0, i32 0
   %st_lp = getelementptr %struct.LmlByteBuf, ptr %stamp_buf, i64 0, i32 1
   %st_d = load ptr, ptr %st_dp, align 8
   %st_l = load i32, ptr %st_lp, align 4
   %wr_st = call i32 @cli_write_file(ptr %stamp_path, ptr %st_d, i32 %st_l)
+  %stamp_ok = icmp ne i32 %wr_st, 0
+  br i1 %stamp_ok, label %report, label %invalidate
+invalidate:
+  %drop_stamp = call i32 @cli_delete_file(ptr %stamp_path)
+  call void @cli_err(ptr @m_err_write)
+  br label %fail_all
+report:
   %sz = call i64 @cli_file_size(ptr %out_path)
   call void @cli_out(ptr @m_built1)
   call void @cli_out(ptr %out_path)
   call void @cli_out(ptr @m_built2)
   call void @cli_out_u64(i64 %sz)
-  %is_zc = icmp ne i32 %checked_crt, 0
+  %is_zc = xor i1 %skip_crt, true
   %sfx = select i1 %is_zc, ptr @m_built3_crt, ptr @m_built3_raw
   call void @cli_out(ptr %sfx)
+  call void @drop_resource(ptr %res_full, ptr %has_res_v)
   call void @lml_buf_free(ptr %stamp_buf)
   call void @cli_slist_free(ptr %bcs)
   call void @cli_slist_free(ptr %all_srcs)
@@ -3134,7 +4020,23 @@ done_built:
   call void @cli_manifest_free(ptr %m)
   ret i32 0
 
+path_error:
+  call void @cli_err(ptr @m_err_path)
+  br label %fail_all
+scan_error:
+  call void @cli_err(ptr @m_err_scan)
+  br label %fail_all
+args_error:
+  call void @cli_err(ptr @m_oom)
+  br label %fail_all
 fail_all:
+  %started = load i1, ptr %staging
+  br i1 %started, label %drop_stage, label %cleanup
+drop_stage:
+  %del_tmp = call i32 @cli_delete_file(ptr %tmp_out)
+  br label %cleanup
+cleanup:
+  call void @drop_resource(ptr %res_full, ptr %has_res_v)
   call void @lml_buf_free(ptr %stamp_buf)
   call void @cli_slist_free(ptr %bcs)
   call void @cli_slist_free(ptr %all_srcs)
@@ -3150,7 +4052,7 @@ fail_all:
 define internal i32 @is_excluded_src(ptr %cwd, ptr %src_full, ptr %excl_list) nounwind {
 entry:
   %efull = alloca [1024 x i8], align 1
-  %ic_fs = call i32 @cli_is_case_insensitive_fs()
+  %ic_fs = call i32 @cli_dir_is_case_insensitive(ptr %cwd)
   %lp = getelementptr %struct.LmlStrList, ptr %excl_list, i64 0, i32 1
   %cnt = load i32, ptr %lp, align 4
   %any = icmp sgt i32 %cnt, 0
@@ -3188,7 +4090,6 @@ define internal i32 @cmd_test(ptr %args) nounwind {
 entry:
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
-  %lock_path = alloca [1024 x i8], align 1
   %tgt_tag = alloca [192 x i8], align 1
   %cpu_san = alloca [64 x i8], align 1
   %cli_opt_v = alloca ptr, align 8
@@ -3198,8 +4099,6 @@ entry:
   %cli_jobs_v = alloca ptr, align 8
   %eff_prof = alloca [1024 x i8], align 1
   %thin_cache_dir = alloca [1024 x i8], align 1
-  %stamp_path = alloca [1088 x i8], align 1
-  %stamp_buf = alloca %struct.LmlByteBuf, align 8
   %recompiled_v = alloca i32, align 4
   %clang_exe = alloca [512 x i8], align 1
   %clang_ver = alloca [256 x i8], align 1
@@ -3209,8 +4108,11 @@ entry:
   %res_full = alloca [1024 x i8], align 1
   %has_res_v = alloca i32, align 4
   %has_lld_v = alloca i32, align 4
+  %build_dir = alloca [1024 x i8], align 1
   %tobj_base = alloca [1024 x i8], align 1
   %tobj_dir = alloca [1024 x i8], align 1
+  %linking = alloca i1
+  %runner_base = alloca [1024 x i8], align 1
   %texe = alloca [1024 x i8], align 1
   %src_full = alloca [1024 x i8], align 1
   %run_argv = alloca %struct.LmlStrList, align 8
@@ -3226,7 +4128,7 @@ entry:
   store i8 0, ptr %rc_exe, align 1
   store i8 0, ptr %eff_prof, align 1
   store i8 0, ptr %thin_cache_dir, align 1
-  store i8 0, ptr %lock_path, align 1
+  store i1 false, ptr %linking
   store i32 0, ptr %has_res_v, align 4
   store i32 0, ptr %has_lld_v, align 4
   store i32 0, ptr %recompiled_v, align 4
@@ -3235,7 +4137,6 @@ entry:
   store ptr null, ptr %cli_lto_v, align 8
   store ptr null, ptr %cli_prof_v, align 8
   store ptr null, ptr %cli_jobs_v, align 8
-  call void @lml_buf_init(ptr %stamp_buf)
   %lp = getelementptr %struct.LmlStrList, ptr %args, i64 0, i32 1
   %argc = load i32, ptr %lp, align 4
   br label %flag_loop
@@ -3357,9 +4258,14 @@ load_man:
   %is_win = icmp eq i32 %os_k, 0
   %is_lin = icmp eq i32 %os_k, 1
   %is_mac = icmp eq i32 %os_k, 2
-  %ic_fs = call i32 @cli_is_case_insensitive_fs()
-
   %nc = call i32 @cli_get_cwd(ptr %cwd, i32 1024)
+  %cwd_ok = icmp sgt i32 %nc, 0
+  br i1 %cwd_ok, label %have_cwd, label %bad_cwd
+bad_cwd:
+  call void @cli_err(ptr @m_input)
+  ret i32 1
+have_cwd:
+  %ic_fs = call i32 @cli_dir_is_case_insensitive(ptr %cwd)
   %jmt = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_json, ptr %man_path, i32 1024)
   %jmt_ok = icmp ne i32 %jmt, 0
   br i1 %jmt_ok, label %load_tman, label %no_man
@@ -3475,7 +4381,10 @@ no_clang:
   call void @cli_manifest_free(ptr %m)
   ret i32 1
 got_clang:
-  call void @get_clang_version(ptr %clang_exe, ptr %clang_ver, i32 256)
+  %version = call i32 @get_clang_version(ptr %clang_exe, ptr %ha, ptr %eff_cpu_s, i1 %is_mac, ptr %clang_ver)
+  %version_ok = icmp ne i32 %version, 0
+  br i1 %version_ok, label %have_version, label %no_clang
+have_version:
   br i1 %is_mac, label %use_clang_link, label %find_lld
 use_clang_link:
   %cl_cp = call i32 @lml_str_copy(ptr %lld_exe, i32 512, ptr %clang_exe)
@@ -3549,7 +4458,8 @@ ts_loop:
   br i1 %jt_s_ok, label %ts_push, label %fail_all
 ts_push:
   %pu_t = call i32 @cli_slist_push_unique(ptr %test_only, ptr %src_full, i32 %ic_fs)
-  br label %ts_next
+  %check1 = icmp ne i32 %pu_t, 0
+  br i1 %check1, label %ts_next, label %args_error
 ts_next:
   %ti1 = add i32 %ti, 1
   %tm = icmp slt i32 %ti1, %tslen
@@ -3557,10 +4467,17 @@ ts_next:
 scan_tests:
   %jst = call i32 @cli_path_join(ptr %cwd, ptr @s_tests_dir, ptr %src_full, i32 1024)
   %jst_ok = icmp ne i32 %jst, 0
-  br i1 %jst_ok, label %scan_tests_go, label %chk_has_tests
+  br i1 %jst_ok, label %scan_tests_go, label %fail_all
 scan_tests_go:
-  call void @cli_scan_files_ext(ptr %src_full, ptr @s_ext_ll, i32 1, ptr %test_only)
-  br label %chk_has_tests
+  %tests_kind = call i32 @cli_path_kind_nofollow(ptr %src_full)
+  switch i32 %tests_kind, label %scan_error [
+    i32 0, label %chk_has_tests
+    i32 2, label %scan_test_files
+  ]
+scan_test_files:
+  %scan_result_test_only = call i32 @cli_scan_files_ext_checked(ptr %src_full, ptr @s_ext_ll, i32 1, ptr %test_only)
+  %check2 = icmp ne i32 %scan_result_test_only, 0
+  br i1 %check2, label %chk_has_tests, label %scan_error
 
 chk_has_tests:
   %tolp = getelementptr %struct.LmlStrList, ptr %test_only, i64 0, i32 1
@@ -3578,9 +4495,12 @@ gather_deps:
   %has_rs = icmp sgt i32 %rslen, 0
   br i1 %has_rs, label %rs_loop, label %proj_srcs
 rs_loop:
-  %ri = phi i32 [ 0, %gather_deps ], [ %ri1, %rs_loop ]
+  %ri = phi i32 [ 0, %gather_deps ], [ %ri1, %rs_loop_ok3 ]
   %rps = call ptr @cli_slist_get(ptr %rsrcs, i32 %ri)
   %pu1 = call i32 @cli_slist_push_unique(ptr %all_srcs, ptr %rps, i32 %ic_fs)
+  %check3 = icmp ne i32 %pu1, 0
+  br i1 %check3, label %rs_loop_ok3, label %args_error
+rs_loop_ok3:
   %ri1 = add i32 %ri, 1
   %rm = icmp slt i32 %ri1, %rslen
   br i1 %rm, label %rs_loop, label %proj_srcs
@@ -3604,7 +4524,8 @@ ms_chk_ex:
   br i1 %skip, label %ms_next, label %ms_add
 ms_add:
   %pu2 = call i32 @cli_slist_push_unique(ptr %all_srcs, ptr %src_full, i32 %ic_fs)
-  br label %ms_next
+  %check4 = icmp ne i32 %pu2, 0
+  br i1 %check4, label %ms_next, label %args_error
 ms_next:
   %mi1 = add i32 %mi, 1
   %mm = icmp slt i32 %mi1, %mslen
@@ -3614,41 +4535,58 @@ scan_proj_srcs:
   ; LML-M6: When manifest.sources is empty, scan src/ and filter via testExclude (matching cmd_build)
   %jsp = call i32 @cli_path_join(ptr %cwd, ptr @s_src_dir, ptr %src_full, i32 1024)
   %jsp_ok = icmp ne i32 %jsp, 0
-  br i1 %jsp_ok, label %scan_proj_go, label %merge_tests
+  br i1 %jsp_ok, label %scan_proj_go, label %fail_all
 scan_proj_go:
-  call void @cli_scan_files_ext(ptr %src_full, ptr @s_ext_ll, i32 1, ptr %scanned_srcs)
+  %src_kind = call i32 @cli_path_kind_nofollow(ptr %src_full)
+  switch i32 %src_kind, label %scan_error [
+    i32 0, label %merge_tests
+    i32 2, label %scan_proj_files
+  ]
+scan_proj_files:
+  %scan_result_scanned_srcs = call i32 @cli_scan_files_ext_checked(ptr %src_full, ptr @s_ext_ll, i32 1, ptr %scanned_srcs)
+  %check5 = icmp ne i32 %scan_result_scanned_srcs, 0
+  br i1 %check5, label %scan_proj_go_ok5, label %scan_error
+scan_proj_go_ok5:
   %sslp = getelementptr %struct.LmlStrList, ptr %scanned_srcs, i64 0, i32 1
   %sslen = load i32, ptr %sslp, align 4
   %has_ss = icmp sgt i32 %sslen, 0
   br i1 %has_ss, label %ss_loop, label %merge_tests
 ss_loop:
-  %ssi = phi i32 [ 0, %scan_proj_go ], [ %ssi1, %ss_next ]
+  %ssi = phi i32 [ 0, %scan_proj_go_ok5 ], [ %ssi1, %ss_next ]
   %ss_p = call ptr @cli_slist_get(ptr %scanned_srcs, i32 %ssi)
   %ss_ex = call i32 @is_excluded_src(ptr %cwd, ptr %ss_p, ptr %excl)
   %ss_skip = icmp ne i32 %ss_ex, 0
   br i1 %ss_skip, label %ss_next, label %ss_add
 ss_add:
   %pu_ss = call i32 @cli_slist_push_unique(ptr %all_srcs, ptr %ss_p, i32 %ic_fs)
-  br label %ss_next
+  %check6 = icmp ne i32 %pu_ss, 0
+  br i1 %check6, label %ss_next, label %args_error
 ss_next:
   %ssi1 = add i32 %ssi, 1
   %ssm = icmp slt i32 %ssi1, %sslen
   br i1 %ssm, label %ss_loop, label %merge_tests
 
 merge_tests:
-  %mti = phi i32 [ 0, %ms_next ], [ 0, %scan_proj_srcs ], [ 0, %scan_proj_go ], [ 0, %ss_next ], [ %mti1, %merge_tests ]
+  %mti = phi i32 [ 0, %ms_next ], [ 0, %scan_proj_go ], [ 0, %scan_proj_go_ok5 ], [ 0, %ss_next ], [ %mti1, %merge_tests_ok7 ]
   %mts = call ptr @cli_slist_get(ptr %test_only, i32 %mti)
   %pu3 = call i32 @cli_slist_push_unique(ptr %all_srcs, ptr %mts, i32 %ic_fs)
+  %check7 = icmp ne i32 %pu3, 0
+  br i1 %check7, label %merge_tests_ok7, label %args_error
+merge_tests_ok7:
   %mti1 = add i32 %mti, 1
   %mtm = icmp slt i32 %mti1, %tocnt
   br i1 %mtm, label %merge_tests, label %cc_test
 
 cc_test:
+  %root = call i32 @confined_dir(ptr %cwd, ptr @s_build, ptr %build_dir, i32 1024)
+  %root_ok = icmp ne i32 %root, 0
+  br i1 %root_ok, label %prepare_objects, label %path_error
+prepare_objects:
   %cpu_c0 = load i8, ptr %eff_cpu_s, align 1
   %has_cpu = icmp ne i8 %cpu_c0, 0
-  %jtb = call i32 @cli_path_join(ptr %cwd, ptr @s_tobj_dir, ptr %tobj_base, i32 1024)
+  %jtb = call i32 @confined_dir(ptr %build_dir, ptr @s_tobj_dir, ptr %tobj_base, i32 1024)
   %jtb_ok = icmp ne i32 %jtb, 0
-  br i1 %jtb_ok, label %build_ttag, label %fail_all
+  br i1 %jtb_ok, label %build_ttag, label %path_error
 build_ttag:
   %tt1 = call i32 @lml_str_copy(ptr %tgt_tag, i32 192, ptr %ho)
   %tt2 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @m_dash)
@@ -3684,33 +4622,41 @@ tag_add_pgo:
   %tt11 = call i32 @lml_str_append(ptr %tgt_tag, i32 192, ptr @s_pgo)
   br label %run_cc
 run_cc:
-  %jtd = call i32 @cli_path_join(ptr %tobj_base, ptr %tgt_tag, ptr %tobj_dir, i32 1024)
-  %texe_rel = select i1 %is_win, ptr @s_test_exe_w, ptr @s_test_exe_u
-  %jte = call i32 @cli_path_join(ptr %cwd, ptr %texe_rel, ptr %texe, i32 1024)
-  %jtd_e = and i32 %jtd, %jte
+  %jtd = call i32 @confined_dir(ptr %tobj_base, ptr %tgt_tag, ptr %tobj_dir, i32 1024)
+  %base_ok = call i32 @cli_join_confined(ptr %build_dir, ptr @s_test_exe_u, ptr %runner_base, i32 1024)
+  %paths = and i32 %jtd, %base_ok
+  %valid = icmp ne i32 %paths, 0
+  br i1 %valid, label %runner_path, label %path_error
+runner_path:
+  %pid = call i32 @cli_get_pid()
+  %win_ext = zext i1 %is_win to i32
+  %jtd_e = call i32 @make_build_temp_path(ptr %runner_base, ptr @m_us, i32 %eff_mode, i32 %pid, i32 %win_ext, ptr %texe, i32 1024)
   %jtd_ok = icmp ne i32 %jtd_e, 0
-  br i1 %jtd_ok, label %prep_ttcache, label %fail_all
+  br i1 %jtd_ok, label %prep_ttcache, label %path_error
 prep_ttcache:
-  br i1 %is_thin_b, label %mk_ttcache, label %exec_cc_t
+  br i1 %is_thin_b, label %mk_ttcache, label %lk_test
 mk_ttcache:
-  %tjtc = call i32 @cli_path_join(ptr %tobj_dir, ptr @s_thin_cache, ptr %thin_cache_dir, i32 1024)
+  %tjtc = call i32 @confined_dir(ptr %tobj_dir, ptr @s_thin_cache, ptr %thin_cache_dir, i32 1024)
   %tjtc_ok = icmp ne i32 %tjtc, 0
-  br i1 %tjtc_ok, label %mk_ttcache_d, label %fail_all
+  br i1 %tjtc_ok, label %lk_test, label %path_error
+lk_test:
+  br i1 %is_win, label %do_trc, label %mkdirs
+do_trc:
+  %trc_f = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 4
+  %trc_ok = call i32 @compile_rc_if_needed(ptr %cwd, ptr %tobj_dir, ptr %trc_f, ptr %rc_exe, ptr %res_full, ptr %has_res_v)
+  %trc_g = icmp ne i32 %trc_ok, 0
+  br i1 %trc_g, label %mkdirs, label %fail_all
+mkdirs:
+  br i1 %is_thin_b, label %mk_ttcache_d, label %exec_cc_t
 mk_ttcache_d:
   %tmktc = call i32 @cli_mkdir_p(ptr %thin_cache_dir)
-  br label %exec_cc_t
+  %cache_ok = icmp ne i32 %tmktc, 0
+  br i1 %cache_ok, label %exec_cc_t, label %path_error
 exec_cc_t:
   %cc_ok = call i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %ht, ptr %ha, ptr %all_srcs, ptr %tobj_dir, i32 %eff_mode, ptr %eff_cpu_s, i32 %eff_lto_thin, ptr %eff_prof, i32 %eff_jobs, i32 %is_reb, ptr %bcs, ptr %recompiled_v)
   %cc_g = icmp ne i32 %cc_ok, 0
-  br i1 %cc_g, label %lk_test, label %fail_all
+  br i1 %cc_g, label %do_lk_test, label %fail_all
 
-lk_test:
-  br i1 %is_win, label %do_trc, label %do_lk_test
-do_trc:
-  %trc_f = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 4
-  %trc_ok = call i32 @compile_rc_if_needed(ptr %cwd, ptr %tobj_dir, ptr %trc_f, ptr %rc_exe, i32 %is_reb, ptr %res_full, i32 1024, ptr %has_res_v)
-  %trc_g = icmp ne i32 %trc_ok, 0
-  br i1 %trc_g, label %do_lk_test, label %fail_all
 do_lk_test:
   %thrv = load i32, ptr %has_res_v, align 4
   %thrb = icmp ne i32 %thrv, 0
@@ -3738,58 +4684,57 @@ do_lk_test:
   %tent0 = select i1 %is_lin, ptr %tdef_lin, ptr @s_ent_con
   %tent = select i1 %is_mac, ptr @s_ent_mac, ptr %tent0
 
-  ; No-op relink skip for test binary (still always executes tests; always relinks on --rebuild)
-  %tjlk = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_lock, ptr %lock_path, i32 1024)
-  %tst_c1 = call i32 @lml_str_copy(ptr %stamp_path, i32 1088, ptr %texe)
-  %tst_c2 = call i32 @lml_str_append(ptr %stamp_path, i32 1088, ptr @s_link_stamp)
-  call void @build_link_stamp(ptr %stamp_buf, ptr %clang_ver, ptr %tuse_lnk, ptr %ht, ptr %ha, i32 %os_k, i32 %eff_mode, i32 %eff_lto_thin, i32 %telf_mode, i32 0, i32 1, ptr %eff_cpu_s, ptr %eff_prof, ptr %tent, ptr %sdk_lib, ptr %tuse_res, ptr %texe, ptr %bcs, ptr %rlibs)
-  %trecomp = load i32, ptr %recompiled_v, align 4
-  %tno_reb = icmp eq i32 %is_reb, 0
-  %tno_rec = icmp eq i32 %trecomp, 0
-  %ttry_sk = and i1 %tno_reb, %tno_rec
-  br i1 %ttry_sk, label %chk_skip_tlink, label %exec_tlink
-chk_skip_tlink:
-  %tcan_sk = call i32 @can_skip_link(ptr %texe, ptr %stamp_path, ptr %stamp_buf, ptr %man_path, ptr %lock_path, ptr %bcs, ptr %tuse_res, ptr %eff_prof)
-  %tdo_sk = icmp ne i32 %tcan_sk, 0
-  br i1 %tdo_sk, label %run_test, label %exec_tlink
-exec_tlink:
+  %skip_crt = or i1 %tdyn_a, %tis_lin_dyn
+  store i1 true, ptr %linking
   %lk_ok = call i32 @link_binary(ptr %tuse_lnk, ptr %ht, ptr %ha, ptr %sdk_lib, ptr %bcs, ptr %tuse_res, ptr %rlibs, ptr %texe, i32 %os_k, i32 0, ptr %tent, i32 %eff_mode, ptr %eff_cpu_s, i32 %telf_mode, i32 %eff_lto_thin, ptr %thin_cache_dir, ptr %eff_prof)
   %lk_g = icmp ne i32 %lk_ok, 0
-  br i1 %lk_g, label %wr_tstamp, label %fail_all
-wr_tstamp:
-  %tst_dp = getelementptr %struct.LmlByteBuf, ptr %stamp_buf, i64 0, i32 0
-  %tst_lp = getelementptr %struct.LmlByteBuf, ptr %stamp_buf, i64 0, i32 1
-  %tst_d = load ptr, ptr %tst_dp, align 8
-  %tst_l = load i32, ptr %tst_lp, align 4
-  %twr_st = call i32 @cli_write_file(ptr %stamp_path, ptr %tst_d, i32 %tst_l)
-  br label %run_test
-
+  br i1 %lk_g, label %verify_test, label %fail_all
+verify_test:
+  %verified = call i32 @check_binary(ptr %texe, i32 %os_k, i32 %trl_cnt, i1 %skip_crt)
+  %verified_ok = icmp ne i32 %verified, 0
+  br i1 %verified_ok, label %run_test, label %fail_all
 run_test:
   call void @cli_slist_init(ptr %run_argv)
   %rt0 = call i32 @cli_slist_push(ptr %run_argv, ptr %texe)
+  %check8 = icmp ne i32 %rt0, 0
+  br i1 %check8, label %run_test_ok8, label %fail_run_args
+run_test_ok8:
   %rp = call i32 @cli_run_argv(ptr %run_argv, ptr %cwd, ptr null, ptr %ec)
   call void @cli_slist_free(ptr %run_argv)
   %ecv = load i32, ptr %ec, align 4
   %ran = icmp ne i32 %rp, 0
   %ret_code = select i1 %ran, i32 %ecv, i32 1
-  call void @lml_buf_free(ptr %stamp_buf)
-  call void @cli_slist_free(ptr %bcs)
-  call void @cli_slist_free(ptr %all_srcs)
-  call void @cli_slist_free(ptr %scanned_srcs)
-  call void @cli_slist_free(ptr %test_only)
-  call void @cli_resolved_free(ptr %res)
-  call void @cli_manifest_free(ptr %m)
-  ret i32 %ret_code
-
+  br label %cleanup
+fail_run_args:
+  call void @cli_slist_free(ptr %run_argv)
+  br label %fail_all
+path_error:
+  call void @cli_err(ptr @m_err_path)
+  br label %fail_all
+scan_error:
+  call void @cli_err(ptr @m_err_scan)
+  br label %fail_all
+args_error:
+  call void @cli_err(ptr @m_oom)
+  br label %fail_all
 fail_all:
-  call void @lml_buf_free(ptr %stamp_buf)
+  br label %cleanup
+cleanup:
+  %result = phi i32 [ %ret_code, %run_test_ok8 ], [ 1, %fail_all ]
+  call void @drop_resource(ptr %res_full, ptr %has_res_v)
+  %started = load i1, ptr %linking
+  br i1 %started, label %remove_runner, label %free_lists
+remove_runner:
+  %del = call i32 @cli_delete_file(ptr %texe)
+  br label %free_lists
+free_lists:
   call void @cli_slist_free(ptr %bcs)
   call void @cli_slist_free(ptr %all_srcs)
   call void @cli_slist_free(ptr %scanned_srcs)
   call void @cli_slist_free(ptr %test_only)
   call void @cli_resolved_free(ptr %res)
   call void @cli_manifest_free(ptr %m)
-  ret i32 1
+  ret i32 %result
 }
 
 ; ============================================================================
@@ -3873,6 +4818,12 @@ ret1_early:
   ret i32 1
 do_load:
   %nc = call i32 @cli_get_cwd(ptr %cwd, i32 1024)
+  %cwd_ok = icmp sgt i32 %nc, 0
+  br i1 %cwd_ok, label %have_cwd, label %bad_cwd
+bad_cwd:
+  call void @cli_err(ptr @m_input)
+  ret i32 1
+have_cwd:
   %jmd = call i32 @cli_path_join(ptr %cwd, ptr @s_lml_json, ptr %man_path, i32 1024)
   %jmd_ok = icmp ne i32 %jmd, 0
   br i1 %jmd_ok, label %load_dman, label %no_man
@@ -3884,6 +4835,17 @@ no_man:
   call void @cli_err(ptr @m_err_man)
   ret i32 1
 resolve:
+  %supported = call i32 @cli_pkg_supports_target(ptr %m, ptr %tgt_os, ptr %tgt_arch)
+  %compatible = icmp ne i32 %supported, 0
+  br i1 %compatible, label %resolve_deps, label %unsupported
+unsupported:
+  call void @cli_err(ptr @m_err_plat)
+  call void @cli_err(ptr %tgt_os)
+  call void @cli_err(ptr @m_dash)
+  call void @cli_err(ptr %tgt_arch)
+  call void @cli_err(ptr @m_nl)
+  br label %fail_m
+resolve_deps:
   %rs = call i32 @cli_resolve_all(ptr %cwd, ptr %m, ptr %tgt_os, ptr %tgt_arch, i32 %inc_dev, i32 0, ptr %res)
   %rs_ok = icmp ne i32 %rs, 0
   br i1 %rs_ok, label %emit, label %fail_m
@@ -3900,8 +4862,6 @@ emit:
 
 define internal i32 @cmd_clean(ptr %args) nounwind {
 entry:
-  %cwd = alloca [1024 x i8], align 1
-  %bdir = alloca [1024 x i8], align 1
   %lp = getelementptr %struct.LmlStrList, ptr %args, i64 0, i32 1
   %argc = load i32, ptr %lp, align 4
   %extra = icmp sgt i32 %argc, 2
@@ -3913,16 +4873,11 @@ err_extra:
   call void @cli_err(ptr @m_nl)
   ret i32 1
 do_clean:
-  %nc = call i32 @cli_get_cwd(ptr %cwd, i32 1024)
-  %jcl = call i32 @cli_path_join(ptr %cwd, ptr @s_build_dir, ptr %bdir, i32 1024)
-  %jcl_ok = icmp ne i32 %jcl, 0
-  br i1 %jcl_ok, label %chk_bdir, label %err_rm
-chk_bdir:
-  %ex = call i32 @cli_path_exists_nofollow(ptr %bdir)
-  %has_b = icmp ne i32 %ex, 0
-  br i1 %has_b, label %rm_dir, label %done_ok
+  %kind = call i32 @cli_path_kind_nofollow(ptr @s_build)
+  %missing = icmp eq i32 %kind, 0
+  br i1 %missing, label %done_ok, label %rm_dir
 rm_dir:
-  %r = call i32 @cli_remove_dir_recursive(ptr %bdir)
+  %r = call i32 @cli_remove_rel_dir_in_cwd(ptr @s_build)
   %r_ok = icmp ne i32 %r, 0
   br i1 %r_ok, label %done_ok, label %err_rm
 err_rm:
@@ -3941,7 +4896,13 @@ define dso_local i32 @lml_entry() nounwind {
 entry:
   %args = alloca %struct.LmlStrList, align 8
   %cwd = alloca [1024 x i8], align 1
-  call void @cli_get_args(ptr %args)
+  %parsed = call i32 @cli_get_args_checked(ptr %args)
+  %parsed_ok = icmp ne i32 %parsed, 0
+  br i1 %parsed_ok, label %read_args, label %input_failure
+input_failure:
+  call void @cli_err(ptr @m_input)
+  ret i32 1
+read_args:
   %lp = getelementptr %struct.LmlStrList, ptr %args, i64 0, i32 1
   %argc = load i32, ptr %lp, align 4
   %no_cmd = icmp slt i32 %argc, 2
@@ -4056,6 +5017,13 @@ lint_arg:
   br label %exit_app
 lint_cwd:
   %nc = call i32 @cli_get_cwd(ptr %cwd, i32 1024)
+  %cwd_ok = icmp sgt i32 %nc, 0
+  br i1 %cwd_ok, label %have_cwd, label %bad_cwd
+bad_cwd:
+  call void @cli_slist_free(ptr %args)
+  call void @cli_err(ptr @m_input)
+  ret i32 1
+have_cwd:
   %rl2 = call i32 @cli_cmd_lint(ptr %cwd)
   br label %exit_app
 
@@ -4085,7 +5053,7 @@ exit_app:
   %code = phi i32 [ %rh, %do_help ], [ %rv, %do_ver ], [ %ri, %do_init ],
                   [ %ra, %do_add ], [ %rr, %do_rm ], [ %rin, %do_inst ],
                   [ %rb, %do_build ], [ %rt, %do_test ], [ 1, %lint_err_extra ],
-                  [ 1, %lint_err_opt ], [ %rl1, %lint_arg ], [ %rl2, %lint_cwd ],
+                  [ 1, %lint_err_opt ], [ %rl1, %lint_arg ], [ %rl2, %have_cwd ],
                   [ %rd, %do_decls ], [ %rcl, %do_clean ], [ 1, %unknown ]
   call void @cli_slist_free(ptr %args)
   ret i32 %code

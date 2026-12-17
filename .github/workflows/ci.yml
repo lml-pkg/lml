@@ -25,6 +25,8 @@ jobs:
       - name: Install LLVM 23.1.7 (Windows x64)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           if (-not (Test-Path "C:\llvm-23\bin\clang.exe")) {
             New-Item -ItemType Directory -Force -Path "C:\llvm-23" | Out-Null
             $archive = Join-Path $env:RUNNER_TEMP "llvm-23.1.7-win-x64.tar.xz"
@@ -39,44 +41,84 @@ jobs:
       - name: Check LLVM 23 toolchain
         shell: pwsh
         run: |
-          clang --version
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = clang --version
+          if ($LASTEXITCODE -ne 0) { throw "clang --version failed" }
+          if (($version -join " ") -notmatch 'clang version (\d+)\.' -or [int]$Matches[1] -lt 23) {
+            throw "Clang 23+ required"
+          }
+          $version
           lld-link --version
+          if ($LASTEXITCODE -ne 0) { throw "lld-link --version failed" }
           ld.lld --version
+          if ($LASTEXITCODE -ne 0) { throw "ld.lld --version failed" }
           opt --version
+          if ($LASTEXITCODE -ne 0) { throw "opt --version failed" }
 
       - name: Bootstrap lml.exe
         shell: pwsh
-        run: .\bootstrap.ps1
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          .\bootstrap.ps1
+          if ($LASTEXITCODE -ne 0) { throw ".\bootstrap.ps1 failed" }
 
       - name: Lint all LLVM IR files
         shell: pwsh
-        run: .\build\lml.exe lint
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          .\build\lml.exe lint
+          if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe lint failed" }
 
       - name: Run zero-CRT CLI unit tests (Oz & O2)
         shell: pwsh
         run: |
-          .\build\lml.exe test
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          .\build\lml.exe test --opt Oz --rebuild
+          if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe test --opt Oz --rebuild failed" }
           .\build\lml.exe test --opt O2 --rebuild
+          if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe test --opt O2 --rebuild failed" }
 
       - name: Self-host build lml.exe (Oz & O2) + Zero-CRT check
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           .\build\lml.exe build --opt O2 --rebuild
+          if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe build --opt O2 --rebuild failed" }
           .\build\lml.exe build --rebuild
+          if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe build --rebuild failed" }
           .\build\lml.exe --version
+          if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe --version failed" }
 
       - name: Cross-compile Windows ARM64 + static zero-libc Linux ELF binaries (x64 & arm64)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           .\build\lml.exe build --target windows-arm64 --out build\lml-win-arm64.exe
-          llvm-readobj --file-headers build\lml-win-arm64.exe | Select-String "Machine:"
+          if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe build --target windows-arm64 --out build\lml-win-arm64.exe failed" }
+          $headers = llvm-readobj --file-headers build\lml-win-arm64.exe
+          if ($LASTEXITCODE -ne 0) { throw "Cannot read ARM64 headers" }
+          if (-not ($headers -match '^\s*Machine:\s+IMAGE_FILE_MACHINE_ARM64 \(0xAA64\)\s*$')) {
+            throw "Expected IMAGE_FILE_MACHINE_ARM64 (0xAA64)"
+          }
           .\build\lml.exe build --target linux-x64 --out build\lml-linux-x64
+          if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe build --target linux-x64 --out build\lml-linux-x64 failed" }
           .\build\lml.exe build --target linux-arm64 --out build\lml-linux-arm64
+          if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe build --target linux-arm64 --out build\lml-linux-arm64 failed" }
 
-      - name: E2E smoke test (init, add, remove, decls, build, run, test, clean)
+      - name: E2E smoke test (init, add, install, remove, decls, build, run, test, clean)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $repoRoot = (Get-Location).Path
+          $pin = (Get-Content -Raw lml.lock | ConvertFrom-Json).packages.'lml/core'.commit
+          if ($pin -notmatch '^[0-9a-f]{40}([0-9a-f]{24})?$') { throw "Invalid lml-std pin" }
           $lml = Join-Path $repoRoot "build\lml.exe"
           $tmp = Join-Path $env:RUNNER_TEMP "lml-e2e"
           if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
@@ -86,8 +128,10 @@ jobs:
             & $lml init demo
             if ($LASTEXITCODE -ne 0) { throw "lml init failed" }
             Set-Location (Join-Path $tmp "demo")
-            & $lml add lml/core github:lml-pkg/lml-std@main#core
+            & $lml add lml/core "github:lml-pkg/lml-std@$pin#core"
             if ($LASTEXITCODE -ne 0) { throw "lml add failed" }
+            & $lml install --update
+            if ($LASTEXITCODE -ne 0) { throw "lml install --update failed" }
             & $lml decls -o build\deps.decls.ll
             if ($LASTEXITCODE -ne 0) { throw "lml decls failed" }
             if (-not (Select-String -Path "build\deps.decls.ll" -Pattern "@lml_buf_push_cstr" -Quiet)) {
@@ -101,11 +145,16 @@ jobs:
             }
             & $lml test
             if ($LASTEXITCODE -ne 0) { throw "lml test failed" }
+            & $lml remove lml/core
+            if ($LASTEXITCODE -ne 0) { throw "lml remove failed" }
+            & $lml install
+            if ($LASTEXITCODE -ne 0) { throw "lml install failed" }
             & $lml clean
             if ($LASTEXITCODE -ne 0) { throw "lml clean failed" }
             $PSNativeCommandUseErrorActionPreference = $false
             & $lml build --unknown-flag 2>$null
-            if ($LASTEXITCODE -eq 0) { throw "expected unknown flag to fail" }
+            if ($LASTEXITCODE -ne 1) { throw "expected unknown flag to return 1" }
+            $PSNativeCommandUseErrorActionPreference = $true
             $global:LASTEXITCODE = 0
           } finally {
             Pop-Location
@@ -126,7 +175,7 @@ jobs:
 
       - name: Install LLVM 23.1.7 & qemu-user (aarch64)
         run: |
-          set -eu
+          set -euo pipefail
           if [ ! -x "$HOME/.local/llvm-23/bin/clang" ]; then
             mkdir -p "$HOME/.local/llvm-23"
             ARCHIVE="$RUNNER_TEMP/llvm-23.1.7-linux-x64.tar.xz"
@@ -141,7 +190,11 @@ jobs:
 
       - name: Check LLVM 23 toolchain
         run: |
-          clang --version
+          set -euo pipefail
+          version=$(clang --version)
+          echo "$version"
+          [[ "$version" =~ clang\ version\ ([0-9]+)\. ]]
+          (( BASH_REMATCH[1] >= 23 ))
           ld.lld --version
           opt --version
 
@@ -151,9 +204,9 @@ jobs:
       - name: Lint all LLVM IR files
         run: ./build/lml lint
 
-      - name: Run zero-libc CLI unit tests (default & O2)
+      - name: Run zero-libc CLI unit tests (Oz & O2)
         run: |
-          ./build/lml test
+          ./build/lml test --opt Oz --rebuild
           ./build/lml test --opt O2 --rebuild
 
       - name: Self-host build lml (O2 & Oz) + Zero-libc check
@@ -165,7 +218,7 @@ jobs:
 
       - name: Verify & cross-compile all IR modules at -O2 across all 6 target triples
         run: |
-          set -eu
+          set -euo pipefail
           for f in cli/*.ll tests/*.ll; do
             opt -passes=verify -disable-output "$f"
             case "$f" in
@@ -193,7 +246,10 @@ jobs:
 
       - name: E2E smoke test, platform guard & negative security checks on Linux
         run: |
+          set -euo pipefail
           REPO_ROOT="$(pwd)"
+          PIN=$(python3 -c 'import json; print(json.load(open("lml.lock"))["packages"]["lml/core"]["commit"])')
+          [[ "$PIN" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]
           LML="$REPO_ROOT/build/lml"
           TMP_DIR="$RUNNER_TEMP/lml-e2e-linux"
           rm -rf "$TMP_DIR"
@@ -201,7 +257,8 @@ jobs:
           cd "$TMP_DIR"
           "$LML" init demo
           cd "$TMP_DIR/demo"
-          "$LML" add lml/core github:lml-pkg/lml-std@main#core
+          "$LML" add lml/core "github:lml-pkg/lml-std@$PIN#core"
+          "$LML" install --update
           "$LML" decls -o build/deps.decls.ll
           grep -q "@lml_buf_push_cstr" build/deps.decls.ll
           "$LML" build
@@ -209,6 +266,82 @@ jobs:
           echo "$OUT"
           echo "$OUT" | grep -q "Hello from lml!"
           "$LML" test
+          "$LML" remove lml/core
+          "$LML" install
+          "$LML" clean
+
+          # Missing default directories are optional. Existing ones must be safe to scan.
+          (
+            mkdir "$TMP_DIR/defaults"
+            cd "$TMP_DIR/defaults"
+            expect_error() {
+              if "$LML" "$1" --rebuild 2>err.txt; then exit 1; fi
+              grep -Fx "lml: $2" err.txt
+            }
+            echo '{"name":"defaults","sources":[]}' > lml.json
+            expect_error build 'no .ll source files found'
+            expect_error test 'no test .ll sources found'
+            mkdir empty
+            ln -s empty tests
+            expect_error test 'directory scan failed'
+            unlink tests
+
+            cp "$TMP_DIR/demo/tests/test_main.ll" smoke.ll
+            echo '{"name":"defaults","sources":[],"testSources":["smoke.ll"]}' > lml.json
+            "$LML" test --rebuild | grep 'PASS: smoke'
+            ln -s empty src
+            expect_error build 'directory scan failed'
+            expect_error test 'directory scan failed'
+            unlink src
+            touch src
+            expect_error test 'directory scan failed'
+            rm src
+            mkdir -m 000 src
+            expect_error test 'directory scan failed'
+            chmod 700 src
+          )
+
+          # POSIX backslashes are part of the directory name.
+          mkdir -p 'team\project/build' team/project/build
+          touch team/project/build/keep
+          (cd 'team\project' && "$LML" clean)
+          test ! -e 'team\project/build'
+          test -e team/project/build/keep
+
+          # Reject occupied templates and redirected build paths before writing.
+          mkdir -p occupied/src outside
+          echo keep > occupied/src/main.ll
+          if "$LML" init occupied; then exit 1; fi
+          grep -qx keep occupied/src/main.ll
+          test ! -e occupied/lml.json
+          ln -s outside build
+          if "$LML" build --out local; then exit 1; fi
+          test ! -e outside/obj
+          unlink build
+
+          # The source digest must invalidate objects even with a restored mtime.
+          "$LML" build
+          cp -p src/main.ll source.ll
+          sed -i 's/Hello/Hallo/' src/main.ll
+          touch -r source.ll src/main.ll
+          "$LML" build
+          ./build/demo | grep 'Hallo from lml!'
+          mv source.ll src/main.ll
+
+          # A bad entry must fail without replacing the previous output.
+          "$LML" build --lto thin
+          "$LML" build --lto thin | grep 'up-to-date'
+          printf broken > build/demo
+          "$LML" build --lto thin
+          ./build/demo | grep 'Hello from lml!'
+          cp build/demo saved
+          cp lml.json original.json
+          sed -i 's/"_start"/"missing_entry"/' lml.json
+          if "$LML" build; then exit 1; fi
+          cmp saved build/demo
+          mv original.json lml.json
+          leftovers=$(find build -name '*.tmp.*' -print)
+          test -z "$leftovers"
           "$LML" clean
 
           # Negative checks: platform guard, unknown flags, symlink clean safety, symlink loop lint safety
@@ -227,7 +360,7 @@ jobs:
           mkdir -p "$TMP_DIR/victim"
           echo keep > "$TMP_DIR/victim/sentinel.txt"
           ln -s "$TMP_DIR/victim" "$TMP_DIR/demo/build"
-          "$LML" clean
+          if "$LML" clean; then exit 1; fi
           test -f "$TMP_DIR/victim/sentinel.txt"
 
           mkdir -p "$TMP_DIR/loopdir"
@@ -251,7 +384,11 @@ jobs:
       - name: Check LLVM 23 & Xcode CLT toolchain
         run: |
           which clang
-          clang --version
+          set -euo pipefail
+          version=$(clang --version)
+          echo "$version"
+          [[ "$version" =~ clang\ version\ ([0-9]+)\. ]]
+          (( BASH_REMATCH[1] >= 23 ))
           opt --version
           echo "SDKROOT=$SDKROOT"
           otool -L /usr/bin/true
@@ -262,9 +399,9 @@ jobs:
       - name: Lint all LLVM IR files
         run: ./build/lml lint
 
-      - name: Run CLI unit tests (default & O2)
+      - name: Run CLI unit tests (Oz & O2)
         run: |
-          ./build/lml test
+          ./build/lml test --opt Oz --rebuild
           ./build/lml test --opt O2 --rebuild
 
       - name: Self-host build lml (O2 & Oz) + libSystem-only check (macOS arm64)
@@ -285,7 +422,10 @@ jobs:
 
       - name: E2E smoke test & platform guard on macOS
         run: |
+          set -euo pipefail
           REPO_ROOT="$(pwd)"
+          PIN=$(python3 -c 'import json; print(json.load(open("lml.lock"))["packages"]["lml/core"]["commit"])')
+          [[ "$PIN" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]
           LML="$REPO_ROOT/build/lml"
           TMP_DIR="$RUNNER_TEMP/lml-e2e-macos"
           rm -rf "$TMP_DIR"
@@ -293,7 +433,8 @@ jobs:
           cd "$TMP_DIR"
           "$LML" init demo
           cd "$TMP_DIR/demo"
-          "$LML" add lml/core github:lml-pkg/lml-std@main#core
+          "$LML" add lml/core "github:lml-pkg/lml-std@$PIN#core"
+          "$LML" install --update
           "$LML" decls -o build/deps.decls.ll
           grep -q "@lml_buf_push_cstr" build/deps.decls.ll
           "$LML" build
@@ -301,6 +442,8 @@ jobs:
           echo "$OUT"
           echo "$OUT" | grep -q "Hello from lml!"
           "$LML" test
+          "$LML" remove lml/core
+          "$LML" install
           "$LML" clean
 
           if "$LML" add lml-ext/win github:lml-pkg/lml-ext@main#win 2>err.txt; then

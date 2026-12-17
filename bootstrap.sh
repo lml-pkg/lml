@@ -1,11 +1,13 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
 # bootstrap.sh -- Minimal one-time bootstrap to build build/lml on:
 #   - Linux (x86_64 or aarch64): static ELF via direct kernel syscalls
 #   - macOS (arm64 or x86_64):   Mach-O linking /usr/lib/libSystem.B.dylib
 # Discovers lml-pkg/lml-std via $LML_STD_DIR / ../lml-std / ../std, or clones
 # https://github.com/lml-pkg/lml-std.git into build/std.
 
-set -eu
+# Keep the documented "sh ./bootstrap.sh" invocation working under dash.
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
+set -euo pipefail
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PARENT_DIR=$(dirname -- "$ROOT_DIR")
@@ -73,8 +75,15 @@ for tool in "$@"; do
   fi
 done
 
+CLANG_VERSION=$(clang --version)
+CLANG_MAJOR=$(printf '%s\n' "$CLANG_VERSION" | awk '/clang version [0-9]+/ { sub(/^.*clang version /, ""); split($0, v, /[.]/); print v[1]; exit }')
+if ! [ "$CLANG_MAJOR" -ge 23 ] 2>/dev/null; then
+  echo "bootstrap: Clang 23 or newer required ($CLANG_VERSION)" >&2
+  exit 1
+fi
+
 STD_DIR=""
-for cand in "${LML_STD_DIR:-}" "$PARENT_DIR/lml-std" "$PARENT_DIR/std" "$ROOT_DIR/build/std"; do
+for cand in "${LML_STD_DIR:-}" "$PARENT_DIR/lml-std" "$PARENT_DIR/std"; do
   if [ -n "$cand" ] && [ -f "$cand/core/core.ll" ]; then
     STD_DIR=$(CDPATH= cd -- "$cand" && pwd)
     break
@@ -83,9 +92,34 @@ done
 
 if [ -z "$STD_DIR" ]; then
   STD_DIR="$ROOT_DIR/build/std"
-  echo "  [git]  cloning lml-pkg/lml-std -> build/std"
-  mkdir -p "$ROOT_DIR/build"
-  git clone --depth 1 https://github.com/lml-pkg/lml-std.git "$STD_DIR"
+  PIN=$(python3 - "$ROOT_DIR/lml.lock" <<'PYTHON'
+import json, re, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    packages = json.load(f)["packages"]
+pins = {packages[name]["commit"] for name in ("lml/core", "lml/json")}
+if len(pins) != 1 or not re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", next(iter(pins))):
+    sys.exit("bootstrap: missing or inconsistent lml-std commit in lml.lock")
+print(pins.pop().lower())
+PYTHON
+)
+  if [ ! -d "$STD_DIR/.git" ]; then
+    mkdir -p "$ROOT_DIR/build"
+    git clone --no-checkout https://github.com/lml-pkg/lml-std.git "$STD_DIR"
+  fi
+  if ! git -C "$STD_DIR" cat-file -e "$PIN^{commit}" 2>/dev/null; then
+    git -C "$STD_DIR" fetch --depth 1 origin "$PIN"
+  fi
+  git -C "$STD_DIR" checkout --detach "$PIN"
+  test "$(git -C "$STD_DIR" rev-parse HEAD)" = "$PIN"
+  CHANGES=$(git -C "$STD_DIR" status --porcelain)
+  if [ -n "$CHANGES" ]; then
+    echo "bootstrap: expected a clean build/std checkout" >&2
+    exit 1
+  fi
+fi
+if [ -e "$STD_DIR/.git" ]; then
+  STD_REV=$(git -C "$STD_DIR" rev-parse HEAD)
+  echo "  [std]  $STD_DIR ($STD_REV)"
 fi
 
 OBJ_DIR="$ROOT_DIR/build/bootstrap-obj"
@@ -152,9 +186,9 @@ if [ "$OS" = "Darwin" ]; then
     rm -f "$COMB_O"
   else
     if [ -n "$MACOS_SDK" ]; then
-      clang -target "$TRIPLE" -Oz -isysroot "$MACOS_SDK" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
+      clang -target "$TRIPLE" -Oz -flto=full -isysroot "$MACOS_SDK" -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
     else
-      clang -target "$TRIPLE" -Oz -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
+      clang -target "$TRIPLE" -Oz -flto=full -nostdlib -Wl,-dead_strip -Wl,-e,_main -o "$OUT_BIN" "$@" -lSystem
     fi
   fi
 
@@ -164,79 +198,60 @@ if [ "$OS" = "Darwin" ]; then
     echo "ERROR: otool -L verification failed!" >&2
     exit 1
   fi
-  BAD_DYLIB=$(printf '%s\n' "$RAW_OUT" | awk '
-    NR == 1 {
-      if ($0 !~ /:[[:space:]]*$/) { print "UNEXPECTED_HEADER"; exit 0 }
-      next
-    }
+  if ! printf '%s\n' "$RAW_OUT" | awk '
+    NR == 1 { if ($0 !~ /^.+:[[:space:]]*$/) exit 1; next }
     /^[[:space:]]*$/ { next }
-    /:[[:space:]]*$/ { next }
-    {
-      tok = tolower($1)
-      sub(/\(.*/, "", tok)
-      if (tok != "/usr/lib/libsystem.b.dylib") {
-        print tok
-        exit 0
-      }
-    }
-  ')
-  if [ -z "$RAW_OUT" ] || [ -n "$BAD_DYLIB" ]; then
+    $1 != "/usr/lib/libSystem.B.dylib" { exit 1 }
+    NF > 1 && $0 !~ / \(compatibility version [0-9.]+, current version [0-9.]+\)[[:space:]]*$/ { exit 1 }
+    { seen++ }
+    END { if (!seen) exit 1 }
+  '; then
     rm -f "$OUT_BIN"
-    echo "ERROR: build/lml links forbidden macOS runtime library: ${BAD_DYLIB:-empty output}" >&2
+    echo "ERROR: invalid or forbidden Mach-O dependencies" >&2
     exit 1
   fi
   SIZE=$(wc -c < "$OUT_BIN" | tr -d ' ')
   echo "bootstrap: built build/lml ($SIZE bytes, libSystem-only OK)"
 else
   if command -v ld.lld >/dev/null 2>&1; then
-    ld.lld -static --gc-sections --icf=all --strip-all -z noseparate-code --build-id=none -e _start -o "$OUT_BIN" "$@"
+    ld.lld -static --gc-sections --fatal-warnings --icf=safe --strip-all -z noseparate-code --build-id=none -e _start -o "$OUT_BIN" "$@"
   else
-    clang -target "$TRIPLE" -nostdlib -static -Oz -flto -Wl,--gc-sections,-s,-z,noseparate-code,--build-id=none -Wl,-e,_start -o "$OUT_BIN" "$@"
+    clang -target "$TRIPLE" -nostdlib -static -Oz -flto -Wl,--fatal-warnings,--gc-sections,-s,-z,noseparate-code,--build-id=none -Wl,-e,_start -o "$OUT_BIN" "$@"
   fi
 
   # Fail-closed zero-libc verification: require empty NeededLibraries [ ] section
-  if ! RAW_OUT=$(llvm-readobj --needed-libs "$OUT_BIN"); then
+  if ! RAW_OUT=$(llvm-readobj --file-headers --program-headers --needed-libs "$OUT_BIN"); then
     rm -f "$OUT_BIN"
-    echo "ERROR: llvm-readobj --needed-libs verification failed!" >&2
+    echo "ERROR: llvm-readobj --file-headers --program-headers --needed-libs verification failed!" >&2
     exit 1
   fi
-  VERIFY_RES=$(printf '%s\n' "$RAW_OUT" | awk '
-    BEGIN { in_sec = 0; saw_sec = 0; saw_close = 0 }
-    {
-      line = $0
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
-      if (line == "") next
-      lo = tolower(line)
-      if (!in_sec) {
-        if (index(lo, "neededlibraries") == 1) {
-          if (lo ~ /^neededlibraries[[:space:]]*\[[[:space:]]*$/) {
-            saw_sec = 1
-            in_sec = 1
-          } else if (lo ~ /^neededlibraries[[:space:]]*\[[[:space:]]*\][[:space:]]*$/) {
-            saw_sec = 1
-            saw_close = 1
-          } else {
-            print "FORBIDDEN:" line
-            exit 0
-          }
-        }
-        next
-      }
-      if (line == "]") {
-        in_sec = 0
-        saw_close = 1
-        next
-      }
-      print "FORBIDDEN:" line
-      exit 0
+  if ! printf '%s\n' "$RAW_OUT" | awk '
+    { gsub(/^[[:space:]]+|[[:space:]]+$/, "") }
+    !length { next }
+    /^Type: PT_INTERP/ || length > 511 { exit 1 }
+    inside { if ($0 != "]") exit 1; inside = 0; next }
+    sections { exit 1 }
+    /^File: .+/ { file++ }
+    /^Format: elf64-(x86-64|littleaarch64)$/ { elf++ }
+    /^Type: Executable \(0x2\)$/ { exe++ }
+    /^Entry: 0x[0-9A-Fa-f]+$/ && $2 !~ /^0x0+$/ { entry++ }
+    /^ProgramHeaders \[$/ { headers++; program = 1; next }
+    program && /^Flags \[/ { flags = 1; next }
+    program && /^Type: PT_LOAD / { load++ }
+    program && $0 == "]" { if (flags) flags = 0; else program = 0 }
+    /^NeededLibraries/ {
+      if (++sections != 1 || program) exit 1
+      if ($0 == "NeededLibraries [") inside = 1
+      else if ($0 !~ /^NeededLibraries \[[[:space:]]*\]$/) exit 1
+      next
     }
     END {
-      if (!saw_sec || !saw_close) print "MISSING_SECTION"
+      if (file != 1 || elf != 1 || exe != 1 || entry != 1 || headers != 1 || !load ||
+          program || inside || sections != 1) exit 1
     }
-  ')
-  if [ -z "$RAW_OUT" ] || [ -n "$VERIFY_RES" ]; then
+  '; then
     rm -f "$OUT_BIN"
-    echo "ERROR: build/lml failed zero-libc verification ($VERIFY_RES)!" >&2
+    echo "ERROR: build/lml failed zero-libc verification" >&2
     exit 1
   fi
   SIZE=$(wc -c < "$OUT_BIN" | tr -d ' ')

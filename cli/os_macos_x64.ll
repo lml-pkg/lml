@@ -29,3 +29,19 @@ entry:
   %r = call ptr @"readdir$INODE64"(ptr %dirp)
   ret ptr %r
 }
+
+declare i32 @"fstat$INODE64"(i32, ptr)
+
+define dso_local i32 @cli_darwin_fstat(i32 %fd, ptr %st) nounwind {
+entry:
+  %r = call i32 @"fstat$INODE64"(i32 %fd, ptr %st)
+  ret i32 %r
+}
+
+declare ptr @"fdopendir$INODE64"(i32)
+
+define dso_local ptr @cli_darwin_fdopendir(i32 %fd) nounwind {
+entry:
+  %r = call ptr @"fdopendir$INODE64"(i32 %fd)
+  ret ptr %r
+}

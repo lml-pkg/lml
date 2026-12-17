@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $true
 
 function Find-Tool([string]$Name) {
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue
@@ -50,8 +51,7 @@ function Resolve-StdDir([string]$Root, [string]$Explicit) {
     $parent = Split-Path -Parent $Root
     $candidates += @(
         (Join-Path $parent "lml-std"),
-        (Join-Path $parent "std"),
-        (Join-Path $Root "build\std")
+        (Join-Path $parent "std")
     )
     foreach ($c in $candidates) {
         if ($c -and (Test-Path (Join-Path $c "core\core.ll"))) {
@@ -59,9 +59,27 @@ function Resolve-StdDir([string]$Root, [string]$Explicit) {
         }
     }
     $cloneDir = Join-Path $Root "build\std"
-    Write-Host "  [git]  cloning lml-pkg/lml-std -> build\std"
-    git clone --depth 1 https://github.com/lml-pkg/lml-std.git $cloneDir
-    if ($LASTEXITCODE -ne 0) { throw "git clone lml-pkg/lml-std failed (pass -StdDir or set LML_STD_DIR)" }
+    $packages = (Get-Content -Raw (Join-Path $Root "lml.lock") | ConvertFrom-Json).packages
+    $pin = $packages.'lml/core'.commit
+    if ($pin -notmatch '^[0-9a-f]{40}([0-9a-f]{24})?$' -or $pin -ne $packages.'lml/json'.commit) {
+        throw "Missing or inconsistent lml-std commit in lml.lock"
+    }
+    if (-not (Test-Path (Join-Path $cloneDir ".git") -PathType Container)) {
+        git clone --no-checkout https://github.com/lml-pkg/lml-std.git $cloneDir
+        if ($LASTEXITCODE -ne 0) { throw "git clone lml-std failed" }
+    }
+    $head = git -C $cloneDir rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw "Cannot inspect lml-std HEAD" }
+    if ($head -ne $pin) {
+        git -C $cloneDir fetch --depth 1 origin $pin
+        if ($LASTEXITCODE -ne 0) { throw "Failed to fetch pinned lml-std" }
+    }
+    git -C $cloneDir checkout --detach $pin
+    if ($LASTEXITCODE -ne 0) { throw "Failed to check out pinned lml-std" }
+    $actual = git -C $cloneDir rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $actual -ne $pin) { throw "Unexpected lml-std HEAD" }
+    $dirty = git -C $cloneDir status --porcelain
+    if ($LASTEXITCODE -ne 0 -or $dirty) { throw "Expected a clean build\std checkout" }
     return (Resolve-Path $cloneDir).Path
 }
 
@@ -80,10 +98,20 @@ if ($isArm64) {
 
 $root = $PSScriptRoot
 $clang = Find-Tool "clang.exe"
+$version = & $clang --version
+if ($LASTEXITCODE -ne 0) { throw "Cannot read Clang version" }
+if (($version -join " ") -notmatch 'clang version (\d+)\.' -or [int]$Matches[1] -lt 23) {
+    throw "Clang 23 or newer required"
+}
 $lld = Find-Tool "lld-link.exe"
 $readobj = Find-Tool "llvm-readobj.exe"
 $sdkLib = Find-WinSdkLibDir $sdkArch
 $stdRoot = Resolve-StdDir $root $StdDir
+if (Test-Path (Join-Path $stdRoot ".git")) {
+    $revision = git -C $stdRoot rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw "Cannot inspect lml-std revision" }
+    Write-Host "  [std]  $stdRoot ($revision)"
+}
 
 $objDir = Join-Path $root "build\bootstrap-obj"
 $outExe = Join-Path $root "build\lml.exe"
@@ -133,30 +161,49 @@ $linkArgs = @(
 & $lld @linkArgs
 if ($LASTEXITCODE -ne 0) { throw "lld-link failed" }
 
-# Fail-closed Zero-CRT verification: verify File: header and scan ONLY Name: entries
-$importLines = & $readobj --coff-imports $outExe
-if ($LASTEXITCODE -ne 0) {
-    Remove-Item -Force $outExe -ErrorAction SilentlyContinue
-    throw "ERROR: llvm-readobj --coff-imports failed with exit code $LASTEXITCODE"
-}
-$sawFile = $false
-foreach ($rawLine in $importLines) {
-    $line = $rawLine.Trim()
-    if ($line -match '(?i)^File:') {
-        $sawFile = $true
-        continue
-    }
-    if ($line -match '(?i)^Name:\s*(.+)$') {
-        $dllName = $Matches[1].Trim()
-        if ($dllName -match '(?i)(ucrt|vcruntime|msvcrt|msvcr|msvcp|concrt|api-ms-win-crt)') {
-            Remove-Item -Force $outExe -ErrorAction SilentlyContinue
-            throw "ERROR: build\lml.exe imports forbidden CRT DLL: $dllName"
+# The bootstrap executable imports only Kernel32. Require a complete
+# llvm-readobj report, including a DLL name in each closed import block.
+try {
+    $importLines = & $readobj --coff-imports $outExe
+    if ($LASTEXITCODE -ne 0) { throw "llvm-readobj --coff-imports failed" }
+    $sawFile = $false
+    $sawCoff = $false
+    $inside = $false
+    $named = $false
+    $imports = 0
+    foreach ($rawLine in $importLines) {
+        $line = $rawLine.Trim()
+        if (-not $line) { continue }
+        if ($line.Length -gt 511) { throw "Oversized COFF line" }
+        if ($line -match '^File:\s+\S') {
+            if ($sawFile -or $inside) { throw "Duplicate COFF file header" }
+            $sawFile = $true
+        } elseif ($line -match '^Format: COFF-(x86-64|ARM64)$') {
+            if (-not $sawFile -or $sawCoff) { throw "Invalid COFF format header" }
+            $sawCoff = $true
+        } elseif ($line -eq 'Import {') {
+            if (-not $sawCoff -or $inside) { throw "Invalid import block" }
+            $inside = $true
+            $named = $false
+        } elseif ($line -eq '}') {
+            if (-not $inside -or -not $named) { throw "Incomplete import block" }
+            $inside = $false
+            $imports++
+        } elseif ($line -match '^Name:\s+kernel32\.dll$') {
+            if (-not $inside -or $named) { throw "Unexpected DLL name" }
+            $named = $true
+        } elseif ($inside -and $line -match '^(ImportLookupTableRVA|ImportAddressTableRVA|Symbol):\s+.+$') {
+            continue
+        } elseif (-not $inside -and $imports -eq 0 -and $line -match '^(Arch|AddressSize):\s+.+$') {
+            continue
+        } else {
+            throw "Unexpected COFF import or malformed report: $line"
         }
     }
-}
-if (-not $sawFile) {
+    if ($inside -or $imports -eq 0) { throw "Missing complete kernel32.dll import" }
+} catch {
     Remove-Item -Force $outExe -ErrorAction SilentlyContinue
-    throw "ERROR: llvm-readobj produced unexpected output (missing File: header)"
+    throw
 }
 
 $size = (Get-Item $outExe).Length

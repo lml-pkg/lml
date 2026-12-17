@@ -20,7 +20,7 @@
   %struct.LmlStrList, %struct.LmlStrList,
   [16 x i8], [260 x i8]
 }
-%struct.LmlLockEntry = type { [128 x i8], [512 x i8], [64 x i8], [512 x i8] }
+%struct.LmlLockEntry = type { [128 x i8], [512 x i8], [512 x i8], [68 x i8] }
 %struct.LmlLockFile = type { ptr, i32, i32 }
 %struct.LmlResolved = type { %struct.LmlStrList, %struct.LmlStrList, %struct.LmlStrList, %struct.LmlLockFile, i32 }
 
@@ -32,6 +32,10 @@ declare i32 @lml_test_finish()
 ; lml/core
 declare void @lml_buf_init(ptr)
 declare void @lml_buf_free(ptr)
+declare i32 @lml_buf_push_cstr(ptr, ptr)
+declare i32 @lml_buf_push_u32_dec(ptr, i32)
+declare i32 @lml_str_copy(ptr, i32, ptr)
+declare i32 @lml_str_append(ptr, i32, ptr)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
 declare i32 @lml_str_find(ptr, ptr)
@@ -58,6 +62,17 @@ declare i32 @cli_parse_pos_int(ptr)
 declare i32 @cli_verify_zero_crt_output(ptr, i32, i32, i32, i32)
 
 ; cli/os_*.ll
+declare i32 @cli_write_file_excl(ptr, ptr, i32)
+declare i32 @cli_scan_files_ext_checked(ptr, ptr, i32, ptr)
+declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
+declare i32 @lml_str_ends_with(ptr, ptr)
+declare i32 @cli_file_exists(ptr)
+declare i32 @cli_is_symlink(ptr)
+declare i64 @cli_file_mtime(ptr)
+declare i64 @cli_file_size(ptr)
+declare i32 @cli_path_kind_nofollow(ptr)
+declare void @cli_path_dirname(ptr, ptr, i32)
+declare i32 @cli_get_pid()
 declare i32 @cli_mkdir_p(ptr)
 declare i32 @cli_write_file(ptr, ptr, i32)
 declare i32 @cli_read_file(ptr, ptr)
@@ -70,10 +85,13 @@ declare i32 @cli_validate_github_base(ptr)
 declare i32 @cli_validate_git_url(ptr)
 declare i32 @cli_validate_git_ref(ptr)
 declare i32 @cli_is_safe_rel_subpath(ptr)
-declare void @cli_split_git_spec(ptr, ptr, i32, ptr, i32, ptr, i32)
+declare i32 @cli_split_git_spec(ptr, ptr, i32, ptr, i32, ptr, i32)
 declare i32 @cli_manifest_load(ptr, ptr, ptr, ptr)
 declare i32 @cli_manifest_save(ptr, ptr)
 declare void @cli_manifest_free(ptr)
+declare void @cli_lock_init(ptr)
+declare i32 @cli_lock_upsert(ptr, ptr, ptr, ptr, ptr)
+declare i32 @cli_lock_save(ptr, ptr)
 declare i32 @cli_lock_load(ptr, ptr)
 declare ptr @cli_lock_find(ptr, ptr)
 declare void @cli_lock_free(ptr)
@@ -85,10 +103,11 @@ declare void @cli_resolved_free(ptr)
 ; cli/lint_decls.ll
 declare i32 @cli_lint_buffer(ptr, ptr, i32, i32)
 declare i32 @cli_lint_file(ptr, i32)
-declare void @cli_decls_extract_buffer(ptr, i32, ptr, ptr, ptr)
+declare i32 @cli_decls_extract_buffer(ptr, i32, ptr, ptr, ptr)
 
 ; Platform-specific CLI OS backend tests
-declare void @test_platform_extra()
+declare i32 @test_mkdir_exclusive(ptr)
+declare void @test_platform_extra(ptr)
 
 ; Test names
 @t_cli_pth = private unnamed_addr constant [19 x i8] c"cli/path_and_slist\00", align 1
@@ -166,22 +185,74 @@ declare void @test_platform_extra()
 @d_o2 = private unnamed_addr constant [3 x i8] c"O2\00", align 1
 @d_o9 = private unnamed_addr constant [3 x i8] c"O9\00", align 1
 
-; Zero-CRT parser synthetic outputs (H2)
-@crt_elf_ok = private unnamed_addr constant [22 x i8] c"NeededLibraries [\0A]\0A\00\00", align 1
-@crt_elf_1l_ok = private unnamed_addr constant [21 x i8] c"NeededLibraries [ ]\0A\00", align 1
-@crt_elf_1l_bad = private unnamed_addr constant [31 x i8] c"NeededLibraries [ libc.so.6 ]\0A\00", align 1
-@crt_elf_1l_trl = private unnamed_addr constant [26 x i8] c"NeededLibraries [] extra\0A\00", align 1
-@crt_elf_bad = private unnamed_addr constant [36 x i8] c"NeededLibraries [\0A  libc++.so.1\0A]\0A\00\00", align 1
-@crt_elf_miss = private unnamed_addr constant [14 x i8] c"File: app\0A\00\00\00\00", align 1
-@crt_win_ok = private unnamed_addr constant [61 x i8] c"File: C:\\ucrt\\build\\app.exe\0AImport {\0A  Name: KERNEL32.dll\0A}\0A\00", align 1
-@crt_win_bad = private unnamed_addr constant [49 x i8] c"File: app.exe\0AImport {\0A  Name: MSVCP140.dll\0A}\0A\00\00\00", align 1
-@crt_mac_ok = private unnamed_addr constant [63 x i8] c"/usr/local/tmp/app:\0A\09/usr/lib/libSystem.B.dylib (compat 1.0)\0A\00\00", align 1
-@crt_mac_fw = private unnamed_addr constant [98 x i8] c"app:\0A\09/usr/lib/libSystem.B.dylib\0A\09/System/Library/Frameworks/CoreFoundation.framework/CoreF (1)\0A\00\00", align 1
-@crt_mac_bad = private unnamed_addr constant [40 x i8] c"app:\0A\09/usr/lib/libswiftCore.dylib (1)\0A\00\00", align 1
+; Abbreviated llvm-readobj and llvm-objdump reports. Lengths include embedded NULs.
+@crt_elf_ok = private unnamed_addr constant [156 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0AProgramHeaders [\0A  ProgramHeader {\0A    Type: PT_LOAD (0x1)\0A  }\0A]\0ANeededLibraries [\0A]\0A\00"
+@crt_elf_inline = private unnamed_addr constant [91 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0ANeededLibraries [ ]\0A\00"
+@crt_elf_inline_lib = private unnamed_addr constant [101 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0ANeededLibraries [ libc.so.6 ]\0A\00"
+@crt_elf_trailing = private unnamed_addr constant [96 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0ANeededLibraries [] extra\0A\00"
+@crt_elf_lib = private unnamed_addr constant [105 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0ANeededLibraries [\0A  libc++.so.1\0A]\0A\00"
+@crt_elf_missing = private unnamed_addr constant [71 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0A\00"
+@crt_elf_interp = private unnamed_addr constant [158 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0AProgramHeaders [\0A  ProgramHeader {\0A    Type: PT_INTERP (0x3)\0A  }\0A]\0ANeededLibraries [\0A]\0A\00"
+@crt_elf_second = private unnamed_addr constant [109 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0ANeededLibraries [\0A]\0ANeededLibraries [\0A\00"
+@crt_elf_long = private unnamed_addr constant [613 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0ANeededLibraries [\0A                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                libc.so.6\0A]\0A\00"
+@crt_elf_nul = private unnamed_addr constant [104 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0ANeededLibraries [\0A  \00libc.so.6\0A]\0A\00"
+@crt_elf_object = private unnamed_addr constant [92 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Relocatable (0x1)\0A}\0ANeededLibraries [\0A]\0A\00"
+@crt_win_ok = private unnamed_addr constant [202 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0A\00"
+@crt_win_elf = private unnamed_addr constant [91 x i8] c"File: app\0AFormat: ELF64-x86-64\0AElfHeader {\0A  Type: Executable (0x2)\0A}\0ANeededLibraries [\0A]\0A\00"
+@crt_win_file = private unnamed_addr constant [15 x i8] c"File: app.exe\0A\00"
+@crt_win_truncated = private unnamed_addr constant [232 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0AImport {\0A  Name: KERNEL32.dll\0A\00"
+@crt_win_empty = private unnamed_addr constant [221 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0AImport {\0A  Name:\0A}\0A\00"
+@crt_win_other = private unnamed_addr constant [231 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0AImport {\0A  Name: OTHER.dll\0A}\0A\00"
+@crt_win_ucrt = private unnamed_addr constant [234 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0AImport {\0A  Name: ucrtbase.dll\0A}\0A\00"
+@crt_win_msvcp = private unnamed_addr constant [234 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.exe\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImport {\0A  Name: KERNEL32.dll\0A  ImportLookupTableRVA: 0x2030\0A  ImportAddressTableRVA: 0x2040\0A  Symbol: ExitProcess (0)\0A}\0AImport {\0A  Name: MSVCP140.dll\0A}\0A\00"
+@crt_win_object = private unnamed_addr constant [125 x i8] c"File: C:\5Cucrt\5Cbuild\5Capp.obj\0AFormat: COFF-x86-64\0AArch: x86_64\0AAddressSize: 64bit\0AImageFileHeader {\0A  OptionalHeaderSize: 0\0A}\0A\00"
+@crt_mac_ok = private unnamed_addr constant [105 x i8] c"/usr/local/tmp/app:\0A\09/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1336.0.0)\0A\00"
+@crt_mac_fw = private unnamed_addr constant [240 x i8] c"/usr/local/tmp/app:\0A\09/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1336.0.0)\0A\09/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 1.0.0, current version 1336.0.0)\0A\00"
+@crt_mac_swift = private unnamed_addr constant [190 x i8] c"/usr/local/tmp/app:\0A\09/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1336.0.0)\0A\09/usr/lib/libswiftCore.dylib (compatibility version 1.0.0, current version 1336.0.0)\0A\00"
+@crt_mac_header = private unnamed_addr constant [6 x i8] c"app:\0A\00"
+@crt_mac_space = private unnamed_addr constant [61 x i8] c"/usr/local/tmp/app:\0A\09/usr/lib/libSystem.B.dylib extra.dylib\0A\00"
+@crt_mac_paren = private unnamed_addr constant [61 x i8] c"/usr/local/tmp/app:\0A\09/usr/lib/libSystem.B.dylib(test).dylib\0A\00"
+@crt_mac_up = private unnamed_addr constant [204 x i8] c"/usr/local/tmp/app:\0A\09/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1336.0.0)\0A\09/System/Library/Frameworks/../Other.dylib (compatibility version 1.0.0, current version 1336.0.0)\0A\00"
+@crt_mac_missing = private unnamed_addr constant [156 x i8] c"/usr/local/tmp/app:\0A\09/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 1.0.0, current version 1336.0.0)\0A\00"
+
+; Report, byte length, OS, explicit libraries, expected verdict.
+%CrtCase = type { ptr, i32, i32, i32, i32 }
+@crt_cases = private constant [30 x %CrtCase] [
+  %CrtCase { ptr @crt_elf_ok, i32 155, i32 1, i32 0, i32 1 },
+  %CrtCase { ptr @crt_elf_inline, i32 90, i32 1, i32 0, i32 1 },
+  %CrtCase { ptr @crt_elf_inline_lib, i32 100, i32 1, i32 0, i32 0 },
+  %CrtCase { ptr @crt_elf_trailing, i32 95, i32 1, i32 0, i32 0 },
+  %CrtCase { ptr @crt_elf_lib, i32 104, i32 1, i32 0, i32 0 },
+  %CrtCase { ptr @crt_elf_missing, i32 70, i32 1, i32 0, i32 0 },
+  %CrtCase { ptr @crt_elf_interp, i32 157, i32 1, i32 0, i32 0 },
+  %CrtCase { ptr @crt_elf_second, i32 108, i32 1, i32 0, i32 0 },
+  %CrtCase { ptr @crt_elf_long, i32 612, i32 1, i32 0, i32 0 },
+  %CrtCase { ptr @crt_elf_nul, i32 103, i32 1, i32 0, i32 0 },
+  %CrtCase { ptr @crt_elf_object, i32 91, i32 1, i32 0, i32 0 },
+  %CrtCase { ptr @crt_win_ok, i32 201, i32 0, i32 0, i32 1 },
+  %CrtCase { ptr @crt_win_elf, i32 90, i32 0, i32 0, i32 0 },
+  %CrtCase { ptr @crt_win_file, i32 14, i32 0, i32 0, i32 0 },
+  %CrtCase { ptr @crt_win_truncated, i32 231, i32 0, i32 0, i32 0 },
+  %CrtCase { ptr @crt_win_empty, i32 220, i32 0, i32 0, i32 0 },
+  %CrtCase { ptr @crt_win_other, i32 230, i32 0, i32 0, i32 0 },
+  %CrtCase { ptr @crt_win_ucrt, i32 233, i32 0, i32 0, i32 0 },
+  %CrtCase { ptr @crt_win_msvcp, i32 233, i32 0, i32 0, i32 0 },
+  %CrtCase { ptr @crt_win_object, i32 124, i32 0, i32 0, i32 0 },
+  %CrtCase { ptr @crt_mac_ok, i32 104, i32 2, i32 0, i32 1 },
+  %CrtCase { ptr @crt_mac_fw, i32 239, i32 2, i32 1, i32 1 },
+  %CrtCase { ptr @crt_mac_swift, i32 189, i32 2, i32 1, i32 0 },
+  %CrtCase { ptr @crt_mac_header, i32 5, i32 2, i32 0, i32 0 },
+  %CrtCase { ptr @crt_mac_space, i32 60, i32 2, i32 0, i32 0 },
+  %CrtCase { ptr @crt_mac_paren, i32 60, i32 2, i32 0, i32 0 },
+  %CrtCase { ptr @crt_mac_up, i32 203, i32 2, i32 1, i32 0 },
+  %CrtCase { ptr @crt_mac_missing, i32 155, i32 2, i32 1, i32 0 },
+  %CrtCase { ptr @crt_mac_fw, i32 239, i32 2, i32 0, i32 0 },
+  %CrtCase { ptr @crt_elf_ok, i32 0, i32 1, i32 0, i32 0 }
+]
 
 ; Linter regression test inputs (H9)
 @d_fname = private unnamed_addr constant [8 x i8] c"mem.ll\00\00", align 1
-@d_nofile = private unnamed_addr constant [27 x i8] c"build/no_such_lint_file.ll\00", align 1
+@d_nofile = private unnamed_addr constant [12 x i8] c"/missing.ll\00"
 @ir_clean = private unnamed_addr constant [136 x i8] c"define dso_local float @ok() {\0Aentry:\0A  %a = alloca i32\0A  %x = fadd float 5.000000e-01, 0x40019999A0000000\0A  ret float %x\0A}\0A\00\00\00\00\00\00\00\00\00\00\00\00", align 1
 @ir_clean_fp = private unnamed_addr constant [158 x i8] c"define dso_local float @ml(\0A  i32 %n\0A) nounwind {\0Aentry:\0A  %a = alloca i32\0A  br label %body\0Abody:\0A  %alloca = add i32 %n, 1\0A  ret float 0x36A0000000000000\0A}\0A\00", align 1
 @ir_bad_dec = private unnamed_addr constant [100 x i8] c"define dso_local float @bad(float %x) {\0Aentry:\0A  %r = fadd float %x, 2.200000e+00\0A  ret float %r\0A}\0A\00", align 1
@@ -228,8 +299,8 @@ declare void @test_platform_extra()
 @d_decl_prv = private unnamed_addr constant [9 x i8] c"@priv_fn\00", align 1
 
 ; Manifest round-trip & M3 precedence & lockfile error test data (C4 / M3 / M7)
-@d_man_f = private unnamed_addr constant [23 x i8] c"build/lml_man_test.tmp\00", align 1
-@d_lk_f = private unnamed_addr constant [24 x i8] c"build/lml_lock_test.tmp\00", align 1
+@d_man_f = private unnamed_addr constant [10 x i8] c"/lml.json\00"
+@d_lk_f = private unnamed_addr constant [10 x i8] c"/lml.lock\00"
 @d_man_json = private unnamed_addr constant [165 x i8] c"{\22name\22:\22p\22,\22optLevel\22:\22O3\22,\22cpu\22:\22native\22,\22winLibs\22:[\22kernel32.lib\22],\22customKey\22:42,\22targets\22:{\22linux-x86_64\22:{\22entry\22:\22arch_entry\22},\22linux\22:{\22entry\22:\22os_entry\22}}}\00", align 1
 @d_lk_bad = private unnamed_addr constant [40 x i8] c"{\22packages\22:{\22a\22:{\22commit\22:\22abc\22 BROKEN\00", align 1
 @d_o3 = private unnamed_addr constant [3 x i8] c"O3\00", align 1
@@ -246,21 +317,21 @@ declare void @test_platform_extra()
 @d_a64 = private unnamed_addr constant [8 x i8] c"aarch64\00", align 1
 @d_fw_cf = private unnamed_addr constant [15 x i8] c"CoreFoundation\00", align 1
 @d_short_ent = private unnamed_addr constant [10 x i8] c"short_ent\00", align 1
-@d_fw_man_f = private unnamed_addr constant [26 x i8] c"build/lml_fw_man_test.tmp\00", align 1
-@d_fw_man_j = private unnamed_addr constant [121 x i8] c"{\22name\22:\22fw\22,\22libs\22:[\22-framework\22,\22Cocoa\22,\22-framework\22,\22CoreFoundation\22,\22-framework\22,\22Cocoa\22],\22platforms\22:[\22linux-x64\22]}\00", align 1
+@d_fw_man_f = private unnamed_addr constant [16 x i8] c"/framework.json\00"
+@d_fw_man_j = private unnamed_addr constant [171 x i8] c"{\22name\22:\22fw\22,\22libs\22:[\22-framework\22,\22Cocoa\22,\22-framework\22,\22CoreFoundation\22,\22-framework\22,\22Cocoa\22],\22platforms\22:[\22macos-arm64\22],\22targets\22:{\22macos-arm64\22:{\22entry\22:\22short_ent\22}}}\00"
 @d_sh_man_j = private unnamed_addr constant [113 x i8] c"{\22name\22:\22sh\22,\22platforms\22:[\22linux-x64\22],\22targets\22:{\22linux-x64\22:{\22entry\22:\22short_ent\22},\22linux\22:{\22entry\22:\22os_ent\22}}}\00", align 1
-@d_dia_root = private unnamed_addr constant [17 x i8] c"build/lml_reldia\00", align 1
-@d_dia_a = private unnamed_addr constant [19 x i8] c"build/lml_reldia/a\00", align 1
-@d_dia_b = private unnamed_addr constant [23 x i8] c"build/lml_reldia/sub/b\00", align 1
-@d_dia_u1 = private unnamed_addr constant [22 x i8] c"build/lml_reldia/util\00", align 1
-@d_dia_u2 = private unnamed_addr constant [26 x i8] c"build/lml_reldia/sub/util\00", align 1
-@d_dia_mf = private unnamed_addr constant [26 x i8] c"build/lml_reldia/lml.json\00", align 1
-@d_dia_af = private unnamed_addr constant [32 x i8] c"build/lml_reldia/a/lml-pkg.json\00", align 1
-@d_dia_bf = private unnamed_addr constant [36 x i8] c"build/lml_reldia/sub/b/lml-pkg.json\00", align 1
-@d_dia_u1f = private unnamed_addr constant [35 x i8] c"build/lml_reldia/util/lml-pkg.json\00", align 1
-@d_dia_u2f = private unnamed_addr constant [39 x i8] c"build/lml_reldia/sub/util/lml-pkg.json\00", align 1
+@d_dia_a = private unnamed_addr constant [3 x i8] c"/a\00"
+@d_dia_b = private unnamed_addr constant [7 x i8] c"/sub/b\00"
+@d_dia_u1 = private unnamed_addr constant [6 x i8] c"/util\00"
+@d_dia_u2 = private unnamed_addr constant [10 x i8] c"/sub/util\00"
+@d_dia_mf = private unnamed_addr constant [10 x i8] c"/lml.json\00"
+@d_dia_af = private unnamed_addr constant [16 x i8] c"/a/lml-pkg.json\00"
+@d_dia_bf = private unnamed_addr constant [20 x i8] c"/sub/b/lml-pkg.json\00"
+@d_dia_u1f = private unnamed_addr constant [19 x i8] c"/util/lml-pkg.json\00"
+@d_dia_u2f = private unnamed_addr constant [23 x i8] c"/sub/util/lml-pkg.json\00"
 @d_dia_mj = private unnamed_addr constant [60 x i8] c"{\22name\22:\22r\22,\22dependencies\22:{\22a\22:\22path:a\22,\22b\22:\22path:sub/b\22}}\00", align 1
 @d_dia_abj = private unnamed_addr constant [62 x i8] c"{\22name\22:\22x\22,\22sources\22:[],\22dependencies\22:{\22u\22:\22path:../util\22}}\00", align 1
+@d_dia_shared = private unnamed_addr constant [65 x i8] c"{\22name\22:\22x\22,\22sources\22:[],\22dependencies\22:{\22u\22:\22path:../../util\22}}\00"
 @d_dia_uj = private unnamed_addr constant [26 x i8] c"{\22name\22:\22u\22,\22sources\22:[]}\00", align 1
 
 ; Audit v2 regression test data (LML-H3/H6/M1..M5/M7/L1/L4/L6/L7)
@@ -278,7 +349,7 @@ declare void @test_platform_extra()
 @d_j_badn = private unnamed_addr constant [3 x i8] c"-2\00", align 1
 @d_j_bada = private unnamed_addr constant [4 x i8] c"abc\00", align 1
 @d_j_badb = private unnamed_addr constant [7 x i8] c"999999\00", align 1
-@d_lp_f = private unnamed_addr constant [22 x i8] c"build/lml_lp_test.tmp\00", align 1
+@d_lp_f = private unnamed_addr constant [10 x i8] c"/lml.json\00"
 @d_lp_json = private unnamed_addr constant [111 x i8] c"{\22name\22:\22lp\22,\22lto\22:\22thin\22,\22profile\22:\22p.afdo\22,\22targets\22:{\22linux-x86_64\22:{\22lto\22:\22full\22,\22profile\22:\22linux.afdo\22}}}\00", align 1
 @d_lp_thin_lo = private unnamed_addr constant [5 x i8] c"thin\00", align 1
 @d_lp_p1 = private unnamed_addr constant [7 x i8] c"p.afdo\00", align 1
@@ -315,19 +386,77 @@ declare void @test_platform_extra()
 @a_q_cmd = private unnamed_addr constant [28 x i8] c"prog \22hello \22\22world\22\22\22 tail\00", align 1
 @a_q_ex1 = private unnamed_addr constant [14 x i8] c"hello \22world\22\00", align 1
 @a_q_ex2 = private unnamed_addr constant [5 x i8] c"tail\00", align 1
-@a_jc_base = private unnamed_addr constant [7 x i8] c"build/\00", align 1
+@tmp_confined = private unnamed_addr constant [20 x i8] c"build/lml_confined_\00"
+@a_jc_base = private unnamed_addr constant [2 x i8] c"/\00"
 @a_jc_rel = private unnamed_addr constant [12 x i8] c"sub/file.ll\00", align 1
 @a_j_man_tr = private unnamed_addr constant [23 x i8] c"{\22name\22:\22ok\22} trailing\00", align 1
 @a_j_lk_tr = private unnamed_addr constant [24 x i8] c"{\22packages\22:{}} garbage\00", align 1
-@a_j_f = private unnamed_addr constant [20 x i8] c"build/lml_aud_j.tmp\00", align 1
-@a_lk_dir = private unnamed_addr constant [17 x i8] c"build/lml_aud_lk\00", align 1
-@a_lk_mf = private unnamed_addr constant [26 x i8] c"build/lml_aud_lk/lml.json\00", align 1
-@a_lk_lf = private unnamed_addr constant [26 x i8] c"build/lml_aud_lk/lml.lock\00", align 1
+@a_j_f = private unnamed_addr constant [14 x i8] c"/invalid.json\00"
+@a_lk_mf = private unnamed_addr constant [10 x i8] c"/lml.json\00"
+@a_lk_lf = private unnamed_addr constant [10 x i8] c"/lml.lock\00"
+@active_only = private unnamed_addr constant [70 x i8] c"{\22name\22:\22app\22,\22platforms\22:[\22linux\22],\22dependencies\22:{\22u\22:\22path:util\22}}\00"
+@active_name = private unnamed_addr constant [2 x i8] c"u\00"
+@stale_sha = private unnamed_addr constant [41 x i8] c"fedcba9876543210fedcba9876543210fedcba98\00"
 @a_lk_mj = private unnamed_addr constant [88 x i8] c"{\22name\22:\22app\22,\22targets\22:{\22windows\22:{\22dependencies\22:{\22winpkg\22:\22github:org/winpkg#v1\22}}}}\00", align 1
 @a_lk_bad = private unnamed_addr constant [24 x i8] c"{ \22packages\22: { CORRUPT\00", align 1
 @a_lk_ok = private unnamed_addr constant [282 x i8] c"{\22packages\22:{\22winpkg\22:{\22spec\22:\22github:org/winpkg#v1\22,\22commit\22:\220123456789abcdef0123456789abcdef01234567\22,\22url\22:\22https://github.com/org/winpkg.git\22},\22stale\22:{\22spec\22:\22github:org/stale#v1\22,\22commit\22:\22fedcba9876543210fedcba9876543210fedcba98\22,\22url\22:\22https://github.com/org/stale.git\22}}}\00", align 1
 @a_lk_kwin = private unnamed_addr constant [7 x i8] c"winpkg\00", align 1
 @a_lk_kstale = private unnamed_addr constant [6 x i8] c"stale\00", align 1
+
+@tmp_platform = private unnamed_addr constant [20 x i8] c"build/lml_platform_\00"
+@tmp_lto = private unnamed_addr constant [15 x i8] c"build/lml_lto_\00"
+@tmp_audit = private unnamed_addr constant [17 x i8] c"build/lml_audit_\00"
+@tmp_diamond = private unnamed_addr constant [19 x i8] c"build/lml_diamond_\00"
+@tmp_verifier = private unnamed_addr constant [20 x i8] c"build/lml_verifier_\00"
+@tmp_manifest = private unnamed_addr constant [20 x i8] c"build/lml_manifest_\00"
+@tmp_lint = private unnamed_addr constant [16 x i8] c"build/lml_lint_\00"
+@build_dir = private unnamed_addr constant [6 x i8] c"build\00"
+
+define internal void @with_tmp(ptr %prefix, ptr %test) nounwind {
+entry:
+  %buf = alloca %struct.LmlByteBuf, align 8
+  call void @lml_buf_init(ptr %buf)
+  %pid = call i32 @cli_get_pid()
+  %a = call i32 @lml_buf_push_cstr(ptr %buf, ptr %prefix)
+  %b = call i32 @lml_buf_push_u32_dec(ptr %buf, i32 %pid)
+  %name = and i32 %a, %b
+  %valid = icmp ne i32 %name, 0
+  %parent = call i32 @cli_path_kind_nofollow(ptr @build_dir)
+  %real = icmp eq i32 %parent, 2
+  %safe = and i1 %valid, %real
+  br i1 %safe, label %check, label %fail
+check:
+  %dir = load ptr, ptr %buf
+  %kind = call i32 @cli_path_kind_nofollow(ptr %dir)
+  %absent = icmp eq i32 %kind, 0
+  br i1 %absent, label %create, label %fail
+create:
+  %created = call i32 @test_mkdir_exclusive(ptr %dir)
+  %owned = icmp ne i32 %created, 0
+  br i1 %owned, label %run, label %fail
+run:
+  call void %test(ptr %dir)
+  %removed = call i32 @cli_remove_dir_recursive(ptr %dir)
+  %after = call i32 @cli_path_kind_nofollow(ptr %dir)
+  %gone = icmp eq i32 %after, 0
+  %success = icmp ne i32 %removed, 0
+  %clean = and i1 %success, %gone
+  br i1 %clean, label %done, label %fail
+fail:
+  call void @lml_test_record(ptr %prefix, i32 0)
+  br label %done
+done:
+  call void @lml_buf_free(ptr %buf)
+  ret void
+}
+
+; Relative test paths only. Prefix + decimal PID + literal suffix < 64 bytes.
+define hidden void @fixture_path(ptr %out, ptr %dir, ptr %suffix) nounwind {
+entry:
+  %base = call i32 @lml_str_copy(ptr %out, i32 128, ptr %dir)
+  %len = call i32 @lml_str_append(ptr %out, i32 128, ptr %suffix)
+  ret void
+}
 
 define internal void @test_path_and_quoting() nounwind {
 entry:
@@ -474,11 +603,11 @@ entry:
   call void @lml_test_record(ptr @t_cli_git, i32 %goki)
 
   ; H7: split_git_spec for SCP-style git@host:org/repo@ref#sub and https://user:pass@host/org/r@ref#sub
-  call void @cli_split_git_spec(ptr @d_sp_ssh, ptr %base, i32 128, ptr %ref, i32 64, ptr %sub, i32 64)
+  %ssh = call i32 @cli_split_git_spec(ptr @d_sp_ssh, ptr %base, i32 128, ptr %ref, i32 64, ptr %sub, i32 64)
   %s1 = call i32 @lml_str_eq(ptr %base, ptr @d_sp_ssh_b)
   %s2 = call i32 @lml_str_eq(ptr %ref, ptr @d_sp_v1)
   %s3 = call i32 @lml_str_eq(ptr %sub, ptr @d_sp_core)
-  call void @cli_split_git_spec(ptr @d_sp_uinfo, ptr %base, i32 128, ptr %ref, i32 64, ptr %sub, i32 64)
+  %https = call i32 @cli_split_git_spec(ptr @d_sp_uinfo, ptr %base, i32 128, ptr %ref, i32 64, ptr %sub, i32 64)
   %s4 = call i32 @lml_str_eq(ptr %base, ptr @d_sp_uinfo_b)
   %s5 = call i32 @lml_str_eq(ptr %ref, ptr @d_sp_main)
   %s6 = call i32 @lml_str_eq(ptr %sub, ptr @d_sp_sub)
@@ -494,7 +623,15 @@ entry:
   %sab = and i1 %sa, %sb
   %sok = and i1 %sab, %sc
   %soki = zext i1 %sok to i32
-  call void @lml_test_record(ptr @t_cli_spc, i32 %soki)
+  ; Leave exactly one byte too little for the URL or ref terminator.
+  %url_cut = call i32 @cli_split_git_spec(ptr @d_sp_uinfo, ptr %base, i32 35, ptr %ref, i32 64, ptr %sub, i32 64)
+  %ref_cut = call i32 @cli_split_git_spec(ptr @d_sp_uinfo, ptr %base, i32 128, ptr %ref, i32 4, ptr %sub, i32 64)
+  %cut = or i32 %url_cut, %ref_cut
+  %rejected = icmp eq i32 %cut, 0
+  %valid = and i32 %ssh, %https
+  %both = and i32 %valid, %soki
+  %result = select i1 %rejected, i32 %both, i32 0
+  call void @lml_test_record(ptr @t_cli_spc, i32 %result)
   ret void
 }
 
@@ -572,64 +709,34 @@ entry:
 
 define internal void @test_zero_crt_parser() nounwind {
 entry:
-  %n1 = call i32 @lml_str_len(ptr @crt_elf_ok)
-  %n1a = call i32 @lml_str_len(ptr @crt_elf_1l_ok)
-  %n1b = call i32 @lml_str_len(ptr @crt_elf_1l_bad)
-  %n1c = call i32 @lml_str_len(ptr @crt_elf_1l_trl)
-  %n2 = call i32 @lml_str_len(ptr @crt_elf_bad)
-  %n3 = call i32 @lml_str_len(ptr @crt_elf_miss)
-  %n4 = call i32 @lml_str_len(ptr @crt_win_ok)
-  %n5 = call i32 @lml_str_len(ptr @crt_win_bad)
-  %n6 = call i32 @lml_str_len(ptr @crt_mac_ok)
-  %n7 = call i32 @lml_str_len(ptr @crt_mac_fw)
-  %n8 = call i32 @lml_str_len(ptr @crt_mac_bad)
-
-  %r1 = call i32 @cli_verify_zero_crt_output(ptr @crt_elf_ok, i32 %n1, i32 1, i32 0, i32 1)
-  %r1a = call i32 @cli_verify_zero_crt_output(ptr @crt_elf_1l_ok, i32 %n1a, i32 1, i32 0, i32 1)
-  %r1b = call i32 @cli_verify_zero_crt_output(ptr @crt_elf_1l_bad, i32 %n1b, i32 1, i32 0, i32 1)
-  %r1c = call i32 @cli_verify_zero_crt_output(ptr @crt_elf_1l_trl, i32 %n1c, i32 1, i32 0, i32 1)
-  %r2 = call i32 @cli_verify_zero_crt_output(ptr @crt_elf_bad, i32 %n2, i32 1, i32 0, i32 1)
-  %r3 = call i32 @cli_verify_zero_crt_output(ptr @crt_elf_miss, i32 %n3, i32 1, i32 0, i32 1)
-  %r4 = call i32 @cli_verify_zero_crt_output(ptr @crt_win_ok, i32 %n4, i32 0, i32 0, i32 1)
-  %r5 = call i32 @cli_verify_zero_crt_output(ptr @crt_win_bad, i32 %n5, i32 0, i32 0, i32 1)
-  %r6 = call i32 @cli_verify_zero_crt_output(ptr @crt_mac_ok, i32 %n6, i32 2, i32 0, i32 1)
-  %r7 = call i32 @cli_verify_zero_crt_output(ptr @crt_mac_fw, i32 %n7, i32 2, i32 0, i32 1)
-  %r8 = call i32 @cli_verify_zero_crt_output(ptr @crt_mac_fw, i32 %n7, i32 2, i32 1, i32 1)
-  %r9 = call i32 @cli_verify_zero_crt_output(ptr @crt_mac_bad, i32 %n8, i32 2, i32 1, i32 1)
-  %r10 = call i32 @cli_verify_zero_crt_output(ptr @crt_elf_ok, i32 0, i32 1, i32 0, i32 1)
-
-  %b1 = icmp eq i32 %r1, 1
-  %b1a = icmp eq i32 %r1a, 1
-  %b1b = icmp eq i32 %r1b, 0
-  %b1c = icmp eq i32 %r1c, 0
-  %b2 = icmp eq i32 %r2, 0
-  %b3 = icmp eq i32 %r3, 0
-  %b4 = icmp eq i32 %r4, 1
-  %b5 = icmp eq i32 %r5, 0
-  %b6 = icmp eq i32 %r6, 1
-  %b7 = icmp eq i32 %r7, 0
-  %b8 = icmp eq i32 %r8, 1
-  %b9 = icmp eq i32 %r9, 0
-  %b10 = icmp eq i32 %r10, 0
-  %a0 = and i1 %b1a, %b1b
-  %a0b = and i1 %a0, %b1c
-  %a1 = and i1 %b1, %b2
-  %a2 = and i1 %b3, %b4
-  %a3 = and i1 %b5, %b6
-  %a4 = and i1 %b7, %b8
-  %a5 = and i1 %b9, %b10
-  %x1 = and i1 %a1, %a2
-  %x2 = and i1 %a3, %a4
-  %x12 = and i1 %x1, %x2
-  %x123 = and i1 %x12, %a5
-  %ok = and i1 %x123, %a0b
-  %oki = zext i1 %ok to i32
-  call void @lml_test_record(ptr @t_cli_crt, i32 %oki)
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %next, %loop ]
+  %ok = phi i1 [ true, %entry ], [ %all, %loop ]
+  %p = getelementptr %CrtCase, ptr @crt_cases, i32 %i
+  %case = load %CrtCase, ptr %p
+  %text = extractvalue %CrtCase %case, 0
+  %len = extractvalue %CrtCase %case, 1
+  %os = extractvalue %CrtCase %case, 2
+  %libs = extractvalue %CrtCase %case, 3
+  %expected = extractvalue %CrtCase %case, 4
+  %actual = call i32 @cli_verify_zero_crt_output(ptr %text, i32 %len, i32 %os, i32 %libs, i32 1)
+  %match = icmp eq i32 %actual, %expected
+  %all = and i1 %ok, %match
+  %next = add i32 %i, 1
+  %done = icmp eq i32 %next, 30
+  br i1 %done, label %finish, label %loop
+finish:
+  %result = zext i1 %all to i32
+  call void @lml_test_record(ptr @t_cli_crt, i32 %result)
   ret void
 }
 
-define internal void @test_lint_regressions() nounwind {
+define internal void @test_lint_regressions(ptr %dir) nounwind {
 entry:
+  %d_nofile = alloca [128 x i8], align 1
+
+  call void @fixture_path(ptr %d_nofile, ptr %dir, ptr @d_nofile)
   %n0 = call i32 @lml_str_len(ptr @ir_clean)
   %n0b = call i32 @lml_str_len(ptr @ir_clean_fp)
   %n1 = call i32 @lml_str_len(ptr @ir_bad_dec)
@@ -651,7 +758,7 @@ entry:
   %r6 = call i32 @cli_lint_buffer(ptr @d_fname, ptr @ir_bad_vec, i32 %n6, i32 1)
   %r7 = call i32 @cli_lint_buffer(ptr @d_fname, ptr @ir_bad_tab, i32 %n7, i32 1)
   %r8 = call i32 @cli_lint_buffer(ptr @d_fname, ptr @ir_bad_alloca, i32 %n8, i32 1)
-  %r9 = call i32 @cli_lint_file(ptr @d_nofile, i32 1)
+  %r9 = call i32 @cli_lint_file(ptr %d_nofile, i32 1)
 
   %k0 = icmp eq i32 %r0, 0
   %k0b = icmp eq i32 %r0b, 0
@@ -769,7 +876,7 @@ entry:
   call void @lml_buf_init(ptr %types)
   call void @lml_buf_init(ptr %decls)
   %din_n = call i32 @lml_str_len(ptr @ir_decls_in)
-  call void @cli_decls_extract_buffer(ptr @ir_decls_in, i32 %din_n, ptr %seen, ptr %types, ptr %decls)
+  %extracted = call i32 @cli_decls_extract_buffer(ptr @ir_decls_in, i32 %din_n, ptr %seen, ptr %types, ptr %decls)
   %tdp = getelementptr %struct.LmlByteBuf, ptr %types, i64 0, i32 0
   %ddp = getelementptr %struct.LmlByteBuf, ptr %decls, i64 0, i32 0
   %ts = load ptr, ptr %tdp, align 8
@@ -798,25 +905,31 @@ entry:
   %x2 = and i1 %a3, %b7
   %ok = and i1 %x1, %x2
   %oki = zext i1 %ok to i32
-  call void @lml_test_record(ptr @t_cli_dcl, i32 %oki)
+  %valid = and i32 %oki, %extracted
+  call void @lml_test_record(ptr @t_cli_dcl, i32 %valid)
   ret void
 }
 
-define internal void @test_manifest_and_lock() nounwind {
+define internal void @test_manifest_and_lock(ptr %dir) nounwind {
 entry:
   %man1 = alloca %struct.LmlManifest, align 8
   %man2 = alloca %struct.LmlManifest, align 8
   %man3 = alloca %struct.LmlManifest, align 8
   %raw = alloca %struct.LmlByteBuf, align 8
   %lf = alloca %struct.LmlLockFile, align 8
+  %d_man_f = alloca [128 x i8], align 1
+  %d_lk_f = alloca [128 x i8], align 1
+
+  call void @fixture_path(ptr %d_man_f, ptr %dir, ptr @d_man_f)
+  call void @fixture_path(ptr %d_lk_f, ptr %dir, ptr @d_lk_f)
 
   %mlen = call i32 @lml_str_len(ptr @d_man_json)
-  %mw = call i32 @cli_write_file(ptr @d_man_f, ptr @d_man_json, i32 %mlen)
+  %mw = call i32 @cli_write_file(ptr %d_man_f, ptr @d_man_json, i32 %mlen)
   ; Load top-level (null, null), save, verify raw "targets", "winLibs", "customKey" preserved (C4)
-  %ml1 = call i32 @cli_manifest_load(ptr @d_man_f, ptr null, ptr null, ptr %man1)
-  %ms = call i32 @cli_manifest_save(ptr @d_man_f, ptr %man1)
+  %ml1 = call i32 @cli_manifest_load(ptr %d_man_f, ptr null, ptr null, ptr %man1)
+  %ms = call i32 @cli_manifest_save(ptr %d_man_f, ptr %man1)
   call void @lml_buf_init(ptr %raw)
-  %mr = call i32 @cli_read_file(ptr @d_man_f, ptr %raw)
+  %mr = call i32 @cli_read_file(ptr %d_man_f, ptr %raw)
   %rdp = getelementptr %struct.LmlByteBuf, ptr %raw, i64 0, i32 0
   %rstr = load ptr, ptr %rdp, align 8
   %ft = call i32 @lml_str_find(ptr %rstr, ptr @d_k_targets)
@@ -824,9 +937,8 @@ entry:
   %fc = call i32 @lml_str_find(ptr %rstr, ptr @d_k_custom)
   call void @lml_buf_free(ptr %raw)
   ; Reload with (null, null) for optLevel/cpu check, and with (linux, x86_64) for M3 precedence check!
-  %ml2 = call i32 @cli_manifest_load(ptr @d_man_f, ptr null, ptr null, ptr %man2)
-  %ml3 = call i32 @cli_manifest_load(ptr @d_man_f, ptr @d_lin, ptr @d_x64, ptr %man3)
-  %md = call i32 @cli_delete_file(ptr @d_man_f)
+  %ml2 = call i32 @cli_manifest_load(ptr %d_man_f, ptr null, ptr null, ptr %man2)
+  %ml3 = call i32 @cli_manifest_load(ptr %d_man_f, ptr @d_lin, ptr @d_x64, ptr %man3)
 
   %m2_opt = getelementptr %struct.LmlManifest, ptr %man2, i64 0, i32 19
   %m2_cpu = getelementptr %struct.LmlManifest, ptr %man2, i64 0, i32 20
@@ -840,9 +952,10 @@ entry:
 
   ; M7: Corrupted lockfile returns 0 cleanly without leaking
   %lken = call i32 @lml_str_len(ptr @d_lk_bad)
-  %lw = call i32 @cli_write_file(ptr @d_lk_f, ptr @d_lk_bad, i32 %lken)
-  %ll = call i32 @cli_lock_load(ptr @d_lk_f, ptr %lf)
-  %ld_lk = call i32 @cli_delete_file(ptr @d_lk_f)
+  %lw = call i32 @cli_write_file(ptr %d_lk_f, ptr @d_lk_bad, i32 %lken)
+  %ll = call i32 @cli_lock_load(ptr %d_lk_f, ptr %lf)
+  call void @cli_lock_free(ptr %lf)
+  call void @test_hash_roundtrip(ptr %d_lk_f)
 
   %b1 = icmp ne i32 %mw, 0
   %b2 = icmp ne i32 %ml1, 0
@@ -876,19 +989,20 @@ entry:
   ret void
 }
 
-define internal void @test_verifier_regressions() nounwind {
+define internal void @test_verifier_regressions(ptr %dir) nounwind {
 entry:
   %mfw = alloca %struct.LmlManifest, align 8
   %msh = alloca %struct.LmlManifest, align 8
-  %mdia = alloca %struct.LmlManifest, align 8
   %res1 = alloca %struct.LmlResolved, align 8
-  %res2 = alloca %struct.LmlResolved, align 8
+  %d_fw_man_f = alloca [128 x i8], align 1
+
+  call void @fixture_path(ptr %d_fw_man_f, ptr %dir, ptr @d_fw_man_f)
 
   ; 1. macOS multi-framework pair dedup + validation
   %fwl = call i32 @lml_str_len(ptr @d_fw_man_j)
-  %w1 = call i32 @cli_write_file(ptr @d_fw_man_f, ptr @d_fw_man_j, i32 %fwl)
-  %l1 = call i32 @cli_manifest_load(ptr @d_fw_man_f, ptr @d_mac, ptr @d_a64, ptr %mfw)
-  %r1 = call i32 @cli_resolve_all(ptr @d_dia_root, ptr %mfw, ptr @d_mac, ptr @d_a64, i32 0, i32 0, ptr %res1)
+  %w1 = call i32 @cli_write_file(ptr %d_fw_man_f, ptr @d_fw_man_j, i32 %fwl)
+  %l1 = call i32 @cli_manifest_load(ptr %d_fw_man_f, ptr @d_mac, ptr @d_a64, ptr %mfw)
+  %r1 = call i32 @cli_resolve_all(ptr %dir, ptr %mfw, ptr @d_mac, ptr @d_a64, i32 0, i32 0, ptr %res1)
   %rlibs = getelementptr %struct.LmlResolved, ptr %res1, i64 0, i32 2
   %rlp = getelementptr %struct.LmlStrList, ptr %rlibs, i64 0, i32 1
   %rlcnt = load i32, ptr %rlp, align 4
@@ -897,14 +1011,26 @@ entry:
   %g3 = call ptr @cli_slist_get(ptr %rlibs, i32 3)
   %eq_fw = call i32 @lml_str_eq(ptr %g2, ptr @d_lib_m_fw)
   %eq_cf = call i32 @lml_str_eq(ptr %g3, ptr @d_fw_cf)
+  %first_flag = call ptr @cli_slist_get(ptr %rlibs, i32 0)
+  %first_name = call ptr @cli_slist_get(ptr %rlibs, i32 1)
+  %flag_ok = call i32 @lml_str_eq(ptr %first_flag, ptr @d_lib_m_fw)
+  %cocoa_ok = call i32 @lml_str_eq(ptr %first_name, ptr @d_lib_m_cc)
+  %mac_entry = getelementptr %struct.LmlManifest, ptr %mfw, i64 0, i32 2
+  %alias_ok = call i32 @lml_str_eq(ptr %mac_entry, ptr @d_short_ent)
   call void @cli_resolved_free(ptr %res1)
   call void @cli_manifest_free(ptr %mfw)
 
   ; 2. Shorthand platform & target alias matching ("linux-x64" matches ("linux", "x86_64"))
   %shl = call i32 @lml_str_len(ptr @d_sh_man_j)
-  %w2 = call i32 @cli_write_file(ptr @d_fw_man_f, ptr @d_sh_man_j, i32 %shl)
-  %l2 = call i32 @cli_manifest_load(ptr @d_fw_man_f, ptr @d_lin, ptr @d_x64, ptr %msh)
-  %del1 = call i32 @cli_delete_file(ptr @d_fw_man_f)
+  %w2 = call i32 @cli_write_file(ptr %d_fw_man_f, ptr @d_sh_man_j, i32 %shl)
+  ; Parsing is target-aware, but root platform enforcement happens at resolution.
+  %loaded = call i32 @cli_manifest_load(ptr %d_fw_man_f, ptr @d_mac, ptr @d_a64, ptr %mfw)
+  %unsupported = call i32 @cli_resolve_all(ptr %dir, ptr %mfw, ptr @d_mac, ptr @d_a64, i32 0, i32 0, ptr %res1)
+  %rejected = icmp eq i32 %unsupported, 0
+  %negative = select i1 %rejected, i32 %loaded, i32 0
+  call void @cli_resolved_free(ptr %res1)
+  call void @cli_manifest_free(ptr %mfw)
+  %l2 = call i32 @cli_manifest_load(ptr %d_fw_man_f, ptr @d_lin, ptr @d_x64, ptr %msh)
   %sup1 = call i32 @cli_pkg_supports_target(ptr %msh, ptr @d_lin, ptr @d_x64)
   %sup0 = call i32 @cli_pkg_supports_target(ptr %msh, ptr @d_lin, ptr @d_a64)
   %sh_ent = getelementptr %struct.LmlManifest, ptr %msh, i64 0, i32 2
@@ -935,30 +1061,90 @@ entry:
   %y1 = and i1 %x1, %x2
   %ok_fw = and i1 %y1, %x3
   %ok_fwi = zext i1 %ok_fw to i32
-  call void @lml_test_record(ptr @t_cli_mfw, i32 %ok_fwi)
+  %passed0 = and i32 %ok_fwi, %flag_ok
+  %passed1 = and i32 %passed0, %cocoa_ok
+  %passed2 = and i32 %passed1, %alias_ok
+  %passed = and i32 %passed2, %negative
+  call void @lml_test_record(ptr @t_cli_mfw, i32 %passed)
 
-  ; 3. Relative path: diamond conflict at different directory depths ("path:../util" in a/ vs sub/b/)
-  %mk1 = call i32 @cli_mkdir_p(ptr @d_dia_a)
-  %mk2 = call i32 @cli_mkdir_p(ptr @d_dia_b)
-  %mk3 = call i32 @cli_mkdir_p(ptr @d_dia_u1)
-  %mk4 = call i32 @cli_mkdir_p(ptr @d_dia_u2)
+  ret void
+}
+
+define internal void @test_diamond(ptr %dir) nounwind {
+entry:
+  %mdia = alloca %struct.LmlManifest, align 8
+  %res2 = alloca %struct.LmlResolved, align 8
+  %d_dia_a = alloca [128 x i8], align 1
+  %d_dia_b = alloca [128 x i8], align 1
+  %d_dia_u1 = alloca [128 x i8], align 1
+  %d_dia_u2 = alloca [128 x i8], align 1
+  %d_dia_mf = alloca [128 x i8], align 1
+  %d_dia_af = alloca [128 x i8], align 1
+  %d_dia_bf = alloca [128 x i8], align 1
+  %d_dia_u1f = alloca [128 x i8], align 1
+  %d_dia_u2f = alloca [128 x i8], align 1
+
+  call void @fixture_path(ptr %d_dia_a, ptr %dir, ptr @d_dia_a)
+  call void @fixture_path(ptr %d_dia_b, ptr %dir, ptr @d_dia_b)
+  call void @fixture_path(ptr %d_dia_u1, ptr %dir, ptr @d_dia_u1)
+  call void @fixture_path(ptr %d_dia_u2, ptr %dir, ptr @d_dia_u2)
+  call void @fixture_path(ptr %d_dia_mf, ptr %dir, ptr @d_dia_mf)
+  call void @fixture_path(ptr %d_dia_af, ptr %dir, ptr @d_dia_af)
+  call void @fixture_path(ptr %d_dia_bf, ptr %dir, ptr @d_dia_bf)
+  call void @fixture_path(ptr %d_dia_u1f, ptr %dir, ptr @d_dia_u1f)
+  call void @fixture_path(ptr %d_dia_u2f, ptr %dir, ptr @d_dia_u2f)
+
+  ; Relative path: diamond conflict at different directory depths ("path:../util" in a/ vs sub/b/)
+  %mk1 = call i32 @cli_mkdir_p(ptr %d_dia_a)
+  %mk2 = call i32 @cli_mkdir_p(ptr %d_dia_b)
+  %mk3 = call i32 @cli_mkdir_p(ptr %d_dia_u1)
+  %mk4 = call i32 @cli_mkdir_p(ptr %d_dia_u2)
   %dml = call i32 @lml_str_len(ptr @d_dia_mj)
   %dabl = call i32 @lml_str_len(ptr @d_dia_abj)
   %dul = call i32 @lml_str_len(ptr @d_dia_uj)
-  %wm = call i32 @cli_write_file(ptr @d_dia_mf, ptr @d_dia_mj, i32 %dml)
-  %wa = call i32 @cli_write_file(ptr @d_dia_af, ptr @d_dia_abj, i32 %dabl)
-  %wb = call i32 @cli_write_file(ptr @d_dia_bf, ptr @d_dia_abj, i32 %dabl)
-  %wu1 = call i32 @cli_write_file(ptr @d_dia_u1f, ptr @d_dia_uj, i32 %dul)
-  %wu2 = call i32 @cli_write_file(ptr @d_dia_u2f, ptr @d_dia_uj, i32 %dul)
-  %ld_d = call i32 @cli_manifest_load(ptr @d_dia_mf, ptr @d_lin, ptr @d_x64, ptr %mdia)
-  %r_dia = call i32 @cli_resolve_all(ptr @d_dia_root, ptr %mdia, ptr @d_lin, ptr @d_x64, i32 0, i32 0, ptr %res2)
+  %wm = call i32 @cli_write_file(ptr %d_dia_mf, ptr @d_dia_mj, i32 %dml)
+  %wa = call i32 @cli_write_file(ptr %d_dia_af, ptr @d_dia_abj, i32 %dabl)
+  %shared_len = call i32 @lml_str_len(ptr @d_dia_shared)
+  %wb = call i32 @cli_write_file(ptr %d_dia_bf, ptr @d_dia_shared, i32 %shared_len)
+  %wu1 = call i32 @cli_write_file(ptr %d_dia_u1f, ptr @d_dia_uj, i32 %dul)
+  %wu2 = call i32 @cli_write_file(ptr %d_dia_u2f, ptr @d_dia_uj, i32 %dul)
+  %ld_d = call i32 @cli_manifest_load(ptr %d_dia_mf, ptr @d_lin, ptr @d_x64, ptr %mdia)
+  %setup0 = and i32 %mk1, %mk2
+  %setup1 = and i32 %setup0, %mk3
+  %setup2 = and i32 %setup1, %mk4
+  %setup3 = and i32 %setup2, %wm
+  %setup4 = and i32 %setup3, %wa
+  %setup5 = and i32 %setup4, %wb
+  %setup6 = and i32 %setup5, %wu1
+  %setup7 = and i32 %setup6, %wu2
+  %setup = and i32 %setup7, %ld_d
+  %ready = icmp ne i32 %setup, 0
+  br i1 %ready, label %control, label %finish
+control:
+  ; a and sub/b both resolve u to the same directory.
+  %resolved = call i32 @cli_resolve_all(ptr %dir, ptr %mdia, ptr @d_lin, ptr @d_x64, i32 0, i32 0, ptr %res2)
+  %countp = getelementptr %struct.LmlResolved, ptr %res2, i32 0, i32 0, i32 1
+  %count = load i32, ptr %countp
+  %three = icmp eq i32 %count, 3
+  %success = icmp eq i32 %resolved, 1
+  %shared = and i1 %success, %three
+  call void @cli_resolved_free(ptr %res2)
+  br i1 %shared, label %change, label %finish
+change:
+  ; Only change b's edge. The same relative spec now points to sub/util.
+  %rewrite = call i32 @cli_write_file(ptr %d_dia_bf, ptr @d_dia_abj, i32 %dabl)
+  %written = icmp ne i32 %rewrite, 0
+  br i1 %written, label %conflict, label %finish
+conflict:
+  %r_dia = call i32 @cli_resolve_all(ptr %dir, ptr %mdia, ptr @d_lin, ptr @d_x64, i32 0, i32 0, ptr %res2)
+  call void @cli_resolved_free(ptr %res2)
+  %rejected = icmp eq i32 %r_dia, 0
+  br label %finish
+finish:
+  %ok = phi i1 [ false, %entry ], [ false, %control ], [ false, %change ], [ %rejected, %conflict ]
   call void @cli_manifest_free(ptr %mdia)
-  %rm_d = call i32 @cli_remove_dir_recursive(ptr @d_dia_root)
-  %d1 = icmp ne i32 %ld_d, 0
-  %d2 = icmp eq i32 %r_dia, 0
-  %ok_d = and i1 %d1, %d2
-  %ok_di = zext i1 %ok_d to i32
-  call void @lml_test_record(ptr @t_cli_dia, i32 %ok_di)
+  %result = zext i1 %ok to i32
+  call void @lml_test_record(ptr @t_cli_dia, i32 %result)
   ret void
 }
 
@@ -1021,7 +1207,7 @@ entry:
   call void @lml_buf_init(ptr %types)
   call void @lml_buf_init(ptr %decls)
   %n = call i32 @lml_str_len(ptr @a_ir_m7_in)
-  call void @cli_decls_extract_buffer(ptr @a_ir_m7_in, i32 %n, ptr %seen, ptr %types, ptr %decls)
+  %extracted = call i32 @cli_decls_extract_buffer(ptr @a_ir_m7_in, i32 %n, ptr %seen, ptr %types, ptr %decls)
   %tdp = getelementptr %struct.LmlByteBuf, ptr %types, i64 0, i32 0
   %ddp = getelementptr %struct.LmlByteBuf, ptr %decls, i64 0, i32 0
   %ts = load ptr, ptr %tdp, align 8
@@ -1038,12 +1224,14 @@ entry:
   %a1 = and i1 %b1, %b2
   %ok = and i1 %a1, %b3
   %oki = zext i1 %ok to i32
-  call void @lml_test_record(ptr @t_aud_dcl, i32 %oki)
+  %valid = and i32 %oki, %extracted
+  call void @lml_test_record(ptr @t_aud_dcl, i32 %valid)
   ret void
 }
 
-define internal void @test_audit_url_quote_path() nounwind {
+define internal void @test_audit_url_quote_path(ptr %dir) nounwind {
 entry:
+  %base = alloca [128 x i8], align 1
   %sl = alloca %struct.LmlStrList, align 8
   %jbuf = alloca [1024 x i8], align 1
 
@@ -1070,7 +1258,8 @@ entry:
   call void @cli_slist_free(ptr %sl)
 
   ; LML-L1: cli_join_confined with trailing slash in base_dir
-  %jc = call i32 @cli_join_confined(ptr @a_jc_base, ptr @a_jc_rel, ptr %jbuf, i32 1024)
+  call void @fixture_path(ptr %base, ptr %dir, ptr @a_jc_base)
+  %jc = call i32 @cli_join_confined(ptr %base, ptr @a_jc_rel, ptr %jbuf, i32 1024)
 
   %k1 = icmp eq i32 %u1, 0
   %k2 = icmp eq i32 %u2, 0
@@ -1103,41 +1292,67 @@ entry:
   ret void
 }
 
-define internal void @test_audit_lock_and_json() nounwind {
+define internal void @test_audit_lock_and_json(ptr %dir) nounwind {
 entry:
   %man = alloca %struct.LmlManifest, align 8
   %man2 = alloca %struct.LmlManifest, align 8
   %lf = alloca %struct.LmlLockFile, align 8
   %res1 = alloca %struct.LmlResolved, align 8
   %res2 = alloca %struct.LmlResolved, align 8
+  %pkg = alloca [128 x i8], align 1
+  %a_j_f = alloca [128 x i8], align 1
+  %a_lk_mf = alloca [128 x i8], align 1
+  %a_lk_lf = alloca [128 x i8], align 1
+
+  call void @fixture_path(ptr %a_j_f, ptr %dir, ptr @a_j_f)
+  call void @fixture_path(ptr %a_lk_mf, ptr %dir, ptr @a_lk_mf)
+  call void @fixture_path(ptr %a_lk_lf, ptr %dir, ptr @a_lk_lf)
 
   ; LML-L7: trailing garbage after closing '}' rejected by manifest and lock loaders
   %ml1 = call i32 @lml_str_len(ptr @a_j_man_tr)
-  %w1 = call i32 @cli_write_file(ptr @a_j_f, ptr @a_j_man_tr, i32 %ml1)
-  %lm_bad = call i32 @cli_manifest_load(ptr @a_j_f, ptr null, ptr null, ptr %man)
+  %w1 = call i32 @cli_write_file(ptr %a_j_f, ptr @a_j_man_tr, i32 %ml1)
+  %lm_bad = call i32 @cli_manifest_load(ptr %a_j_f, ptr null, ptr null, ptr %man)
   %ll1 = call i32 @lml_str_len(ptr @a_j_lk_tr)
-  %w2 = call i32 @cli_write_file(ptr @a_j_f, ptr @a_j_lk_tr, i32 %ll1)
-  %lk_bad = call i32 @cli_lock_load(ptr @a_j_f, ptr %lf)
-  %del_j = call i32 @cli_delete_file(ptr @a_j_f)
+  %w2 = call i32 @cli_write_file(ptr %a_j_f, ptr @a_j_lk_tr, i32 %ll1)
+  %lk_bad = call i32 @cli_lock_load(ptr %a_j_f, ptr %lf)
+  call void @cli_lock_free(ptr %lf)
+  call void @cli_manifest_free(ptr %man)
 
-  ; LML-H3 + LML-M5: corrupted lml.lock fails closed; valid lml.lock preserves other-target pin & prunes stale
-  %mk = call i32 @cli_mkdir_p(ptr @a_lk_dir)
+  ; LML-H3 + LML-M5: corrupted lml.lock fails closed; v1 records have no edges, so keep possible transitive pins
   %mjl = call i32 @lml_str_len(ptr @a_lk_mj)
-  %wm = call i32 @cli_write_file(ptr @a_lk_mf, ptr @a_lk_mj, i32 %mjl)
+  %wm = call i32 @cli_write_file(ptr %a_lk_mf, ptr @a_lk_mj, i32 %mjl)
   %lbl = call i32 @lml_str_len(ptr @a_lk_bad)
-  %wlb = call i32 @cli_write_file(ptr @a_lk_lf, ptr @a_lk_bad, i32 %lbl)
-  %lm2 = call i32 @cli_manifest_load(ptr @a_lk_mf, ptr @d_lin, ptr @d_x64, ptr %man2)
-  %r_fail = call i32 @cli_resolve_all(ptr @a_lk_dir, ptr %man2, ptr @d_lin, ptr @d_x64, i32 0, i32 0, ptr %res1)
+  %wlb = call i32 @cli_write_file(ptr %a_lk_lf, ptr @a_lk_bad, i32 %lbl)
+  %lm2 = call i32 @cli_manifest_load(ptr %a_lk_mf, ptr @d_lin, ptr @d_x64, ptr %man2)
+  %r_fail = call i32 @cli_resolve_all(ptr %dir, ptr %man2, ptr @d_lin, ptr @d_x64, i32 0, i32 0, ptr %res1)
+  call void @cli_resolved_free(ptr %res1)
 
   %lol = call i32 @lml_str_len(ptr @a_lk_ok)
-  %wlo = call i32 @cli_write_file(ptr @a_lk_lf, ptr @a_lk_ok, i32 %lol)
-  %r_ok = call i32 @cli_resolve_all(ptr @a_lk_dir, ptr %man2, ptr @d_lin, ptr @d_x64, i32 0, i32 0, ptr %res2)
+  %wlo = call i32 @cli_write_file(ptr %a_lk_lf, ptr @a_lk_ok, i32 %lol)
+  %r_ok = call i32 @cli_resolve_all(ptr %dir, ptr %man2, ptr @d_lin, ptr @d_x64, i32 0, i32 0, ptr %res2)
   %r2_lk = getelementptr %struct.LmlResolved, ptr %res2, i64 0, i32 3
-  %f_win = call ptr @cli_lock_find(ptr %r2_lk, ptr @a_lk_kwin)
-  %f_stale = call ptr @cli_lock_find(ptr %r2_lk, ptr @a_lk_kstale)
+  %preserved_win = call i32 @check_pin(ptr %r2_lk, ptr @a_lk_kwin, ptr @d_sha_ok)
+  %preserved_other = call i32 @check_pin(ptr %r2_lk, ptr @a_lk_kstale, ptr @stale_sha)
   call void @cli_resolved_free(ptr %res2)
   call void @cli_manifest_free(ptr %man2)
-  %rm = call i32 @cli_remove_dir_recursive(ptr @a_lk_dir)
+
+  ; The same pins can both be pruned when there is no inactive graph.
+  call void @fixture_path(ptr %pkg, ptr %dir, ptr @d_dia_u1f)
+  %pkglen = call i32 @lml_str_len(ptr @d_dia_uj)
+  %write_pkg = call i32 @cli_write_file(ptr %pkg, ptr @d_dia_uj, i32 %pkglen)
+  %active_len = call i32 @lml_str_len(ptr @active_only)
+  %active_write = call i32 @cli_write_file(ptr %a_lk_mf, ptr @active_only, i32 %active_len)
+  %active_load = call i32 @cli_manifest_load(ptr %a_lk_mf, ptr @d_lin, ptr @d_x64, ptr %man2)
+  %active_run = call i32 @cli_resolve_all(ptr %dir, ptr %man2, ptr @d_lin, ptr @d_x64, i32 0, i32 0, ptr %res1)
+  %lenp = getelementptr %struct.LmlResolved, ptr %res1, i32 0, i32 3, i32 1
+  %len = load i32, ptr %lenp
+  %active_lock = getelementptr %struct.LmlResolved, ptr %res1, i32 0, i32 3
+  %pin = call ptr @cli_lock_find(ptr %active_lock, ptr @active_name)
+  %present = icmp ne ptr %pin, null
+  %one = icmp eq i32 %len, 1
+  %only_active = and i1 %one, %present
+  call void @cli_resolved_free(ptr %res1)
+  call void @cli_manifest_free(ptr %man2)
 
   %k1 = icmp ne i32 %w1, 0
   %k2 = icmp eq i32 %lm_bad, 0
@@ -1149,8 +1364,8 @@ entry:
   %k8 = icmp eq i32 %r_fail, 0
   %k9 = icmp ne i32 %wlo, 0
   %k10 = icmp ne i32 %r_ok, 0
-  %k11 = icmp ne ptr %f_win, null
-  %k12 = icmp eq ptr %f_stale, null
+  %k11 = icmp eq i32 %preserved_win, 1
+  %k12 = icmp eq i32 %preserved_other, 1
 
   %a1 = and i1 %k1, %k2
   %a2 = and i1 %k3, %k4
@@ -1164,15 +1379,23 @@ entry:
   %y1 = and i1 %x1, %x2
   %ok = and i1 %y1, %x3
   %oki = zext i1 %ok to i32
-  call void @lml_test_record(ptr @t_aud_lkj, i32 %oki)
+  %passed0 = and i32 %oki, %active_write
+  %passed1 = and i32 %passed0, %active_load
+  %passed = and i32 %passed1, %active_run
+  %setup = and i32 %passed, %write_pkg
+  %result = select i1 %only_active, i32 %setup, i32 0
+  call void @lml_test_record(ptr @t_aud_lkj, i32 %result)
   ret void
 }
 
-define internal void @test_lto_profile_jobs() nounwind {
+define internal void @test_lto_profile_jobs(ptr %dir) nounwind {
 entry:
   %m1 = alloca %struct.LmlManifest, align 8
   %m2 = alloca %struct.LmlManifest, align 8
   %raw = alloca %struct.LmlByteBuf, align 8
+  %d_lp_f = alloca [128 x i8], align 1
+
+  call void @fixture_path(ptr %d_lp_f, ptr %dir, ptr @d_lp_f)
 
   %l0 = call i32 @cli_parse_lto_mode(ptr null)
   %l1 = call i32 @cli_parse_lto_mode(ptr @d_lto_full)
@@ -1187,18 +1410,17 @@ entry:
   %j6 = call i32 @cli_parse_pos_int(ptr @d_j_badb)
 
   %jlen = call i32 @lml_str_len(ptr @d_lp_json)
-  %wr = call i32 @cli_write_file(ptr @d_lp_f, ptr @d_lp_json, i32 %jlen)
-  %ld1 = call i32 @cli_manifest_load(ptr @d_lp_f, ptr null, ptr null, ptr %m1)
-  %sv = call i32 @cli_manifest_save(ptr @d_lp_f, ptr %m1)
+  %wr = call i32 @cli_write_file(ptr %d_lp_f, ptr @d_lp_json, i32 %jlen)
+  %ld1 = call i32 @cli_manifest_load(ptr %d_lp_f, ptr null, ptr null, ptr %m1)
+  %sv = call i32 @cli_manifest_save(ptr %d_lp_f, ptr %m1)
   call void @lml_buf_init(ptr %raw)
-  %rd = call i32 @cli_read_file(ptr @d_lp_f, ptr %raw)
+  %rd = call i32 @cli_read_file(ptr %d_lp_f, ptr %raw)
   %rdp = getelementptr %struct.LmlByteBuf, ptr %raw, i64 0, i32 0
   %rstr = load ptr, ptr %rdp, align 8
   %f_lto = call i32 @lml_str_find(ptr %rstr, ptr @d_k_lto)
   %f_prf = call i32 @lml_str_find(ptr %rstr, ptr @d_k_profile)
   call void @lml_buf_free(ptr %raw)
-  %ld2 = call i32 @cli_manifest_load(ptr @d_lp_f, ptr @d_lin, ptr @d_x64, ptr %m2)
-  %del = call i32 @cli_delete_file(ptr @d_lp_f)
+  %ld2 = call i32 @cli_manifest_load(ptr %d_lp_f, ptr @d_lin, ptr @d_x64, ptr %m2)
 
   %m1_lto = getelementptr %struct.LmlManifest, ptr %m1, i64 0, i32 25
   %m1_prf = getelementptr %struct.LmlManifest, ptr %m1, i64 0, i32 26
@@ -1257,24 +1479,359 @@ entry:
   ret void
 }
 
+@t_hashes = private unnamed_addr constant [24 x i8] c"cli/lock_hash_roundtrip\00"
+@empty = private unnamed_addr constant [1 x i8] c"\00"
+@sha256 = private unnamed_addr constant [65 x i8] c"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\00"
+@spec1 = private unnamed_addr constant [15 x i8] c"github:org/one\00"
+@spec2 = private unnamed_addr constant [15 x i8] c"github:org/two\00"
+
+define internal i32 @check_pin(ptr %lock, ptr %name, ptr %expected) nounwind {
+entry:
+  %pin = call ptr @cli_lock_find(ptr %lock, ptr %name)
+  %found = icmp ne ptr %pin, null
+  br i1 %found, label %compare, label %missing
+compare:
+  %sha = getelementptr %struct.LmlLockEntry, ptr %pin, i32 0, i32 3
+  %equal = call i32 @lml_str_eq(ptr %sha, ptr %expected)
+  ret i32 %equal
+missing:
+  ret i32 0
+}
+
+define internal void @test_hash_roundtrip(ptr %path) nounwind {
+entry:
+  %lock = alloca %struct.LmlLockFile, align 8
+  call void @cli_lock_init(ptr %lock)
+  %one = call i32 @cli_lock_upsert(ptr %lock, ptr @d_sp_core, ptr @spec1, ptr @d_sha_ok, ptr @empty)
+  %two = call i32 @cli_lock_upsert(ptr %lock, ptr @d_sp_sub, ptr @spec2, ptr @sha256, ptr @empty)
+  %original1 = call i32 @check_pin(ptr %lock, ptr @d_sp_core, ptr @d_sha_ok)
+  %original2 = call i32 @check_pin(ptr %lock, ptr @d_sp_sub, ptr @sha256)
+  %saved = call i32 @cli_lock_save(ptr %path, ptr %lock)
+  call void @cli_lock_free(ptr %lock)
+  %loaded = call i32 @cli_lock_load(ptr %path, ptr %lock)
+  %reloaded1 = call i32 @check_pin(ptr %lock, ptr @d_sp_core, ptr @d_sha_ok)
+  %reloaded2 = call i32 @check_pin(ptr %lock, ptr @d_sp_sub, ptr @sha256)
+  call void @cli_lock_free(ptr %lock)
+  %passed0 = and i32 %one, %two
+  %passed1 = and i32 %passed0, %original1
+  %passed2 = and i32 %passed1, %original2
+  %passed3 = and i32 %passed2, %saved
+  %passed4 = and i32 %passed3, %loaded
+  %passed5 = and i32 %passed4, %reloaded1
+  %passed = and i32 %passed5, %reloaded2
+  call void @lml_test_record(ptr @t_hashes, i32 %passed)
+  ret void
+}
+
+@t_bad_names = private unnamed_addr constant [19 x i8] c"cli/reserved_names\00"
+@t_cap = private unnamed_addr constant [23 x i8] c"cli/path_zero_capacity\00"
+@ent_num = private unnamed_addr constant [4 x i8] c"123\00"
+@ent_prefix = private unnamed_addr constant [7 x i8] c"0start\00"
+@proj_nul = private unnamed_addr constant [4 x i8] c"NUL\00"
+@proj_con = private unnamed_addr constant [4 x i8] c"CON\00"
+@proj_dot = private unnamed_addr constant [3 x i8] c"x.\00"
+@lazy_lib = private unnamed_addr constant [14 x i8] c"-lazy_library\00"
+@lazy_fw = private unnamed_addr constant [16 x i8] c"-lazy_framework\00"
+@hidden_lib = private unnamed_addr constant [13 x i8] c"-load_hidden\00"
+@sentinel = private unnamed_addr constant [6 x i8] c"a/b.c\00"
+
+define internal i32 @reject_darwin_option(ptr %option) nounwind {
+entry:
+  %list = alloca %struct.LmlStrList, align 8
+  call void @cli_slist_init(ptr %list)
+  %added = call i32 @cli_slist_push(ptr %list, ptr %option)
+  %index = call i32 @cli_validate_lib_entries(ptr %list, i32 2)
+  call void @cli_slist_free(ptr %list)
+  %invalid = icmp eq i32 %index, 0
+  %ok = select i1 %invalid, i32 %added, i32 0
+  ret i32 %ok
+}
+
+define internal void @test_reserved_names() nounwind {
+entry:
+  %a = call i32 @cli_validate_entry_sym(ptr @ent_num)
+  %b = call i32 @cli_validate_entry_sym(ptr @ent_prefix)
+  %c = call i32 @cli_validate_proj_name(ptr @proj_nul)
+  %d = call i32 @cli_validate_proj_name(ptr @proj_con)
+  %e = call i32 @cli_validate_proj_name(ptr @proj_dot)
+  %ab = or i32 %a, %b
+  %cd = or i32 %c, %d
+  %abcd = or i32 %ab, %cd
+  %any = or i32 %abcd, %e
+  %none = icmp eq i32 %any, 0
+  %lib = call i32 @reject_darwin_option(ptr @lazy_lib)
+  %fw = call i32 @reject_darwin_option(ptr @lazy_fw)
+  %hidden = call i32 @reject_darwin_option(ptr @hidden_lib)
+  %lazy = and i32 %lib, %fw
+  %options = and i32 %lazy, %hidden
+  %valid = select i1 %none, i32 %options, i32 0
+  call void @lml_test_record(ptr @t_bad_names, i32 %valid)
+  ret void
+}
+
+define internal void @test_zero_capacity() nounwind {
+entry:
+  %out = alloca [6 x i8], align 1
+  ; The output may be inaccessible. Also catch any writes to valid storage.
+  call void @cli_path_basename(ptr @d_path_in, ptr null, i32 0)
+  call void @cli_path_stem(ptr @d_path_in, ptr null, i32 0)
+  call void @cli_path_dirname(ptr @d_path_in, ptr null, i32 0)
+  %n = call i32 @lml_str_copy(ptr %out, i32 6, ptr @sentinel)
+  call void @cli_path_basename(ptr @d_path_in, ptr %out, i32 0)
+  %a = call i32 @lml_str_eq(ptr %out, ptr @sentinel)
+  call void @cli_path_stem(ptr @d_path_in, ptr %out, i32 0)
+  %b = call i32 @lml_str_eq(ptr %out, ptr @sentinel)
+  call void @cli_path_dirname(ptr @d_path_in, ptr %out, i32 0)
+  %c = call i32 @lml_str_eq(ptr %out, ptr @sentinel)
+  %ab = and i32 %a, %b
+  %ok = and i32 %ab, %c
+  call void @lml_test_record(ptr @t_cap, i32 %ok)
+  ret void
+}
+
+@ir_insert_0 = private unnamed_addr constant [49 x i8] c"insertvalue { float, float } poison, float %x, 0\00"
+@ir_insert_1 = private unnamed_addr constant [49 x i8] c"insertvalue { float, float } poison, float %x, 1\00"
+@ir_insert_2 = private unnamed_addr constant [56 x i8] c"insertvalue { float, float, float } poison, float %x, 2\00"
+@ir_insert_value = private unnamed_addr constant [43 x i8] c"insertvalue { float } poison, float 0.1, 0\00"
+@ir_fadd_rhs = private unnamed_addr constant [19 x i8] c"fadd float %a, 0.1\00"
+@ir_fmul_flags = private unnamed_addr constant [29 x i8] c"fmul fast nnan float %a, 0.1\00"
+@ir_fcmp_flag = private unnamed_addr constant [28 x i8] c"fcmp fast oeq float %a, 0.1\00"
+@ir_fcmp_both = private unnamed_addr constant [24 x i8] c"fcmp oeq float 0.1, 0.2\00"
+@ir_fcmp_vector = private unnamed_addr constant [28 x i8] c"fcmp oeq <4 x float> %a, %b\00"
+@ir_fcmp_invalid = private unnamed_addr constant [27 x i8] c"fcmp invalid float %a, 0.1\00"
+@ir_phi_flags = private unnamed_addr constant [46 x i8] c"phi reassoc nsz float [ %x, %a ], [ 0.1, %b ]\00"
+
+define internal void @check_float_operands(ptr %ir, i32 %expected) nounwind {
+entry:
+  %errors = call i32 @lint_cstr(ptr %ir)
+  %match = icmp eq i32 %errors, %expected
+  %passed = zext i1 %match to i32
+  call void @lml_test_record(ptr %ir, i32 %passed)
+  ret void
+}
+
+define internal void @test_float_operands() nounwind {
+entry:
+  call void @check_float_operands(ptr @ir_insert_0, i32 0)
+  call void @check_float_operands(ptr @ir_insert_1, i32 0)
+  call void @check_float_operands(ptr @ir_insert_2, i32 0)
+  call void @check_float_operands(ptr @ir_insert_value, i32 1)
+  call void @check_float_operands(ptr @ir_fadd_rhs, i32 1)
+  call void @check_float_operands(ptr @ir_fmul_flags, i32 1)
+  call void @check_float_operands(ptr @ir_fcmp_flag, i32 1)
+  call void @check_float_operands(ptr @ir_fcmp_both, i32 2)
+  call void @check_float_operands(ptr @ir_fcmp_vector, i32 0)
+  call void @check_float_operands(ptr @ir_fcmp_invalid, i32 0)
+  call void @check_float_operands(ptr @ir_phi_flags, i32 1)
+  ret void
+}
+
+@t_lex = private unnamed_addr constant [29 x i8] c"cli/lint_tokens_and_rounding\00"
+@ir_nul = private unnamed_addr constant [74 x i8] c"define void @ok() { ret void }\0A\00define float @hidden() { ret float 0.1 }\0A\00"
+@lex_call = private unnamed_addr constant [79 x i8] c"define float @f() {\0Aentry:\0A  %v = call float @foo(float 0.1)\0A  ret float %v\0A}\0A\00"
+@lex_attr = private unnamed_addr constant [87 x i8] c"define float @f() {\0Aentry:\0A  %v = call float @foo(float noundef 0.1)\0A  ret float %v\0A}\0A\00"
+@lex_multiline = private unnamed_addr constant [76 x i8] c"define float @f() {\0Aentry:\0A  %v = fadd float 1.0,\0A    0.1\0A  ret float %v\0A}\0A\00"
+@lex_alloca = private unnamed_addr constant [93 x i8] c"define void @f() {\0Aentry:\0A  br label %\22next;}\22\0A\22next;}\22:\0A  %x =\0A    alloca i32\0A  ret void\0A}\0A\00"
+@lex_halfway = private unnamed_addr constant [69 x i8] c"define float @f() {\0Aentry:\0A  ret float 1.000000059604644775390625\0A}\0A\00"
+@lex_above = private unnamed_addr constant [77 x i8] c"define float @f() {\0Aentry:\0A  ret float 1.00000011920928955078125000000001\0A}\0A\00"
+@lex_exact = private unnamed_addr constant [68 x i8] c"define float @f() {\0Aentry:\0A  ret float 1.00000011920928955078125\0A}\0A\00"
+@lex_quoted = private unnamed_addr constant [81 x i8] c"define void @\22quoted;{()\22() {\0Aentry:\0A  %\22alloca;\22 =\0A    alloca i32\0A  ret void\0A}\0A\00"
+
+define internal void @test_tokens() nounwind {
+entry:
+  %nul = call i32 @cli_lint_buffer(ptr @d_fname, ptr @ir_nul, i32 73, i32 1)
+  ; The non-exact operand after NUL must still be visited.
+  %bad_nul = icmp eq i32 %nul, 1
+  %call = call i32 @lint_cstr(ptr @lex_call)
+  %ok_call = icmp sgt i32 %call, 0
+  %attr = call i32 @lint_cstr(ptr @lex_attr)
+  %ok_attr = icmp sgt i32 %attr, 0
+  %multiline = call i32 @lint_cstr(ptr @lex_multiline)
+  %ok_multiline = icmp sgt i32 %multiline, 0
+  %alloca = call i32 @lint_cstr(ptr @lex_alloca)
+  %ok_alloca = icmp sgt i32 %alloca, 0
+  %halfway = call i32 @lint_cstr(ptr @lex_halfway)
+  %ok_halfway = icmp sgt i32 %halfway, 0
+  %above = call i32 @lint_cstr(ptr @lex_above)
+  %ok_above = icmp sgt i32 %above, 0
+  %exact = call i32 @lint_cstr(ptr @lex_exact)
+  %ok_exact = icmp eq i32 %exact, 0
+  %quoted = call i32 @lint_cstr(ptr @lex_quoted)
+  %ok_quoted = icmp eq i32 %quoted, 0
+  %passed0 = and i1 %bad_nul, %ok_call
+  %passed1 = and i1 %passed0, %ok_attr
+  %passed2 = and i1 %passed1, %ok_multiline
+  %passed3 = and i1 %passed2, %ok_alloca
+  %passed4 = and i1 %passed3, %ok_halfway
+  %passed5 = and i1 %passed4, %ok_above
+  %passed6 = and i1 %passed5, %ok_exact
+  %passed = and i1 %passed6, %ok_quoted
+  %result = zext i1 %passed to i32
+  call void @lml_test_record(ptr @t_lex, i32 %result)
+  ret void
+}
+
+@t_extract = private unnamed_addr constant [29 x i8] c"cli/decls_merge_and_conflict\00"
+@opaque = private unnamed_addr constant [21 x i8] c"%Node = type opaque\0A\00"
+@concrete = private unnamed_addr constant [28 x i8] c"%Node = type <{ i8, ptr }>\0A\00"
+@quoted_def = private unnamed_addr constant [70 x i8] c"define i32 @\22a;() b\22(ptr %\22x)y\22) addrspace(3) {\0Aentry:\0A  ret i32 0\0A}\0A\00"
+@quoted_decl = private unnamed_addr constant [40 x i8] c"declare i32 @\22a;() b\22(ptr) addrspace(3)\00"
+@conflict = private unnamed_addr constant [59 x i8] c"define i64 @\22a;() b\22(ptr %arg) addrspace(3) { ret i64 0 }\0A\00"
+
+define internal void @test_extraction() nounwind {
+entry:
+  %seen = alloca %struct.LmlStrList, align 8
+  %types = alloca %struct.LmlByteBuf, align 8
+  %decls = alloca %struct.LmlByteBuf, align 8
+  call void @cli_slist_init(ptr %seen)
+  call void @lml_buf_init(ptr %types)
+  call void @lml_buf_init(ptr %decls)
+  %n1 = call i32 @lml_str_len(ptr @opaque)
+  %n2 = call i32 @lml_str_len(ptr @concrete)
+  %n3 = call i32 @lml_str_len(ptr @quoted_def)
+  %n4 = call i32 @lml_str_len(ptr @conflict)
+  %a = call i32 @cli_decls_extract_buffer(ptr @opaque, i32 %n1, ptr %seen, ptr %types, ptr %decls)
+  %b = call i32 @cli_decls_extract_buffer(ptr @concrete, i32 %n2, ptr %seen, ptr %types, ptr %decls)
+  %c = call i32 @cli_decls_extract_buffer(ptr @quoted_def, i32 %n3, ptr %seen, ptr %types, ptr %decls)
+  %ts = load ptr, ptr %types
+  %ds = load ptr, ptr %decls
+  %promoted = call i32 @lml_str_eq(ptr %ts, ptr @concrete)
+  %pos = call i32 @lml_str_find(ptr %ds, ptr @quoted_decl)
+  %signature = icmp sge i32 %pos, 0
+  %abi = call i32 @cli_decls_extract_buffer(ptr @conflict, i32 %n4, ptr %seen, ptr %types, ptr %decls)
+  %nul = call i32 @cli_decls_extract_buffer(ptr @ir_nul, i32 73, ptr %seen, ptr %types, ptr %decls)
+  call void @cli_slist_free(ptr %seen)
+  call void @lml_buf_free(ptr %types)
+  call void @lml_buf_free(ptr %decls)
+  %accepted = or i32 %abi, %nul
+  %rejected = icmp eq i32 %accepted, 0
+  %valid = and i1 %signature, %rejected
+  %ab = and i32 %a, %b
+  %cp = and i32 %c, %promoted
+  %positive = and i32 %ab, %cp
+  %result = select i1 %valid, i32 %positive, i32 0
+  call void @lml_test_record(ptr @t_extract, i32 %result)
+  ret void
+}
+
+; Shared by each backend's platform tests.
+@tmp_file = private unnamed_addr constant [13 x i8] c"/payload.tmp\00"
+@tmp_name = private unnamed_addr constant [12 x i8] c"payload.tmp\00"
+@tmp_ext = private unnamed_addr constant [5 x i8] c".tmp\00"
+@payload = private unnamed_addr constant [15 x i8] c"hello-zero-crt\00"
+
+define hidden void @test_backend_files(ptr %dir, ptr %name) nounwind {
+entry:
+  %file = alloca [128 x i8], align 1
+  %buf = alloca %struct.LmlByteBuf, align 8
+  %files = alloca %struct.LmlStrList, align 8
+  call void @fixture_path(ptr %file, ptr %dir, ptr @tmp_file)
+  %folder = call i32 @cli_path_kind_nofollow(ptr %dir)
+  %before = call i32 @cli_path_kind_nofollow(ptr %file)
+  %created = call i32 @cli_write_file_excl(ptr %file, ptr @empty, i32 0)
+  %written = call i32 @cli_write_file(ptr %file, ptr @payload, i32 14)
+  %overwrite = call i32 @cli_write_file_excl(ptr %file, ptr @empty, i32 0)
+  %regular = call i32 @cli_path_kind_nofollow(ptr %file)
+  %exists = call i32 @cli_file_exists(ptr %file)
+  %link = call i32 @cli_is_symlink(ptr %file)
+  %size = call i64 @cli_file_size(ptr %file)
+  %mtime = call i64 @cli_file_mtime(ptr %file)
+  call void @lml_buf_init(ptr %buf)
+  %read = call i32 @cli_read_file(ptr %file, ptr %buf)
+  %data = load ptr, ptr %buf
+  %same = call i32 @lml_str_eq(ptr %data, ptr @payload)
+  call void @lml_buf_free(ptr %buf)
+
+  call void @cli_slist_init(ptr %files)
+  %scan = call i32 @cli_scan_files_ext_checked(ptr %dir, ptr @tmp_ext, i32 0, ptr %files)
+  %countp = getelementptr %struct.LmlStrList, ptr %files, i32 0, i32 1
+  %count = load i32, ptr %countp
+  %bad = call i32 @cli_scan_files_ext_checked(ptr %file, ptr @tmp_ext, i32 0, ptr %files)
+  %after = load i32, ptr %countp
+  %first = call ptr @cli_slist_get(ptr %files, i32 0)
+  %found = call i32 @lml_str_ends_with(ptr %first, ptr @tmp_name)
+  call void @cli_slist_free(ptr %files)
+  %deleted = call i32 @cli_delete_file(ptr %file)
+  %gone = call i32 @cli_file_exists(ptr %file)
+
+  %isdir = icmp eq i32 %folder, 2
+  %absent = icmp eq i32 %before, 0
+  %isfile = icmp eq i32 %regular, 1
+  %refused = icmp eq i32 %overwrite, 0
+  %plain = icmp eq i32 %link, 0
+  %length = icmp eq i64 %size, 14
+  %time = icmp ne i64 %mtime, 0
+  %one = icmp eq i32 %count, 1
+  %invalid = icmp eq i32 %bad, 0
+  %unchanged = icmp eq i32 %after, 1
+  %removed = icmp eq i32 %gone, 0
+  %checks0 = and i1 %isdir, %absent
+  %checks1 = and i1 %checks0, %isfile
+  %checks2 = and i1 %checks1, %refused
+  %checks3 = and i1 %checks2, %plain
+  %checks4 = and i1 %checks3, %length
+  %checks5 = and i1 %checks4, %time
+  %checks6 = and i1 %checks5, %one
+  %checks7 = and i1 %checks6, %invalid
+  %checks8 = and i1 %checks7, %unchanged
+  %checks = and i1 %checks8, %removed
+  %ops0 = and i32 %created, %written
+  %ops1 = and i32 %ops0, %exists
+  %ops2 = and i32 %ops1, %read
+  %ops3 = and i32 %ops2, %same
+  %ops4 = and i32 %ops3, %scan
+  %ops5 = and i32 %ops4, %found
+  %ops = and i32 %ops5, %deleted
+  %passed = select i1 %checks, i32 %ops, i32 0
+  call void @lml_test_record(ptr %name, i32 %passed)
+  ret void
+}
+
+define hidden i32 @test_child_output(ptr %argv, ptr %expected) nounwind {
+entry:
+  %buf = alloca %struct.LmlByteBuf, align 8
+  %exit = alloca i32, align 4
+  call void @lml_buf_init(ptr %buf)
+  %started = call i32 @cli_run_argv(ptr %argv, ptr null, ptr %buf, ptr %exit)
+  %code = load i32, ptr %exit
+  %data = load ptr, ptr %buf
+  %lenp = getelementptr %struct.LmlByteBuf, ptr %buf, i32 0, i32 1
+  %len = load i32, ptr %lenp
+  %n = call i32 @lml_str_len(ptr %expected)
+  %same = call i32 @lml_str_eq(ptr %data, ptr %expected)
+  call void @lml_buf_free(ptr %buf)
+  %size = icmp eq i32 %len, %n
+  %zero = icmp eq i32 %code, 0
+  %ok = and i1 %size, %zero
+  %run = and i32 %started, %same
+  %result = select i1 %ok, i32 %run, i32 0
+  ret i32 %result
+}
+
 define dso_local i32 @lml_entry() nounwind {
 entry:
   call void @lml_test_reset()
   call void @test_path_and_quoting()
   call void @test_git_and_spec()
   call void @test_build_validators()
+  call void @test_reserved_names()
+  call void @test_zero_capacity()
+  call void @test_tokens()
+  call void @test_float_operands()
+  call void @test_extraction()
   call void @test_zero_crt_parser()
-  call void @test_lint_regressions()
+  call void @with_tmp(ptr @tmp_lint, ptr @test_lint_regressions)
   call void @test_lint_llvm23()
   call void @test_decls_regressions()
-  call void @test_manifest_and_lock()
-  call void @test_verifier_regressions()
+  call void @with_tmp(ptr @tmp_manifest, ptr @test_manifest_and_lock)
+  call void @with_tmp(ptr @tmp_verifier, ptr @test_verifier_regressions)
+  call void @with_tmp(ptr @tmp_diamond, ptr @test_diamond)
   call void @test_audit_lint_v2()
   call void @test_audit_decls_v2()
-  call void @test_audit_url_quote_path()
-  call void @test_audit_lock_and_json()
-  call void @test_lto_profile_jobs()
-  call void @test_platform_extra()
+  call void @with_tmp(ptr @tmp_confined, ptr @test_audit_url_quote_path)
+  call void @with_tmp(ptr @tmp_audit, ptr @test_audit_lock_and_json)
+  call void @with_tmp(ptr @tmp_lto, ptr @test_lto_profile_jobs)
+  call void @with_tmp(ptr @tmp_platform, ptr @test_platform_extra)
   %rc = call i32 @lml_test_finish()
   ret i32 %rc
 }

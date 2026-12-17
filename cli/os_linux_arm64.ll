@@ -49,3 +49,16 @@ entry:
   %r = call i64 asm sideeffect "svc #0", "={x0},{x8},{x0},{x1},{x2},~{memory}"(i64 123, i64 0, i64 %sz, i64 %mi)
   ret i64 %r
 }
+
+; Signal syscalls use the kernel's 8-byte sigset on both architectures.
+define hidden i64 @cli_linux_sigmask(i64 %how, ptr %set, ptr %old) nounwind {
+entry:
+  %r = call i64 asm sideeffect "svc #0", "={x0},{x8},{x0},{x1},{x2},{x3},~{memory}"(i64 135, i64 %how, ptr %set, ptr %old, i64 8)
+  ret i64 %r
+}
+
+define hidden i64 @cli_linux_sigtimedwait(ptr %set, ptr %timeout) nounwind {
+entry:
+  %r = call i64 asm sideeffect "svc #0", "={x0},{x8},{x0},{x1},{x2},{x3},~{memory}"(i64 137, ptr %set, ptr null, ptr %timeout, i64 8)
+  ret i64 %r
+}

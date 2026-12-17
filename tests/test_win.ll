@@ -1,11 +1,21 @@
 ; tests/test_win.ll -- Windows CLI OS backend unit tests
 ; (host identity, CWD, path join & short relative dirname, file write/stat/read/delete roundtrip).
 
+%struct.LmlStrList = type { ptr, i32, i32 }
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 
-declare void @lml_test_record(ptr, i32)
+declare hidden void @test_backend_files(ptr, ptr)
+declare hidden i32 @test_child_output(ptr, ptr)
+declare dllimport i32 @CreateDirectoryW(ptr, ptr)
+declare dllimport i32 @MultiByteToWideChar(i32, i32, ptr, i32, ptr, i32)
+declare i32 @cli_path_is_abs(ptr)
 declare void @lml_buf_init(ptr)
 declare void @lml_buf_free(ptr)
+declare i32 @cli_win_quote_argv(ptr, ptr)
+declare hidden i32 @cli_split_cmdline_checked(ptr, ptr)
+declare ptr @cli_slist_get(ptr, i32)
+declare void @cli_slist_free(ptr)
+declare void @lml_test_record(ptr, i32)
 declare i32 @lml_str_eq(ptr, ptr)
 
 declare ptr @cli_host_os()
@@ -13,13 +23,6 @@ declare i32 @cli_get_pid()
 declare i32 @cli_get_cwd(ptr, i32)
 declare i32 @cli_path_join(ptr, ptr, ptr, i32)
 declare void @cli_path_dirname(ptr, ptr, i32)
-declare i32 @cli_file_exists(ptr)
-declare i32 @cli_is_symlink(ptr)
-declare i64 @cli_file_mtime(ptr)
-declare i64 @cli_file_size(ptr)
-declare i32 @cli_write_file(ptr, ptr, i32)
-declare i32 @cli_read_file(ptr, ptr)
-declare i32 @cli_delete_file(ptr)
 
 @t_win_os = private unnamed_addr constant [18 x i8] c"win/host_cwd_path\00", align 1
 @t_win_fs = private unnamed_addr constant [17 x i8] c"win/fs_roundtrip\00", align 1
@@ -31,16 +34,31 @@ declare i32 @cli_delete_file(ptr)
 @d_short1 = private unnamed_addr constant [2 x i8] c"a\00", align 1
 @d_short2 = private unnamed_addr constant [3 x i8] c"ab\00", align 1
 @d_dot = private unnamed_addr constant [2 x i8] c".\00", align 1
-@d_tmp_file = private unnamed_addr constant [23 x i8] c"build/lml_win_test.tmp\00", align 1
-@d_payload = private unnamed_addr constant [15 x i8] c"hello-zero-crt\00", align 1
 
-define dso_local void @test_platform_extra() nounwind {
+@t_win_paths = private unnamed_addr constant [27 x i8] c"win/drive_relative_and_unc\00"
+@t_win_argv = private unnamed_addr constant [19 x i8] c"win/argv_roundtrip\00"
+@t_win_child = private unnamed_addr constant [14 x i8] c"win/cmd_child\00"
+@drive_rel = private unnamed_addr constant [6 x i8] c"C:tmp\00"
+@unc = private unnamed_addr constant [15 x i8] c"//server/share\00"
+@cmd = private unnamed_addr constant [8 x i8] c"cmd.exe\00"
+@no_autorun = private unnamed_addr constant [3 x i8] c"/d\00"
+@execute = private unnamed_addr constant [3 x i8] c"/c\00"
+@echo = private unnamed_addr constant [5 x i8] c"echo\00"
+@words = private unnamed_addr constant [4 x i8] c"a b\00"
+@empty = private unnamed_addr constant [1 x i8] c"\00"
+@tricky = private unnamed_addr constant [16 x i8] c"text \22quoted\22 \5C\00"
+@expected = private unnamed_addr constant [11 x i8] c"\22a b\22 \22\22\0D\0A\00"
+@cmdline_items = private constant [6 x ptr] [ptr @cmd, ptr @no_autorun, ptr @execute, ptr @echo, ptr @words, ptr @empty]
+@cmdline = private constant %struct.LmlStrList { ptr @cmdline_items, i32 6, i32 6 }
+@quoted_items = private constant [3 x ptr] [ptr @cmd, ptr @tricky, ptr @empty]
+@quoted = private constant %struct.LmlStrList { ptr @quoted_items, i32 3, i32 3 }
+
+define dso_local void @test_platform_extra(ptr %dir) nounwind {
 entry:
   %cwd = alloca [512 x i8], align 1
   %joined = alloca [128 x i8], align 1
   %dn1 = alloca [32 x i8], align 1
   %dn2 = alloca [32 x i8], align 1
-  %fbuf = alloca %struct.LmlByteBuf, align 8
 
   %hos = call ptr @cli_host_os()
   %os_eq = call i32 @lml_str_eq(ptr %hos, ptr @d_windows)
@@ -68,37 +86,61 @@ entry:
   %ooki = zext i1 %ook to i32
   call void @lml_test_record(ptr @t_win_os, i32 %ooki)
 
-  %wr = call i32 @cli_write_file(ptr @d_tmp_file, ptr @d_payload, i32 14)
-  %ex1 = call i32 @cli_file_exists(ptr @d_tmp_file)
-  %sym0 = call i32 @cli_is_symlink(ptr @d_tmp_file)
-  %sz = call i64 @cli_file_size(ptr @d_tmp_file)
-  %mt = call i64 @cli_file_mtime(ptr @d_tmp_file)
-  call void @lml_buf_init(ptr %fbuf)
-  %rd = call i32 @cli_read_file(ptr @d_tmp_file, ptr %fbuf)
-  %dp = getelementptr %struct.LmlByteBuf, ptr %fbuf, i64 0, i32 0
-  %fdata = load ptr, ptr %dp, align 8
-  %feq = call i32 @lml_str_eq(ptr %fdata, ptr @d_payload)
-  call void @lml_buf_free(ptr %fbuf)
-  %del = call i32 @cli_delete_file(ptr @d_tmp_file)
-  %ex2 = call i32 @cli_file_exists(ptr @d_tmp_file)
-  %f1 = icmp ne i32 %wr, 0
-  %f2 = icmp ne i32 %ex1, 0
-  %f3 = icmp eq i64 %sz, 14
-  %f4 = icmp ne i64 %mt, 0
-  %f5 = icmp ne i32 %rd, 0
-  %f6 = icmp ne i32 %feq, 0
-  %f7 = icmp ne i32 %del, 0
-  %f8 = icmp eq i32 %ex2, 0
-  %f9 = icmp eq i32 %sym0, 0
-  %fa = and i1 %f1, %f2
-  %fb = and i1 %f3, %f4
-  %fc = and i1 %f5, %f6
-  %fd = and i1 %f7, %f8
-  %fab = and i1 %fa, %fb
-  %fcd = and i1 %fc, %fd
-  %fok0 = and i1 %fab, %fcd
-  %fok = and i1 %fok0, %f9
-  %foki = zext i1 %fok to i32
-  call void @lml_test_record(ptr @t_win_fs, i32 %foki)
+  call void @test_backend_files(ptr %dir, ptr @t_win_fs)
+  %drive = call i32 @cli_path_is_abs(ptr @drive_rel)
+  %network = call i32 @cli_path_is_abs(ptr @unc)
+  %relative = icmp eq i32 %drive, 0
+  %paths = select i1 %relative, i32 %network, i32 0
+  call void @lml_test_record(ptr @t_win_paths, i32 %paths)
+  call void @test_quotes()
+  ; cmd's built-in echo prints the literal quotation marks and CRLF.
+  %child = call i32 @test_child_output(ptr @cmdline, ptr @expected)
+  call void @lml_test_record(ptr @t_win_child, i32 %child)
+  ret void
+}
+
+define dso_local i32 @test_mkdir_exclusive(ptr %dir) nounwind {
+entry:
+  %path = alloca [128 x i16], align 2
+  %n = call i32 @MultiByteToWideChar(i32 65001, i32 8, ptr %dir, i32 -1, ptr %path, i32 128)
+  %valid = icmp sgt i32 %n, 0
+  br i1 %valid, label %create, label %fail
+create:
+  %created = call i32 @CreateDirectoryW(ptr %path, ptr null)
+  ret i32 %created
+fail:
+  ret i32 0
+}
+
+define internal void @test_quotes() nounwind {
+entry:
+  %buf = alloca %struct.LmlByteBuf, align 8
+  %args = alloca %struct.LmlStrList, align 8
+  call void @lml_buf_init(ptr %buf)
+  %encoded = call i32 @cli_win_quote_argv(ptr @quoted, ptr %buf)
+  %valid = icmp ne i32 %encoded, 0
+  br i1 %valid, label %decode, label %finish
+decode:
+  %line = load ptr, ptr %buf
+  %decoded = call i32 @cli_split_cmdline_checked(ptr %line, ptr %args)
+  %lp = getelementptr %struct.LmlStrList, ptr %args, i32 0, i32 1
+  %len = load i32, ptr %lp
+  %count = icmp eq i32 %len, 3
+  %exe = call ptr @cli_slist_get(ptr %args, i32 0)
+  %first = call ptr @cli_slist_get(ptr %args, i32 1)
+  %second = call ptr @cli_slist_get(ptr %args, i32 2)
+  %a = call i32 @lml_str_eq(ptr %exe, ptr @cmd)
+  %b = call i32 @lml_str_eq(ptr %first, ptr @tricky)
+  %c = call i32 @lml_str_eq(ptr %second, ptr @empty)
+  call void @cli_slist_free(ptr %args)
+  %ab = and i32 %a, %b
+  %cd = and i32 %c, %decoded
+  %same = and i32 %ab, %cd
+  %ok = select i1 %count, i32 %same, i32 0
+  br label %finish
+finish:
+  %passed = phi i32 [ 0, %entry ], [ %ok, %decode ]
+  call void @lml_buf_free(ptr %buf)
+  call void @lml_test_record(ptr @t_win_argv, i32 %passed)
   ret void
 }
