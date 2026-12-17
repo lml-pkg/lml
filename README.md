@@ -8,7 +8,7 @@ Standard library packages live in [**`lml-pkg/lml-std`**](https://github.com/lml
 
 - **Windows** (`x64`, `arm64`): `/NODEFAULTLIB` via `lld-link` (`KERNEL32.dll` minimum)
 - **Linux** (`x86_64`, `aarch64`): static zero-libc ELF via `ld.lld -static` (falls back to `clang -nostdlib -static`; links dynamically via `clang` when `allowCrt: true` or `libs` are set)
-- **macOS** (`arm64`, `x86_64`): `-nostdlib -lSystem` via LLVM 23 `clang` + Xcode SDK (`/usr/lib/libSystem.B.dylib` only)
+- **macOS** (`arm64`): `-nostdlib -lSystem` via LLVM 23 `clang` + Xcode SDK (`/usr/lib/libSystem.B.dylib` only)
 
 ## Quick Start
 
@@ -51,7 +51,7 @@ lml clean                                     Remove build/ artifacts
 lml version                                   Print version & host target
 ```
 
-`--target`: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`.
+`--target`: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`.
 
 See [docs/ABI.md](docs/ABI.md) for manifest schemas and conventions.
 

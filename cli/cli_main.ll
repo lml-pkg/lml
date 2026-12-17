@@ -1,7 +1,7 @@
 ; cli/cli_main.ll -- Cross-platform lml CLI subcommands:
 ; help, version, init, add, remove, install, build, test, lint, decls, clean.
-; Supports 6 targets: windows-x64, windows-arm64, linux-x64, linux-arm64,
-; macos-arm64, macos-x64. Zero OS-specific imports.
+; Supports 5 targets: windows-x64, windows-arm64, linux-x64, linux-arm64,
+; macos-arm64. Zero OS-specific imports.
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 %struct.LmlStrList = type { ptr, i32, i32 }
@@ -203,7 +203,6 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @s_tr_lx64 = private unnamed_addr constant [25 x i8] c"x86_64-unknown-linux-gnu\00", align 1
 @s_tr_la64 = private unnamed_addr constant [26 x i8] c"aarch64-unknown-linux-gnu\00", align 1
 @s_tr_ma64 = private unnamed_addr constant [20 x i8] c"arm64-apple-macos11\00", align 1
-@s_tr_mx64 = private unnamed_addr constant [21 x i8] c"x86_64-apple-macos11\00", align 1
 
 @a_wx64 = private unnamed_addr constant [12 x i8] c"windows-x64\00", align 1
 @a_wx86 = private unnamed_addr constant [15 x i8] c"windows-x86_64\00", align 1
@@ -216,9 +215,6 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @a_ma64 = private unnamed_addr constant [12 x i8] c"macos-arm64\00", align 1
 @a_ma86 = private unnamed_addr constant [14 x i8] c"macos-aarch64\00", align 1
 @a_da64 = private unnamed_addr constant [21 x i8] c"aarch64-apple-darwin\00", align 1
-@a_mx64 = private unnamed_addr constant [10 x i8] c"macos-x64\00", align 1
-@a_mx86 = private unnamed_addr constant [13 x i8] c"macos-x86_64\00", align 1
-@a_dx64 = private unnamed_addr constant [20 x i8] c"x86_64-apple-darwin\00", align 1
 
 ; File names & defaults
 @s_lml_json = private unnamed_addr constant [9 x i8] c"lml.json\00", align 1
@@ -374,7 +370,7 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @m_err_tool = private unnamed_addr constant [22 x i8] c"lml: tool not found: \00", align 1
 @m_err_sdk_z = private unnamed_addr constant [41 x i8] c"lml: Windows 10/11 SDK um lib not found\0A\00", align 1
 @m_err_tgt1 = private unnamed_addr constant [26 x i8] c"lml: unsupported target: \00", align 1
-@m_err_tgt2 = private unnamed_addr constant [79 x i8] c" (windows-x64, windows-arm64, linux-x64, linux-arm64, macos-arm64, macos-x64)\0A\00", align 1
+@m_err_tgt2 = private unnamed_addr constant [68 x i8] c" (windows-x64, windows-arm64, linux-x64, linux-arm64, macos-arm64)\0A\00", align 1
 @m_err_plat = private unnamed_addr constant [38 x i8] c"lml: project does not support target \00", align 1
 @m_err_bad_opt1 = private unnamed_addr constant [34 x i8] c"lml: invalid optimization level: \00", align 1
 @m_err_bad_opt2 = private unnamed_addr constant [32 x i8] c" (expected Oz, O0, O1, O2, O3)\0A\00", align 1
@@ -530,26 +526,11 @@ chk_ma64:
   %mab = or i32 %ma1, %ma2
   %mam = or i32 %mab, %ma3
   %is_ma = icmp ne i32 %mam, 0
-  br i1 %is_ma, label %emit_ma64, label %chk_mx64
+  br i1 %is_ma, label %emit_ma64, label %bad_tgt
 emit_ma64:
   %em1 = call i32 @lml_str_copy(ptr %out_os, i32 %os_cap, ptr @s_os_macos)
   %em2 = call i32 @lml_str_copy(ptr %out_arch, i32 %arch_cap, ptr @s_arch_arm64)
   %em3 = call i32 @lml_str_copy(ptr %out_triple, i32 %tr_cap, ptr @s_tr_ma64)
-  ret i32 1
-chk_mx64:
-  %x1 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_mx64)
-  %x2 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_mx86)
-  %x3 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_dx64)
-  %x4 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @s_tr_mx64)
-  %xa = or i32 %x1, %x2
-  %xb = or i32 %x3, %x4
-  %xm = or i32 %xa, %xb
-  %is_mx = icmp ne i32 %xm, 0
-  br i1 %is_mx, label %emit_mx64, label %bad_tgt
-emit_mx64:
-  %ex1 = call i32 @lml_str_copy(ptr %out_os, i32 %os_cap, ptr @s_os_macos)
-  %ex2 = call i32 @lml_str_copy(ptr %out_arch, i32 %arch_cap, ptr @s_arch_x64)
-  %ex3 = call i32 @lml_str_copy(ptr %out_triple, i32 %tr_cap, ptr @s_tr_mx64)
   ret i32 1
 bad_tgt:
   call void @cli_err(ptr @m_err_tgt1)

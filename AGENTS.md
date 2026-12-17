@@ -10,7 +10,7 @@
   - Never use removed pre-LLVM-23 intrinsics (`@llvm.convert.to.fp16`, `@llvm.convert.from.fp16`) or removed types (`x86_mmx`).
   - Keep all `alloca` instructions in the `entry:` basic block.
   - Write `float` constants using exact dyadic decimals, valid `0x<16 hex>`, LLVM 23 `f0x<8 hex>`, exact C99 hex floats (`0x...p...`), or LLVM 23 signed specials (`+inf`/`-inf`/`+qnan`/`-qnan`/`+nan(0x...)`/`+snan(0x...)`).
-- Portable `.ll` modules must omit hardcoded `target datalayout` and `target triple` headers so `lml` can cross-compile across all 6 supported targets (`windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`).
+- Portable `.ll` modules must omit hardcoded `target datalayout` and `target triple` headers so `lml` can cross-compile across all 5 supported targets (`windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`).
 
 ## Verification Checklist
 

@@ -70,11 +70,6 @@
       "sources": [
         "cli/os_macos_arm64.ll"
       ]
-    },
-    "macos-x86_64": {
-      "sources": [
-        "cli/os_macos_x64.ll"
-      ]
     }
   }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bootstrap.sh -- Minimal one-time bootstrap to build build/lml on:
 #   - Linux (x86_64 or aarch64): static ELF via direct kernel syscalls
-#   - macOS (arm64 or x86_64):   Mach-O linking /usr/lib/libSystem.B.dylib
+#   - macOS (arm64):             Mach-O linking /usr/lib/libSystem.B.dylib
 # Discovers lml-pkg/lml-std via $LML_STD_DIR / ../lml-std / ../std, or clones
 # https://github.com/lml-pkg/lml-std.git into build/std.
 
@@ -47,13 +47,6 @@ case "$OS" in
         CORE_ARCH="core/core_macos_arm64.ll"
         CLI_OS="cli/os_macos.ll"
         CLI_ARCH="cli/os_macos_arm64.ll"
-        ;;
-      x86_64|amd64)
-        TRIPLE="x86_64-apple-macos11"
-        CORE_OS="core/core_macos.ll"
-        CORE_ARCH="core/core_macos_x64.ll"
-        CLI_OS="cli/os_macos.ll"
-        CLI_ARCH="cli/os_macos_x64.ll"
         ;;
       *)
         echo "bootstrap: unsupported macOS architecture: $ARCH" >&2

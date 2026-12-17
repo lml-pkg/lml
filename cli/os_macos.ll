@@ -1,6 +1,6 @@
 ; cli/os_macos.ll -- macOS OS, filesystem, path, process runner
 ; (fork + execve + pipe + waitpid), and toolchain discovery
-; (arch-independent; uses cli_darwin_stat/fdopendir/readdir from *_arm64/_x64.ll).
+; (uses cli_darwin_stat/fdopendir/readdir from cli/os_macos_arm64.ll).
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 %struct.LmlStrList = type { ptr, i32, i32 }
@@ -26,7 +26,7 @@ declare i32 @lml_os_argc()
 declare ptr @lml_os_argv()
 declare ptr @lml_os_envp()
 
-; cli/os_macos_arm64/x64 imports
+; cli/os_macos_arm64 imports
 declare i32 @cli_darwin_stat(ptr, ptr)
 declare i32 @cli_darwin_lstat(ptr, ptr)
 declare ptr @cli_darwin_readdir(ptr)

@@ -216,7 +216,7 @@ jobs:
           ./build/lml --version
           file ./build/lml
 
-      - name: Verify & cross-compile all IR modules at -O2 across all 6 target triples
+      - name: Verify & cross-compile all IR modules at -O2 across all 5 target triples
         run: |
           set -euo pipefail
           for f in cli/*.ll tests/*.ll; do
@@ -225,11 +225,9 @@ jobs:
               *linux_x64*)   targets="x86_64-unknown-linux-gnu" ;;
               *linux_arm64*) targets="aarch64-unknown-linux-gnu" ;;
               *linux*)       targets="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu" ;;
-              *macos_x64*)   targets="x86_64-apple-macos11" ;;
-              *macos_arm64*) targets="arm64-apple-macos11" ;;
-              *macos*)       targets="arm64-apple-macos11 x86_64-apple-macos11" ;;
+              *macos*)       targets="arm64-apple-macos11" ;;
               *win*)         targets="x86_64-pc-windows-msvc aarch64-pc-windows-msvc" ;;
-              *)             targets="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc arm64-apple-macos11 x86_64-apple-macos11" ;;
+              *)             targets="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc arm64-apple-macos11" ;;
             esac
             for t in $targets; do
               clang -x ir -O2 -Wno-override-module -c -target "$t" "$f" -o /dev/null
@@ -413,12 +411,6 @@ jobs:
           echo "$OUT" | grep -q "host: macos-aarch64"
           file ./build/lml
           otool -L ./build/lml
-
-      - name: Cross-compile macOS x86_64 binary + libSystem-only check
-        run: |
-          ./build/lml build --target macos-x64 --out build/lml-macos-x64
-          file ./build/lml-macos-x64
-          otool -L ./build/lml-macos-x64
 
       - name: E2E smoke test & platform guard on macOS
         run: |
