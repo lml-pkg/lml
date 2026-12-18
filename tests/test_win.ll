@@ -8,6 +8,7 @@ declare hidden void @test_backend_files(ptr, ptr)
 declare hidden i32 @test_child_output(ptr, ptr)
 declare dllimport i32 @CreateDirectoryW(ptr, ptr)
 declare dllimport i32 @MultiByteToWideChar(i32, i32, ptr, i32, ptr, i32)
+declare hidden i1 @cli_native_path_ok(ptr)
 declare i32 @cli_path_is_abs(ptr)
 declare void @lml_buf_init(ptr)
 declare void @lml_buf_free(ptr)
@@ -38,6 +39,10 @@ declare void @cli_path_dirname(ptr, ptr, i32)
 @t_win_paths = private unnamed_addr constant [27 x i8] c"win/drive_relative_and_unc\00"
 @t_win_argv = private unnamed_addr constant [19 x i8] c"win/argv_roundtrip\00"
 @t_win_child = private unnamed_addr constant [14 x i8] c"win/cmd_child\00"
+@t_win_utf8 = private unnamed_addr constant [21 x i8] c"win/strict_path_utf8\00"
+@invalid_utf8 = private unnamed_addr constant [3 x i8] c"\C0\AF\00"
+@drive_path = private unnamed_addr constant [5 x i8] c"C:/x\00"
+@drive_root = private unnamed_addr constant [4 x i8] c"C:\5C\00"
 @drive_rel = private unnamed_addr constant [6 x i8] c"C:tmp\00"
 @unc = private unnamed_addr constant [15 x i8] c"//server/share\00"
 @cmd = private unnamed_addr constant [8 x i8] c"cmd.exe\00"
@@ -92,6 +97,13 @@ entry:
   %relative = icmp eq i32 %drive, 0
   %paths = select i1 %relative, i32 %network, i32 0
   call void @lml_test_record(ptr @t_win_paths, i32 %paths)
+  %bad = call i1 @cli_native_path_ok(ptr @invalid_utf8)
+  %good = call i1 @cli_native_path_ok(ptr @drive_path)
+  call void @cli_path_dirname(ptr @drive_path, ptr %dn1, i32 32)
+  %root = call i32 @lml_str_eq(ptr %dn1, ptr @drive_root)
+  %valid = select i1 %bad, i1 false, i1 %good
+  %strict = select i1 %valid, i32 %root, i32 0
+  call void @lml_test_record(ptr @t_win_utf8, i32 %strict)
   call void @test_quotes()
   ; cmd's built-in echo prints the literal quotation marks and CRLF.
   %child = call i32 @test_child_output(ptr @cmdline, ptr @expected)

@@ -76,6 +76,7 @@ declare i32 @cli_get_pid()
 declare i32 @cli_mkdir_p(ptr)
 declare i32 @cli_write_file(ptr, ptr, i32)
 declare i32 @cli_read_file(ptr, ptr)
+declare i32 @cli_move_file_replace(ptr, ptr)
 declare i32 @cli_delete_file(ptr)
 declare i32 @cli_remove_dir_recursive(ptr)
 
@@ -1724,6 +1725,51 @@ entry:
 @tmp_ext = private unnamed_addr constant [5 x i8] c".tmp\00"
 @payload = private unnamed_addr constant [15 x i8] c"hello-zero-crt\00"
 
+@t_read = private unnamed_addr constant [24 x i8] c"cli/regular_file_append\00"
+@tmp_src = private unnamed_addr constant [12 x i8] c"/source.tmp\00"
+@zeros = private constant [8193 x i8] zeroinitializer
+
+; The CLI appends bytes to an existing buffer. Empty files succeed and
+; directories fail without changing it. Force two reads with binary data.
+define internal void @test_regular_file(ptr %dir) nounwind {
+entry:
+  %file = alloca [128 x i8], align 1
+  %src = alloca [128 x i8], align 1
+  %buf = alloca %struct.LmlByteBuf, align 8
+  call void @fixture_path(ptr %file, ptr %dir, ptr @tmp_file)
+  call void @fixture_path(ptr %src, ptr %dir, ptr @tmp_src)
+  call void @lml_buf_init(ptr %buf)
+  %init = call i32 @lml_buf_push_cstr(ptr %buf, ptr @payload)
+  %create = call i32 @cli_write_file_excl(ptr %file, ptr null, i32 0)
+  %empty = call i32 @cli_read_file(ptr %file, ptr %buf)
+  %directory = call i32 @cli_read_file(ptr %dir, ptr %buf)
+  %lp = getelementptr %struct.LmlByteBuf, ptr %buf, i32 0, i32 1
+  %before = load i32, ptr %lp
+  %write = call i32 @cli_write_file_excl(ptr %src, ptr @zeros, i32 8193)
+  %moved = call i32 @cli_move_file_replace(ptr %src, ptr %file)
+  %read = call i32 @cli_read_file(ptr %file, ptr %buf)
+  %after = load i32, ptr %lp
+  %data = load ptr, ptr %buf
+  %prefix = call i32 @lml_str_eq(ptr %data, ptr @payload)
+  call void @lml_buf_free(ptr %buf)
+  %deleted = call i32 @cli_delete_file(ptr %file)
+  %unchanged = icmp eq i32 %before, 14
+  %size = icmp eq i32 %after, 8207
+  %reject = icmp eq i32 %directory, 0
+  %lengths = and i1 %unchanged, %size
+  %checks = and i1 %lengths, %reject
+  %ok0 = and i32 %init, %create
+  %ok1 = and i32 %ok0, %empty
+  %ok2 = and i32 %ok1, %write
+  %ok3 = and i32 %ok2, %moved
+  %ok4 = and i32 %ok3, %read
+  %ok5 = and i32 %ok4, %prefix
+  %ok6 = and i32 %ok5, %deleted
+  %passed = select i1 %checks, i32 %ok6, i32 0
+  call void @lml_test_record(ptr @t_read, i32 %passed)
+  ret void
+}
+
 define hidden void @test_backend_files(ptr %dir, ptr %name) nounwind {
 entry:
   %file = alloca [128 x i8], align 1
@@ -1835,6 +1881,7 @@ entry:
   call void @with_tmp(ptr @tmp_confined, ptr @test_audit_url_quote_path)
   call void @with_tmp(ptr @tmp_audit, ptr @test_audit_lock_and_json)
   call void @with_tmp(ptr @tmp_lto, ptr @test_lto_profile_jobs)
+  call void @with_tmp(ptr @tmp_platform, ptr @test_regular_file)
   call void @with_tmp(ptr @tmp_platform, ptr @test_platform_extra)
   %rc = call i32 @lml_test_finish()
   ret i32 %rc

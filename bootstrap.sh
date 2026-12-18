@@ -37,6 +37,7 @@ case "$OS" in
         exit 1
         ;;
     esac
+    FS_OS="fs/fs_linux.ll"
     set -- clang llvm-readobj
     ;;
   Darwin)
@@ -53,6 +54,7 @@ case "$OS" in
         exit 1
         ;;
     esac
+    FS_OS="fs/fs_macos.ll"
     set -- clang otool
     ;;
   *)
@@ -89,7 +91,7 @@ if [ -z "$STD_DIR" ]; then
 import json, re, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     packages = json.load(f)["packages"]
-pins = {packages[name]["commit"] for name in ("lml/core", "lml/json")}
+pins = {packages[name]["commit"] for name in ("lml/core", "lml/json", "lml/fs", "lml/cli")}
 if len(pins) != 1 or not re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", next(iter(pins))):
     sys.exit("bootstrap: missing or inconsistent lml-std commit in lml.lock")
 print(pins.pop().lower())
@@ -130,7 +132,13 @@ set -- "$@" \
   "$STD_DIR/$CORE_OS" \
   "$STD_DIR/$CORE_ARCH" \
   "$STD_DIR/json/json.ll" \
+  "$STD_DIR/fs/path.ll" \
+  "$STD_DIR/fs/path_posix.ll" \
+  "$STD_DIR/$FS_OS" \
+  "$STD_DIR/cli/cli.ll" \
+  "$STD_DIR/cli/argv.ll" \
   "$ROOT_DIR/cli/os_common.ll" \
+  "$ROOT_DIR/cli/os_posix.ll" \
   "$ROOT_DIR/$CLI_OS" \
   "$ROOT_DIR/$CLI_ARCH" \
   "$ROOT_DIR/cli/manifest_lock.ll" \

@@ -225,6 +225,7 @@ jobs:
               *linux_x64*)   targets="x86_64-unknown-linux-gnu" ;;
               *linux_arm64*) targets="aarch64-unknown-linux-gnu" ;;
               *linux*)       targets="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu" ;;
+              *posix*)       targets="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu arm64-apple-macos11" ;;
               *macos*)       targets="arm64-apple-macos11" ;;
               *win*)         targets="x86_64-pc-windows-msvc aarch64-pc-windows-msvc" ;;
               *)             targets="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc arm64-apple-macos11" ;;
@@ -267,6 +268,17 @@ jobs:
           "$LML" remove lml/core
           "$LML" install
           "$LML" clean
+
+          # A manifest replaced by a FIFO must fail without waiting for a writer.
+          (
+            mkdir "$TMP_DIR/fifo"
+            cd "$TMP_DIR/fifo"
+            mkfifo lml.json
+            status=0
+            timeout 5 "$LML" build 2>err.txt || status=$?
+            test "$status" = 1
+            grep -Fx 'lml: lml.json not found in directory' err.txt
+          )
 
           # Missing default directories are optional. Existing ones must be safe to scan.
           (

@@ -1,6 +1,6 @@
 ; cli/os_common.ll -- Cross-platform CLI helpers: dynamic string list
-; (LmlStrList), stdout/stderr output, OS-neutral path utilities, and quoted
-; command-line tokenizer. Zero OS-specific imports.
+; (LmlStrList), output, host paths, file I/O and argument handling.
+; Platform-specific operations stay in the OS backends.
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 ; Dynamic list of heap-allocated NUL-terminated UTF-8 strings
@@ -8,13 +8,13 @@
 %struct.LmlStrList = type { ptr, i32, i32 }
 
 ; lml/core imports
+declare ptr @lml_arch_name()
 declare ptr @memcpy(ptr, ptr, i64)
 declare ptr @lml_alloc_zero(i64)
 declare ptr @lml_realloc(ptr, i64)
 declare void @lml_free(ptr)
 declare void @lml_buf_init(ptr)
 declare void @lml_buf_free(ptr)
-declare i32 @lml_buf_push_u8(ptr, i8)
 declare i32 @lml_buf_push_bytes(ptr, ptr, i32)
 declare i32 @lml_buf_push_u32_dec(ptr, i32)
 declare i32 @lml_str_len(ptr)
@@ -29,7 +29,31 @@ declare i8 @lml_ascii_lower(i8)
 declare void @lml_stdout_write(ptr, i32)
 declare void @lml_stderr_write(ptr, i32)
 
+; lml/fs and lml/cli imports
+declare i32 @lml_fs_get_cwd(ptr, i32)
+declare void @lml_path_normalize_separators(ptr captures(none)) nounwind memory(argmem: readwrite)
+declare i32 @lml_path_is_absolute(ptr captures(none)) nounwind memory(argmem: read)
+declare i32 @lml_path_resolve(ptr, ptr, ptr, i32)
+declare void @lml_path_basename_into(ptr, ptr, i32)
+declare void @lml_path_stem_into(ptr, ptr, i32)
+declare i32 @lml_fs_is_dir(ptr)
+declare i32 @lml_fs_is_file(ptr)
+declare i32 @lml_fs_mkdir_p(ptr, i32)
+declare i32 @lml_fs_rename(ptr, ptr)
+declare i64 @lml_fs_open_regular(ptr)
+declare i64 @lml_fs_read(i64, ptr, i64)
+declare i64 @lml_fs_write(i64, ptr, i64)
+declare i32 @lml_fs_close(i64)
+declare i32 @lml_cli_quote_windows(i32, ptr, ptr)
+declare i32 @lml_cli_split_windows(ptr, ptr, ptr)
+
 ; Backend imports
+declare i32 @cli_get_args_checked(ptr)
+declare i8 @cli_path_sep()
+declare i1 @cli_native_path_ok(ptr)
+declare i32 @cli_path_kind_nofollow(ptr)
+declare i32 @cli_scan_files_ext_checked(ptr, ptr, i32, ptr)
+declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 declare i32 @cli_get_pid()
 
 ; Directory skip list for recursive `.ll` scanning
@@ -41,11 +65,143 @@ declare i32 @cli_get_pid()
 @s_skip_priv = private unnamed_addr constant [8 x i8] c"private\00", align 1
 
 ; ============================================================================
-; Filesystem helpers
+; Host and filesystem helpers
 ; ============================================================================
 
 @oc_serial = internal global i32 0, align 4
 @oc_tmp = private constant [6 x i8] c".lml-\00"
+
+define dso_local ptr @cli_host_arch() nounwind {
+entry:
+  %r = call ptr @lml_arch_name()
+  ret ptr %r
+}
+
+define dso_local i32 @cli_is_symlink(ptr %path_u8) nounwind {
+entry:
+  %kind = call i32 @cli_path_kind_nofollow(ptr %path_u8)
+  ; Existing confinement callers must also reject indeterminate metadata.
+  %link = icmp eq i32 %kind, 3
+  %error = icmp slt i32 %kind, 0
+  %unsafe = or i1 %link, %error
+  %r = zext i1 %unsafe to i32
+  ret i32 %r
+}
+
+define dso_local i32 @cli_path_exists_nofollow(ptr %path_u8) nounwind {
+entry:
+  %kind = call i32 @cli_path_kind_nofollow(ptr %path_u8)
+  ; Indeterminate paths cannot be treated as vacant.
+  %exists = icmp ne i32 %kind, 0
+  %r = zext i1 %exists to i32
+  ret i32 %r
+}
+
+define dso_local void @cli_scan_files_ext(ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist) nounwind {
+entry:
+  %ok = call i32 @cli_scan_files_ext_checked(ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist)
+  ret void
+}
+
+define dso_local i32 @cli_file_exists(ptr %path) nounwind {
+entry:
+  %valid = call i1 @cli_native_path_ok(ptr %path)
+  br i1 %valid, label %check, label %fail
+check:
+  %r = call i32 @lml_fs_is_file(ptr %path)
+  ret i32 %r
+fail:
+  ret i32 0
+}
+
+define dso_local i32 @cli_dir_exists(ptr %path) nounwind {
+entry:
+  %valid = call i1 @cli_native_path_ok(ptr %path)
+  br i1 %valid, label %check, label %fail
+check:
+  %r = call i32 @lml_fs_is_dir(ptr %path)
+  ret i32 %r
+fail:
+  ret i32 0
+}
+
+define dso_local i32 @cli_mkdir_p(ptr %path) nounwind {
+entry:
+  %buf = alloca [1024 x i8], align 1
+  %size = call i32 @lml_str_len(ptr %path)
+  %fits = icmp ult i32 %size, 1024
+  br i1 %fits, label %check, label %fail
+check:
+  %valid = call i1 @cli_native_path_ok(ptr %path)
+  br i1 %valid, label %make, label %fail
+make:
+  %copied = call i32 @lml_str_copy(ptr %buf, i32 1024, ptr %path)
+  call void @lml_path_normalize_separators(ptr %buf)
+  %ok = call i32 @lml_fs_mkdir_p(ptr %buf, i32 493) ; 0755
+  ret i32 %ok
+fail:
+  ret i32 0
+}
+
+define dso_local i32 @cli_move_file_replace(ptr %src, ptr %dst) nounwind {
+entry:
+  %a = call i1 @cli_native_path_ok(ptr %src)
+  %b = call i1 @cli_native_path_ok(ptr %dst)
+  %valid = and i1 %a, %b
+  br i1 %valid, label %move, label %fail
+move:
+  %r = call i32 @lml_fs_rename(ptr %src, ptr %dst)
+  ret i32 %r
+fail:
+  ret i32 0
+}
+
+; Append, do not clear the caller's buffer. Check the opened file rather
+; than stat'ing the path first: a substituted FIFO must not block a build.
+define dso_local i32 @cli_read_file(ptr %path, ptr %out) nounwind {
+entry:
+  %chunk = alloca [8192 x i8], align 1
+  %valid = call i1 @cli_native_path_ok(ptr %path)
+  br i1 %valid, label %open, label %fail
+open:
+  %fd = call i64 @lml_fs_open_regular(ptr %path)
+  %bad = icmp slt i64 %fd, 0
+  br i1 %bad, label %fail, label %read
+read:
+  %n = call i64 @lml_fs_read(i64 %fd, ptr %chunk, i64 8192)
+  %more = icmp sgt i64 %n, 0
+  br i1 %more, label %push, label %close
+push:
+  %size = trunc i64 %n to i32
+  %r = call i32 @lml_buf_push_bytes(ptr %out, ptr %chunk, i32 %size)
+  %ok = icmp ne i32 %r, 0
+  br i1 %ok, label %read, label %close
+close:
+  %closed = call i32 @lml_fs_close(i64 %fd)
+  %eof = icmp eq i64 %n, 0
+  %result = zext i1 %eof to i32
+  ret i32 %result
+fail:
+  ret i32 0
+}
+
+; lml_fs_write retries interrupted and short writes, but may return a
+; partial count on error. An empty write is a no-op even with null data.
+define hidden i32 @cli_write_all(i64 %fd, ptr %data, i32 %len) nounwind {
+entry:
+  %positive = icmp sgt i32 %len, 0
+  br i1 %positive, label %write, label %check_empty
+check_empty:
+  %empty = icmp eq i32 %len, 0
+  %success = zext i1 %empty to i32
+  ret i32 %success
+write:
+  %size = zext i32 %len to i64
+  %n = call i64 @lml_fs_write(i64 %fd, ptr %data, i64 %size)
+  %full = icmp eq i64 %n, %size
+  %result = zext i1 %full to i32
+  ret i32 %result
+}
 
 ; Caller provides 22 bytes. Exclusive creation arbitrates collisions with
 ; stale files and concurrent writers, even across PID reuse.
@@ -384,98 +540,96 @@ go:
 }
 
 ; ============================================================================
-; OS-Neutral Path Utilities & Command-Line Tokenizer / Quoter
+; Host paths and argument lists
 ; ============================================================================
+
+; Use native path semantics for filesystem operations. Basename and stem are
+; display helpers: they understand both separators, including on POSIX.
+define dso_local i32 @cli_get_cwd(ptr %out, i32 %cap) nounwind {
+entry:
+  %n = call i32 @lml_fs_get_cwd(ptr %out, i32 %cap)
+  ret i32 %n
+}
+
+define dso_local void @cli_path_norm_slashes(ptr %path) nounwind {
+entry:
+  call void @lml_path_normalize_separators(ptr %path)
+  ret void
+}
+
+define dso_local i32 @cli_path_is_abs(ptr captures(none) %path) nounwind memory(argmem: read) {
+entry:
+  %r = call i32 @lml_path_is_absolute(ptr %path)
+  ret i32 %r
+}
+
+define dso_local i32 @cli_path_join(ptr %base, ptr %rel, ptr %out, i32 %cap) nounwind {
+entry:
+  %ok = call i32 @lml_path_resolve(ptr %base, ptr %rel, ptr %out, i32 %cap)
+  ret i32 %ok
+}
 
 define dso_local void @cli_path_basename(ptr %path, ptr %out, i32 %cap) nounwind {
 entry:
-  %bad_cap = icmp sle i32 %cap, 0
-  br i1 %bad_cap, label %done, label %init
-init:
-  store i8 0, ptr %out, align 1
-  %len = call i32 @lml_str_len(ptr %path)
-  %is_emp = icmp sle i32 %len, 0
-  br i1 %is_emp, label %done, label %trim_loop
-trim_loop:
-  %end = phi i32 [ %len, %init ], [ %em1, %trim_chk ]
-  %e_gt0 = icmp sgt i32 %end, 0
-  br i1 %e_gt0, label %trim_chk, label %all_sep
-trim_chk:
-  %em1 = sub i32 %end, 1
-  %e64 = zext i32 %em1 to i64
-  %ep = getelementptr i8, ptr %path, i64 %e64
-  %ec = load i8, ptr %ep, align 1
-  %eb = icmp eq i8 %ec, 92
-  %ef = icmp eq i8 %ec, 47
-  %esep = or i1 %eb, %ef
-  br i1 %esep, label %trim_loop, label %scan
-all_sep:
-  %has2 = icmp sge i32 %cap, 2
-  br i1 %has2, label %put_root, label %done
-put_root:
-  %r0 = load i8, ptr %path, align 1
-  store i8 %r0, ptr %out, align 1
-  %op1 = getelementptr i8, ptr %out, i64 1
-  store i8 0, ptr %op1, align 1
-  ret void
-scan:
-  %i = phi i32 [ %end, %trim_chk ], [ %im1, %chk ]
-  %gt0 = icmp sgt i32 %i, 0
-  br i1 %gt0, label %chk, label %copy_from
-chk:
-  %im1 = sub i32 %i, 1
-  %i64 = zext i32 %im1 to i64
-  %cp = getelementptr i8, ptr %path, i64 %i64
-  %c = load i8, ptr %cp, align 1
-  %is_bs = icmp eq i8 %c, 92
-  %is_fs = icmp eq i8 %c, 47
-  %sep = or i1 %is_bs, %is_fs
-  br i1 %sep, label %copy_from, label %scan
-copy_from:
-  %start = phi i32 [ 0, %scan ], [ %i, %chk ]
-  %raw_n = sub i32 %end, %start
-  %lim = sub i32 %cap, 1
-  %fits = icmp sle i32 %raw_n, %lim
-  %cpy_n = select i1 %fits, i32 %raw_n, i32 %lim
-  %has_n = icmp sgt i32 %cpy_n, 0
-  br i1 %has_n, label %do_cpy, label %done
-do_cpy:
-  %s64 = zext i32 %start to i64
-  %cn64 = zext i32 %cpy_n to i64
-  %sp = getelementptr i8, ptr %path, i64 %s64
-  %m = call ptr @memcpy(ptr %out, ptr %sp, i64 %cn64)
-  %zp = getelementptr i8, ptr %out, i64 %cn64
-  store i8 0, ptr %zp, align 1
-  br label %done
-done:
+  call void @lml_path_basename_into(ptr %path, ptr %out, i32 %cap)
   ret void
 }
 
 define dso_local void @cli_path_stem(ptr %path, ptr %out, i32 %cap) nounwind {
+entry:
+  call void @lml_path_stem_into(ptr %path, ptr %out, i32 %cap)
+  ret void
+}
+
+define dso_local void @cli_path_dirname(ptr %path, ptr %out, i32 %cap) nounwind {
 entry:
   %positive = icmp sgt i32 %cap, 0
   br i1 %positive, label %start, label %no_space
 no_space:
   ret void
 start:
-  call void @cli_path_basename(ptr %path, ptr %out, i32 %cap)
+  %n = call i32 @lml_str_copy(ptr %out, i32 %cap, ptr %path)
+  call void @cli_path_norm_slashes(ptr %out)
+  %sep = call i8 @cli_path_sep()
   %len = call i32 @lml_str_len(ptr %out)
   br label %scan
 scan:
   %i = phi i32 [ %len, %start ], [ %im1, %chk ]
   %gt0 = icmp sgt i32 %i, 0
-  br i1 %gt0, label %chk, label %done
+  br i1 %gt0, label %chk, label %use_dot
 chk:
   %im1 = sub i32 %i, 1
   %i64 = zext i32 %im1 to i64
   %cp = getelementptr i8, ptr %out, i64 %i64
   %c = load i8, ptr %cp, align 1
-  %is_dot = icmp eq i8 %c, 46
-  br i1 %is_dot, label %cut, label %scan
+  %is_sep = icmp eq i8 %c, %sep
+  br i1 %is_sep, label %cut, label %scan
 cut:
+  %is_z = icmp eq i32 %im1, 0
+  br i1 %is_z, label %keep_sep, label %chk_drv_root
+keep_sep:
+  %p1 = getelementptr i8, ptr %out, i64 1
+  store i8 0, ptr %p1, align 1
+  ret void
+chk_drv_root:
+  %is_idx2 = icmp eq i32 %im1, 2
+  %windows = icmp eq i8 %sep, 92
+  %maybe_drive = and i1 %windows, %is_idx2
+  br i1 %maybe_drive, label %chk_col, label %cut_here
+chk_col:
+  %dp1 = getelementptr i8, ptr %out, i64 1
+  %dc1 = load i8, ptr %dp1, align 1
+  %is_drv = icmp eq i8 %dc1, 58 ; ':'
+  br i1 %is_drv, label %keep_root, label %cut_here
+keep_root:
+  %p3 = getelementptr i8, ptr %out, i64 3
+  store i8 0, ptr %p3, align 1
+  ret void
+cut_here:
   store i8 0, ptr %cp, align 1
-  br label %done
-done:
+  ret void
+use_dot:
+  %cd = call i32 @lml_str_copy(ptr %out, i32 %cap, ptr @oc_dot)
   ret void
 }
 
@@ -543,297 +697,54 @@ entry:
   ret i32 %b2
 }
 
-; Helper: push %n copies of byte %ch into LmlByteBuf.
-define internal i32 @buf_push_rep(ptr %buf, i8 %ch, i32 %n) nounwind {
+define dso_local void @cli_get_args(ptr %out_args) nounwind {
 entry:
-  %pos = icmp sgt i32 %n, 0
-  br i1 %pos, label %loop, label %ok
-loop:
-  %i = phi i32 [ 0, %entry ], [ %i1, %step ]
-  %r = call i32 @lml_buf_push_u8(ptr %buf, i8 %ch)
-  %bad = icmp eq i32 %r, 0
-  br i1 %bad, label %fail, label %step
-step:
-  %i1 = add i32 %i, 1
-  %more = icmp slt i32 %i1, %n
-  br i1 %more, label %loop, label %ok
-ok:
-  ret i32 1
-fail:
-  ret i32 0
+  %ok = call i32 @cli_get_args_checked(ptr %out_args)
+  ret void
 }
 
-; Quotes an argv LmlStrList into a Windows CommandLineToArgvW-compatible UTF-8
-; command line in %out_buf. Returns 1 on success, 0 on OOM.
 define dso_local i32 @cli_win_quote_argv(ptr %argv_list, ptr %out_buf) nounwind {
 entry:
-  %lp = getelementptr %struct.LmlStrList, ptr %argv_list, i64 0, i32 1
-  %argc = load i32, ptr %lp, align 4
-  %any = icmp sgt i32 %argc, 0
-  br i1 %any, label %arg_loop, label %ok
-arg_loop:
-  %ai = phi i32 [ 0, %entry ], [ %ai1, %arg_next ]
-  %gt0 = icmp sgt i32 %ai, 0
-  br i1 %gt0, label %push_sp, label %get_arg
-push_sp:
-  %ps = call i32 @lml_buf_push_u8(ptr %out_buf, i8 32)
-  %ps_bad = icmp eq i32 %ps, 0
-  br i1 %ps_bad, label %fail, label %get_arg
-get_arg:
-  %arg = call ptr @cli_slist_get(ptr %argv_list, i32 %ai)
-  %alen = call i32 @lml_str_len(ptr %arg)
-  %is_emp = icmp eq i32 %alen, 0
-  br i1 %is_emp, label %quote_arg, label %chk_need_q
-chk_need_q:
-  %qi = phi i32 [ 0, %get_arg ], [ %qi1, %chk_nq_step ]
-  %qdone = icmp sge i32 %qi, %alen
-  br i1 %qdone, label %raw_arg, label %chk_nq_rd
-chk_nq_rd:
-  %qi64 = zext i32 %qi to i64
-  %qp = getelementptr i8, ptr %arg, i64 %qi64
-  %qc = load i8, ptr %qp, align 1
-  %c_sp = icmp eq i8 %qc, 32
-  %c_tb = icmp eq i8 %qc, 9
-  %c_qt = icmp eq i8 %qc, 34
-  %c_nl = icmp eq i8 %qc, 10
-  %c_cr = icmp eq i8 %qc, 13
-  %ca = or i1 %c_sp, %c_tb
-  %cb = or i1 %c_qt, %c_nl
-  %cc = or i1 %ca, %cb
-  %need = or i1 %cc, %c_cr
-  br i1 %need, label %quote_arg, label %chk_nq_step
-chk_nq_step:
-  %qi1 = add i32 %qi, 1
-  br label %chk_need_q
-raw_arg:
-  %pr = call i32 @lml_buf_push_bytes(ptr %out_buf, ptr %arg, i32 %alen)
-  %pr_bad = icmp eq i32 %pr, 0
-  br i1 %pr_bad, label %fail, label %arg_next
-quote_arg:
-  %qo = call i32 @lml_buf_push_u8(ptr %out_buf, i8 34)
-  %qo_bad = icmp eq i32 %qo, 0
-  br i1 %qo_bad, label %fail, label %qloop
-qloop:
-  %k = phi i32 [ 0, %quote_arg ], [ %k1, %qstep ]
-  %bs = phi i32 [ 0, %quote_arg ], [ %bs_n, %qstep ]
-  %kend = icmp sge i32 %k, %alen
-  br i1 %kend, label %qclose, label %qrd
-qrd:
-  %k64 = zext i32 %k to i64
-  %kp = getelementptr i8, ptr %arg, i64 %k64
-  %kc = load i8, ptr %kp, align 1
-  %is_bs = icmp eq i8 %kc, 92
-  br i1 %is_bs, label %q_bs, label %q_chk_qt
-q_bs:
-  %bs_inc = add i32 %bs, 1
-  br label %qstep
-q_chk_qt:
-  %is_qt = icmp eq i8 %kc, 34
-  br i1 %is_qt, label %q_qt, label %q_other
-q_qt:
-  %bs2 = shl i32 %bs, 1
-  %bs2p1 = add i32 %bs2, 1
-  %r1 = call i32 @buf_push_rep(ptr %out_buf, i8 92, i32 %bs2p1)
-  %r1_bad = icmp eq i32 %r1, 0
-  br i1 %r1_bad, label %fail, label %q_qt2
-q_qt2:
-  %r2 = call i32 @lml_buf_push_u8(ptr %out_buf, i8 34)
-  %r2_bad = icmp eq i32 %r2, 0
-  br i1 %r2_bad, label %fail, label %qstep
-q_other:
-  %r3 = call i32 @buf_push_rep(ptr %out_buf, i8 92, i32 %bs)
-  %r3_bad = icmp eq i32 %r3, 0
-  br i1 %r3_bad, label %fail, label %q_oth2
-q_oth2:
-  %r4 = call i32 @lml_buf_push_u8(ptr %out_buf, i8 %kc)
-  %r4_bad = icmp eq i32 %r4, 0
-  br i1 %r4_bad, label %fail, label %qstep
-qstep:
-  %bs_n = phi i32 [ %bs_inc, %q_bs ], [ 0, %q_qt2 ], [ 0, %q_oth2 ]
-  %k1 = add i32 %k, 1
-  br label %qloop
-qclose:
-  %ebs2 = shl i32 %bs, 1
-  %r5 = call i32 @buf_push_rep(ptr %out_buf, i8 92, i32 %ebs2)
-  %r5_bad = icmp eq i32 %r5, 0
-  br i1 %r5_bad, label %fail, label %qclose2
-qclose2:
-  %r6 = call i32 @lml_buf_push_u8(ptr %out_buf, i8 34)
-  %r6_bad = icmp eq i32 %r6, 0
-  br i1 %r6_bad, label %fail, label %arg_next
-arg_next:
-  %ai1 = add i32 %ai, 1
-  %more = icmp slt i32 %ai1, %argc
-  br i1 %more, label %arg_loop, label %ok
-ok:
-  ret i32 1
-fail:
-  ret i32 0
+  %items = load ptr, ptr %argv_list, align 8
+  %lp = getelementptr %struct.LmlStrList, ptr %argv_list, i32 0, i32 1
+  %len = load i32, ptr %lp, align 4
+  %ok = call i32 @lml_cli_quote_windows(i32 %len, ptr %items, ptr %out_buf)
+  ret i32 %ok
 }
 
-; Splits a UTF-8 command line string respecting Windows CommandLineToArgvW
-; double-quote and backslash-before-quote escaping rules into out_args.
 define dso_local void @cli_split_cmdline(ptr %cmdline_u8, ptr %out_args) nounwind {
 entry:
   %ok = call i32 @cli_split_cmdline_checked(ptr %cmdline_u8, ptr %out_args)
   ret void
 }
 
+; Tokens are borrowed during the callback; cli_slist_push copies each one.
 define hidden i32 @cli_split_cmdline_checked(ptr %cmdline_u8, ptr %out_args) nounwind {
 entry:
-  %tok = alloca %struct.LmlByteBuf, align 8
   call void @cli_slist_init(ptr %out_args)
-  call void @lml_buf_init(ptr %tok)
-  %is_null = icmp eq ptr %cmdline_u8, null
-  br i1 %is_null, label %done, label %prep
-prep:
-  %len = call i32 @lml_str_len(ptr %cmdline_u8)
-  br label %loop
-loop:
-  %i = phi i32 [ 0, %prep ], [ %i_next, %next_tok ]
-  br label %skip_ws
-skip_ws:
-  %p = phi i32 [ %i, %loop ], [ %p1, %sw_step ]
-  %eof = icmp sge i32 %p, %len
-  br i1 %eof, label %done, label %sw_rd
-sw_rd:
-  %p64 = zext i32 %p to i64
-  %cp = getelementptr i8, ptr %cmdline_u8, i64 %p64
-  %c = load i8, ptr %cp, align 1
-  %s1 = icmp eq i8 %c, 32
-  %s2 = icmp eq i8 %c, 9
-  %ws = or i1 %s1, %s2
-  br i1 %ws, label %sw_step, label %read_tok
-sw_step:
-  %p1 = add i32 %p, 1
-  br label %skip_ws
-read_tok:
-  call void @lml_buf_free(ptr %tok)
-  call void @lml_buf_init(ptr %tok)
-  br label %tloop
-tloop:
-  %j = phi i32 [ %p, %read_tok ], [ %j_n, %tstep ]
-  %inq = phi i32 [ 0, %read_tok ], [ %inq_n, %tstep ]
-  %teof = icmp sge i32 %j, %len
-  br i1 %teof, label %push_tok, label %trd
-trd:
-  %j64 = zext i32 %j to i64
-  %jp = getelementptr i8, ptr %cmdline_u8, i64 %j64
-  %jc = load i8, ptr %jp, align 1
-  %is_bs = icmp eq i8 %jc, 92
-  br i1 %is_bs, label %cnt_bs, label %chk_q
-cnt_bs:
-  %bj = phi i32 [ %j, %trd ], [ %bj1, %cnt_bs_step ]
-  %beof = icmp sge i32 %bj, %len
-  br i1 %beof, label %bs_done, label %cnt_bs_rd
-cnt_bs_rd:
-  %bj64 = zext i32 %bj to i64
-  %bjp = getelementptr i8, ptr %cmdline_u8, i64 %bj64
-  %bjc = load i8, ptr %bjp, align 1
-  %still_bs = icmp eq i8 %bjc, 92
-  br i1 %still_bs, label %cnt_bs_step, label %bs_done
-cnt_bs_step:
-  %bj1 = add i32 %bj, 1
-  br label %cnt_bs
-bs_done:
-  %nb = sub i32 %bj, %j
-  %has_next = icmp slt i32 %bj, %len
-  br i1 %has_next, label %bs_chk_qt, label %bs_plain
-bs_chk_qt:
-  %bq64 = zext i32 %bj to i64
-  %bqp = getelementptr i8, ptr %cmdline_u8, i64 %bq64
-  %bqc = load i8, ptr %bqp, align 1
-  %next_qt = icmp eq i8 %bqc, 34
-  br i1 %next_qt, label %bs_before_qt, label %bs_plain
-bs_before_qt:
-  %half = lshr i32 %nb, 1
-  %pr_h = call i32 @buf_push_rep(ptr %tok, i8 92, i32 %half)
-  %pr_h_ok = icmp ne i32 %pr_h, 0
-  br i1 %pr_h_ok, label %bs_after_rep, label %oom
-bs_after_rep:
-  %odd = and i32 %nb, 1
-  %is_odd = icmp ne i32 %odd, 0
-  %bj_p1 = add i32 %bj, 1
-  br i1 %is_odd, label %bs_lit_qt, label %handle_quote
-bs_lit_qt:
-  %plq = call i32 @lml_buf_push_u8(ptr %tok, i8 34)
-  %plq_ok = icmp ne i32 %plq, 0
-  br i1 %plq_ok, label %tstep, label %oom
-bs_plain:
-  %pr_p = call i32 @buf_push_rep(ptr %tok, i8 92, i32 %nb)
-  %pr_p_ok = icmp ne i32 %pr_p, 0
-  br i1 %pr_p_ok, label %tstep, label %oom
-chk_q:
-  %is_q = icmp eq i8 %jc, 34
-  br i1 %is_q, label %handle_quote, label %chk_sp
-handle_quote:
-  ; Modern UCRT CommandLineToArgvW rule: "" inside quotes yields literal '"' and stays in quotes.
-  %qpos = phi i32 [ %bj, %bs_after_rep ], [ %j, %chk_q ]
-  %qnext = add i32 %qpos, 1
-  %in_q_now = icmp ne i32 %inq, 0
-  %has_qnext = icmp slt i32 %qnext, %len
-  %chk_dbl = and i1 %in_q_now, %has_qnext
-  br i1 %chk_dbl, label %chk_dbl_rd, label %tog_q
-chk_dbl_rd:
-  %qn64 = zext i32 %qnext to i64
-  %qnp = getelementptr i8, ptr %cmdline_u8, i64 %qn64
-  %qnc = load i8, ptr %qnp, align 1
-  %is_dbl_q = icmp eq i8 %qnc, 34
-  br i1 %is_dbl_q, label %emit_dbl_q, label %tog_q
-emit_dbl_q:
-  %pdq = call i32 @lml_buf_push_u8(ptr %tok, i8 34)
-  %pdq_ok = icmp ne i32 %pdq, 0
-  %qnext2 = add i32 %qpos, 2
-  br i1 %pdq_ok, label %tstep, label %oom
-tog_q:
-  %inv = xor i32 %inq, 1
-  br label %tstep
-chk_sp:
-  %not_q = icmp eq i32 %inq, 0
-  %sp1 = icmp eq i8 %jc, 32
-  %sp2 = icmp eq i8 %jc, 9
-  %is_sp = or i1 %sp1, %sp2
-  %stop = and i1 %not_q, %is_sp
-  br i1 %stop, label %push_tok, label %push_ch
-push_ch:
-  %pb = call i32 @lml_buf_push_u8(ptr %tok, i8 %jc)
-  %pb_ok = icmp ne i32 %pb, 0
-  %jc_n = add i32 %j, 1
-  br i1 %pb_ok, label %tstep, label %oom
-tstep:
-  %j_n = phi i32 [ %bj_p1, %bs_lit_qt ], [ %bj, %bs_plain ], [ %qnext2, %emit_dbl_q ], [ %qnext, %tog_q ], [ %jc_n, %push_ch ]
-  %inq_n = phi i32 [ %inq, %bs_lit_qt ], [ %inq, %bs_plain ], [ 1, %emit_dbl_q ], [ %inv, %tog_q ], [ %inq, %push_ch ]
-  br label %tloop
-push_tok:
-  %tdp = getelementptr %struct.LmlByteBuf, ptr %tok, i64 0, i32 0
-  %ts0 = load ptr, ptr %tdp, align 8
-  %has_ts = icmp ne ptr %ts0, null
-  br i1 %has_ts, label %do_push, label %push_empty
-do_push:
-  %ps1 = call i32 @cli_slist_push(ptr %out_args, ptr %ts0)
-  %ps1_ok = icmp ne i32 %ps1, 0
-  br i1 %ps1_ok, label %next_tok, label %oom
-push_empty:
-  %ps2 = call i32 @cli_slist_push(ptr %out_args, ptr @oc_empty)
-  %ps2_ok = icmp ne i32 %ps2, 0
-  br i1 %ps2_ok, label %next_tok, label %oom
-next_tok:
-  %i_next = add i32 %j, 0
-  br label %loop
-oom:
+  %r = call i32 @lml_cli_split_windows(ptr %cmdline_u8, ptr @cli_slist_push, ptr %out_args)
+  %ok = icmp ne i32 %r, 0
+  br i1 %ok, label %done, label %rollback
+rollback:
   call void @cli_slist_free(ptr %out_args)
-  call void @lml_buf_free(ptr %tok)
-  ret i32 0
+  br label %done
 done:
-  call void @lml_buf_free(ptr %tok)
-  ret i32 1
+  ret i32 %r
+}
+
+define dso_local i32 @cli_run_proc(ptr %cmdline_u8, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code) nounwind {
+entry:
+  %args = alloca %struct.LmlStrList, align 8
+  call void @cli_split_cmdline(ptr %cmdline_u8, ptr %args)
+  %r = call i32 @cli_run_argv(ptr %args, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code)
+  call void @cli_slist_free(ptr %args)
+  ret i32 %r
 }
 
 ; ============================================================================
 ; Shared Security Validators, Opt Parser, & Zero-CRT Verifier Parser (C2 / H2 / M5 / M6)
 ; ============================================================================
 
-@oc_empty = private unnamed_addr constant [1 x i8] c"\00", align 1
 @oc_dot = private unnamed_addr constant [2 x i8] c".\00", align 1
 @oc_dotdot = private unnamed_addr constant [3 x i8] c"..\00", align 1
 @oc_framework = private unnamed_addr constant [11 x i8] c"-framework\00", align 1

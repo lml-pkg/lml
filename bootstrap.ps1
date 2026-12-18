@@ -61,7 +61,10 @@ function Resolve-StdDir([string]$Root, [string]$Explicit) {
     $cloneDir = Join-Path $Root "build\std"
     $packages = (Get-Content -Raw (Join-Path $Root "lml.lock") | ConvertFrom-Json).packages
     $pin = $packages.'lml/core'.commit
-    if ($pin -notmatch '^[0-9a-f]{40}([0-9a-f]{24})?$' -or $pin -ne $packages.'lml/json'.commit) {
+    if ($pin -notmatch '^[0-9a-f]{40}([0-9a-f]{24})?$' -or
+        $pin -ne $packages.'lml/json'.commit -or
+        $pin -ne $packages.'lml/fs'.commit -or
+        $pin -ne $packages.'lml/cli'.commit) {
         throw "Missing or inconsistent lml-std commit in lml.lock"
     }
     if (-not (Test-Path (Join-Path $cloneDir ".git") -PathType Container)) {
@@ -126,6 +129,11 @@ $sources += @(
     (Join-Path $stdRoot "core\core_win.ll"),
     (Join-Path $stdRoot $coreArch),
     (Join-Path $stdRoot "json\json.ll"),
+    (Join-Path $stdRoot "fs\path.ll"),
+    (Join-Path $stdRoot "fs\path_win.ll"),
+    (Join-Path $stdRoot "fs\fs_win.ll"),
+    (Join-Path $stdRoot "cli\cli.ll"),
+    (Join-Path $stdRoot "cli\argv.ll"),
     (Join-Path $root "cli\os_common.ll"),
     (Join-Path $root "cli\os_win.ll"),
     (Join-Path $root "cli\manifest_lock.ll"),

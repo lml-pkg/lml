@@ -16,7 +16,9 @@
   ],
   "dependencies": {
     "lml/core": "github:lml-pkg/lml-std@main#core",
-    "lml/json": "github:lml-pkg/lml-std@main#json"
+    "lml/json": "github:lml-pkg/lml-std@main#json",
+    "lml/fs": "github:lml-pkg/lml-std@main#fs",
+    "lml/cli": "github:lml-pkg/lml-std@main#cli"
   },
   "devDependencies": {
     "lml/test": "github:lml-pkg/lml-std@main#test"
@@ -40,6 +42,7 @@
       "entry": "_start",
       "out": "build/lml",
       "sources": [
+        "cli/os_posix.ll",
         "cli/os_linux.ll"
       ],
       "testSources": [
@@ -60,6 +63,7 @@
       "entry": "main",
       "out": "build/lml",
       "sources": [
+        "cli/os_posix.ll",
         "cli/os_macos.ll"
       ],
       "testSources": [
