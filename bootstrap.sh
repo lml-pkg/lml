@@ -121,7 +121,8 @@ OBJ_DIR="$ROOT_DIR/build/bootstrap-obj"
 OUT_BIN="$ROOT_DIR/build/lml"
 mkdir -p "$OBJ_DIR"
 
-# Collect source list in positional parameters to preserve spaces in paths safely.
+# Match self-hosted link order: package sources followed by project sources,
+# with platform-specific modules after portable ones in each group.
 set -- "$STD_DIR/core/core.ll"
 for opt_mod in core/fmt.ll core/arena.ll core/hash.ll core/rng.ll; do
   if [ -f "$STD_DIR/$opt_mod" ]; then
@@ -133,17 +134,18 @@ set -- "$@" \
   "$STD_DIR/$CORE_ARCH" \
   "$STD_DIR/json/json.ll" \
   "$STD_DIR/fs/path.ll" \
-  "$STD_DIR/fs/path_posix.ll" \
   "$STD_DIR/$FS_OS" \
+  "$STD_DIR/fs/path_posix.ll" \
   "$STD_DIR/cli/cli.ll" \
   "$STD_DIR/cli/argv.ll" \
   "$ROOT_DIR/cli/os_common.ll" \
-  "$ROOT_DIR/cli/os_posix.ll" \
-  "$ROOT_DIR/$CLI_OS" \
-  "$ROOT_DIR/$CLI_ARCH" \
+  "$ROOT_DIR/cli/options.ll" \
   "$ROOT_DIR/cli/manifest_lock.ll" \
   "$ROOT_DIR/cli/lint_decls.ll" \
-  "$ROOT_DIR/cli/cli_main.ll"
+  "$ROOT_DIR/cli/cli_main.ll" \
+  "$ROOT_DIR/cli/os_posix.ll" \
+  "$ROOT_DIR/$CLI_OS" \
+  "$ROOT_DIR/$CLI_ARCH"
 
 # Compile each source to bitcode, rotating compiled .bc paths into positional parameters.
 IDX=0

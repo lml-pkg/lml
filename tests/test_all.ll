@@ -40,6 +40,11 @@ declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
 declare i32 @lml_str_find(ptr, ptr)
 
+; cli/options.ll
+%struct.CliOptions = type { [7 x ptr], i32, i32, i32, i32 }
+declare hidden i32 @cli_parse_options(ptr, i32, ptr, ptr)
+declare hidden i32 @cli_split_cmdline_checked(ptr, ptr)
+
 ; cli/os_common.ll
 declare void @cli_slist_init(ptr)
 declare void @cli_slist_free(ptr)
@@ -637,6 +642,106 @@ entry:
   %both = and i32 %valid, %soki
   %result = select i1 %rejected, i32 %both, i32 0
   call void @lml_test_record(ptr @t_cli_spc, i32 %result)
+  ret void
+}
+
+@t_options = private unnamed_addr constant [24 x i8] c"cli/build_option_values\00"
+@cmd_values = private unnamed_addr constant [134 x i8] c"lml build --cpu generic --native --rebuild --debug --lto thin --opt O2 --profile p.afdo --jobs 1 -j16 -o hello.ll -t linux --no-check\00"
+@cmd_case0 = private unnamed_addr constant [20 x i8] c"lml test --no-check\00"
+@cmd_case1 = private unnamed_addr constant [15 x i8] c"lml test --out\00"
+@cmd_case2 = private unnamed_addr constant [18 x i8] c"lml test --target\00"
+@cmd_case3 = private unnamed_addr constant [18 x i8] c"lml decls --debug\00"
+@cmd_case4 = private unnamed_addr constant [16 x i8] c"lml build --dev\00"
+@cmd_case5 = private unnamed_addr constant [21 x i8] c"lml build --NO-CHECK\00"
+@cmd_case6 = private unnamed_addr constant [19 x i8] c"lml build --opt=O2\00"
+@cmd_case7 = private unnamed_addr constant [25 x i8] c"lml build --native --cpu\00"
+@cmd_case8 = private unnamed_addr constant [12 x i8] c"lml test -j\00"
+@cmd_case9 = private unnamed_addr constant [19 x i8] c"lml decls --dev -t\00"
+@cmd_case10 = private unnamed_addr constant [25 x i8] c"lml build -o \22\22 -o valid\00"
+@cmd_case11 = private unnamed_addr constant [34 x i8] c"lml decls --dev --out \22\22 -t linux\00"
+@cmd_case12 = private unnamed_addr constant [37 x i8] c"lml test --opt --debug -j 1 --native\00"
+
+; Exercise the real command allowlists and check the exact offending word.
+define internal void @check_option_case(ptr %line, i32 %cmd, i32 %expected, i32 %position) nounwind {
+entry:
+  %args = alloca %struct.LmlStrList, align 8
+  %opts = alloca %struct.CliOptions, align 8
+  %bad = alloca ptr, align 8
+  store ptr null, ptr %bad
+  %split = call i32 @cli_split_cmdline_checked(ptr %line, ptr %args)
+  %rc = call i32 @cli_parse_options(ptr %args, i32 %cmd, ptr %opts, ptr %bad)
+  %word = call ptr @cli_slist_get(ptr %args, i32 %position)
+  %actual = load ptr, ptr %bad
+  %same = icmp eq ptr %word, %actual
+  %success = icmp eq i32 %expected, 0
+  %right_word = or i1 %success, %same
+  %right_rc = icmp eq i32 %rc, %expected
+  %ok = and i1 %right_word, %right_rc
+  %result = select i1 %ok, i32 %split, i32 0
+  call void @cli_slist_free(ptr %args)
+  call void @lml_test_record(ptr %line, i32 %result)
+  ret void
+}
+
+define internal void @test_command_options() nounwind {
+entry:
+  %args = alloca %struct.LmlStrList, align 8
+  %opts = alloca %struct.CliOptions, align 8
+  %bad = alloca ptr, align 8
+  %split = call i32 @cli_split_cmdline_checked(ptr @cmd_values, ptr %args)
+  %rc = call i32 @cli_parse_options(ptr %args, i32 0, ptr %opts, ptr %bad)
+  %ok = icmp eq i32 %rc, 0
+  br i1 %ok, label %values, label %finish
+values:
+  %all = load %struct.CliOptions, ptr %opts, align 8
+  %opt = extractvalue %struct.CliOptions %all, 0, 0
+  %eq_opt = call i32 @lml_str_eq(ptr %opt, ptr @d_o2)
+  %ok_opt = and i32 %split, %eq_opt
+  %cpu = extractvalue %struct.CliOptions %all, 0, 1
+  %eq_cpu = call i32 @lml_str_eq(ptr %cpu, ptr @d_nat)
+  %ok_cpu = and i32 %ok_opt, %eq_cpu
+  %lto = extractvalue %struct.CliOptions %all, 0, 2
+  %eq_lto = call i32 @lml_str_eq(ptr %lto, ptr @d_lp_thin_lo)
+  %ok_lto = and i32 %ok_cpu, %eq_lto
+  %profile = extractvalue %struct.CliOptions %all, 0, 3
+  %eq_profile = call i32 @lml_str_eq(ptr %profile, ptr @d_lp_p1)
+  %ok_profile = and i32 %ok_lto, %eq_profile
+  %jobs = extractvalue %struct.CliOptions %all, 0, 4
+  %eq_jobs = call i32 @lml_str_eq(ptr %jobs, ptr @d_j_ok16)
+  %ok_jobs = and i32 %ok_profile, %eq_jobs
+  %target = extractvalue %struct.CliOptions %all, 0, 5
+  %eq_target = call i32 @lml_str_eq(ptr %target, ptr @d_lin)
+  %ok_target = and i32 %ok_jobs, %eq_target
+  %out = extractvalue %struct.CliOptions %all, 0, 6
+  %eq_out = call i32 @lml_str_eq(ptr %out, ptr @d_base_ex)
+  %ok_out = and i32 %ok_target, %eq_out
+  %dbg = extractvalue %struct.CliOptions %all, 1
+  %rebuild = extractvalue %struct.CliOptions %all, 2
+  %skip = extractvalue %struct.CliOptions %all, 3
+  %dev = extractvalue %struct.CliOptions %all, 4
+  %flags = and i32 %dbg, %rebuild
+  %all_flags = and i32 %flags, %skip
+  %valid = and i32 %ok_out, %all_flags
+  %no_dev = icmp eq i32 %dev, 0
+  %result = select i1 %no_dev, i32 %valid, i32 0
+  br label %finish
+finish:
+  %passed = phi i32 [ 0, %entry ], [ %result, %values ]
+  call void @cli_slist_free(ptr %args)
+  call void @lml_test_record(ptr @t_options, i32 %passed)
+  call void @check_option_case(ptr @cmd_case0, i32 1, i32 -1, i32 2)
+  call void @check_option_case(ptr @cmd_case1, i32 1, i32 -1, i32 2)
+  call void @check_option_case(ptr @cmd_case2, i32 1, i32 -1, i32 2)
+  call void @check_option_case(ptr @cmd_case3, i32 2, i32 -1, i32 2)
+  call void @check_option_case(ptr @cmd_case4, i32 0, i32 -1, i32 2)
+  call void @check_option_case(ptr @cmd_case5, i32 0, i32 -1, i32 2)
+  call void @check_option_case(ptr @cmd_case6, i32 0, i32 -1, i32 2)
+  call void @check_option_case(ptr @cmd_case7, i32 0, i32 -2, i32 3)
+  call void @check_option_case(ptr @cmd_case8, i32 1, i32 -2, i32 2)
+  call void @check_option_case(ptr @cmd_case9, i32 2, i32 -2, i32 3)
+  call void @check_option_case(ptr @cmd_case10, i32 0, i32 -4, i32 3)
+  call void @check_option_case(ptr @cmd_case11, i32 2, i32 0, i32 0)
+  call void @check_option_case(ptr @cmd_case12, i32 1, i32 0, i32 0)
   ret void
 }
 
@@ -1863,6 +1968,7 @@ entry:
   call void @lml_test_reset()
   call void @test_path_and_quoting()
   call void @test_git_and_spec()
+  call void @test_command_options()
   call void @test_build_validators()
   call void @test_reserved_names()
   call void @test_zero_capacity()

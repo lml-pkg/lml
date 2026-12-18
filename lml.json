@@ -4,6 +4,7 @@
   "platforms": ["windows", "linux", "macos"],
   "sources": [
     "cli/os_common.ll",
+    "cli/options.ll",
     "cli/manifest_lock.ll",
     "cli/lint_decls.ll",
     "cli/cli_main.ll"

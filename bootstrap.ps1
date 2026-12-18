@@ -120,6 +120,7 @@ $objDir = Join-Path $root "build\bootstrap-obj"
 $outExe = Join-Path $root "build\lml.exe"
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 
+# Match package and project source order in self-hosted builds.
 $sources = @((Join-Path $stdRoot "core\core.ll"))
 foreach ($optMod in @("core\fmt.ll", "core\arena.ll", "core\hash.ll", "core\rng.ll")) {
     $optPath = Join-Path $stdRoot $optMod
@@ -130,15 +131,16 @@ $sources += @(
     (Join-Path $stdRoot $coreArch),
     (Join-Path $stdRoot "json\json.ll"),
     (Join-Path $stdRoot "fs\path.ll"),
-    (Join-Path $stdRoot "fs\path_win.ll"),
     (Join-Path $stdRoot "fs\fs_win.ll"),
+    (Join-Path $stdRoot "fs\path_win.ll"),
     (Join-Path $stdRoot "cli\cli.ll"),
     (Join-Path $stdRoot "cli\argv.ll"),
     (Join-Path $root "cli\os_common.ll"),
-    (Join-Path $root "cli\os_win.ll"),
+    (Join-Path $root "cli\options.ll"),
     (Join-Path $root "cli\manifest_lock.ll"),
     (Join-Path $root "cli\lint_decls.ll"),
-    (Join-Path $root "cli\cli_main.ll")
+    (Join-Path $root "cli\cli_main.ll"),
+    (Join-Path $root "cli\os_win.ll")
 )
 
 $bcs = @()
