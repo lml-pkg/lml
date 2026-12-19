@@ -1,0 +1,81 @@
+name: Upstream integration
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  main-tips:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/checkout@v7
+        with:
+          repository: lml-pkg/lml-ext
+          ref: main
+          path: _ext
+      - uses: actions/checkout@v7
+        with:
+          repository: lml-pkg/lml-std
+          ref: main
+          path: _ext/_std
+      - name: Cache LLVM 23.1.7 (Linux x64)
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/llvm-23
+          key: llvm-23.1.7-linux-x64
+
+      - name: Install LLVM 23.1.7 and test dependencies
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/.local/llvm-23/bin/clang" ]; then
+            mkdir -p "$HOME/.local/llvm-23"
+            ARCHIVE="$RUNNER_TEMP/llvm-23.1.7-linux-x64.tar.xz"
+            curl -fsSL --retry 5 --retry-all-errors -o "$ARCHIVE" \
+              "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-X64.tar.xz"
+            tar -xJf "$ARCHIVE" --strip-components=1 -C "$HOME/.local/llvm-23"
+            rm -f "$ARCHIVE"
+          fi
+          echo "$HOME/.local/llvm-23/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y libcairo2-dev libpango1.0-dev libglib2.0-dev libwayland-dev libssl-dev
+
+      - name: Check LLVM 23 toolchain
+        run: |
+          set -euo pipefail
+          version=$(clang --version)
+          echo "$version"
+          [[ "$version" =~ clang\ version\ ([0-9]+)\. ]]
+          (( BASH_REMATCH[1] >= 23 ))
+          ld.lld --version
+          opt --version
+
+      - name: Build the latest compiler with the latest standard library
+        run: |
+          set -euo pipefail
+          for repo in . _ext _ext/_std; do git -C "$repo" rev-parse HEAD; done
+          LML_STD_DIR="$PWD/_ext/_std" sh ./bootstrap.sh
+      - name: Test both libraries against that pair (disposable checkout only)
+        run: |
+          set -euo pipefail
+          cli="$PWD/build/lml"
+          (cd _ext/_std && "$cli" test --rebuild)
+          cd _ext
+          python3 - <<'PY'
+          import json, pathlib
+          manifest = pathlib.Path('lml.json')
+          data = json.loads(manifest.read_text())
+          deps = data['devDependencies']
+          for name in deps:
+              if name.startswith('lml/'):
+                  deps[name] = 'path:_std/' + name.split('/')[1]
+          manifest.write_text(json.dumps(data, indent=2))
+          PY
+          rm lml.lock
+          "$cli" test --rebuild
