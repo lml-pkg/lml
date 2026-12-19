@@ -1,6 +1,6 @@
 ; cli/os_linux.ll -- Linux OS, filesystem, path, process runner
 ; (clone + execve + pipe2 + wait4), and toolchain discovery (arch-independent;
-; uses @lml_sys1..6 from lml/core).
+; uses @lml_linux_syscall{1..6}_by_id from lml/core).
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 %struct.LmlStrList = type { ptr, i32, i32 }
@@ -22,11 +22,11 @@ declare ptr @lml_arch_linux_triple()
 declare i32 @lml_sys_o_directory()
 declare void @lml_linux_save_startup(i64, ptr, ptr)
 declare ptr @lml_os_envp()
-declare i64 @lml_sys1(i32, i64)
-declare i64 @lml_sys2(i32, i64, i64)
-declare i64 @lml_sys3(i32, i64, i64, i64)
-declare i64 @lml_sys4(i32, i64, i64, i64, i64)
-declare i64 @lml_sys5(i32, i64, i64, i64, i64, i64)
+declare i64 @lml_linux_syscall1_by_id(i32, i64)
+declare i64 @lml_linux_syscall2_by_id(i32, i64, i64)
+declare i64 @lml_linux_syscall3_by_id(i32, i64, i64, i64)
+declare i64 @lml_linux_syscall4_by_id(i32, i64, i64, i64, i64)
+declare i64 @lml_linux_syscall5_by_id(i32, i64, i64, i64, i64, i64)
 
 ; cli/os_linux_x64/arm64 arch imports
 declare i32 @cli_linux_o_nofollow()
@@ -99,7 +99,7 @@ entry:
 }
 
 ; ============================================================================
-; File & Directory Operations (Linux Syscalls via @lml_sys1..5)
+; File & Directory Operations (Linux Syscalls via @lml_linux_syscall1_by_id..5)
 ; ============================================================================
 
 ; statx(AT_FDCWD=-100, path, flags=0, mask=STATX_BASIC_STATS(2047), stx_256)
@@ -108,7 +108,7 @@ entry:
   %pi = ptrtoint ptr %path_u8 to i64
   %bi = ptrtoint ptr %stx_buf to i64
   ; sys id 19 = statx
-  %r = call i64 @lml_sys5(i32 19, i64 -100, i64 %pi, i64 0, i64 2047, i64 %bi)
+  %r = call i64 @lml_linux_syscall5_by_id(i32 19, i64 -100, i64 %pi, i64 0, i64 2047, i64 %bi)
   %ok = icmp eq i64 %r, 0
   %res = zext i1 %ok to i32
   ret i32 %res
@@ -132,7 +132,7 @@ copy:
   call void @cli_path_norm_slashes(ptr %path)
   %pi = ptrtoint ptr %path to i64
   %si = ptrtoint ptr %st to i64
-  %r = call i64 @lml_sys5(i32 19, i64 -100, i64 %pi, i64 256, i64 2047, i64 %si)
+  %r = call i64 @lml_linux_syscall5_by_id(i32 19, i64 -100, i64 %pi, i64 256, i64 2047, i64 %si)
   %ok = icmp eq i64 %r, 0
   br i1 %ok, label %classify, label %error
 error:
@@ -302,7 +302,7 @@ create:
   %fl = zext i32 %flags to i64
   %di = sext i32 %dfd to i64
   %pi = ptrtoint ptr %name to i64
-  %fd = call i64 @lml_sys4(i32 13, i64 %di, i64 %pi, i64 %fl, i64 420)
+  %fd = call i64 @lml_linux_syscall4_by_id(i32 13, i64 %di, i64 %pi, i64 %fl, i64 420)
   %bad = icmp slt i64 %fd, 0
   br i1 %bad, label %error, label %write
 error:
@@ -317,7 +317,7 @@ retry:
   br i1 %more, label %temporary, label %failed
 write:
   %written = call i32 @cli_write_all(i64 %fd, ptr %data, i32 %len)
-  %rc = call i64 @lml_sys1(i32 2, i64 %fd)
+  %rc = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %fd)
   %closed = icmp eq i64 %rc, 0
   %full = icmp ne i32 %written, 0
   %ok = and i1 %full, %closed
@@ -326,7 +326,7 @@ publish:
   br i1 %exclusive, label %success, label %rename
 rename:
   %dest = ptrtoint ptr %base to i64
-  %mv = call i64 @lml_sys5(i32 18, i64 %di, i64 %pi, i64 %di, i64 %dest, i64 0)
+  %mv = call i64 @lml_linux_syscall5_by_id(i32 18, i64 %di, i64 %pi, i64 %di, i64 %dest, i64 0)
   %moved = icmp eq i64 %mv, 0
   br i1 %moved, label %success, label %cleanup
 cleanup:
@@ -362,7 +362,7 @@ entry:
   %fl = zext i32 %flags to i64
   %pi = sext i32 %parent to i64
   %ni = ptrtoint ptr %name to i64
-  %r = call i64 @lml_sys4(i32 13, i64 %pi, i64 %ni, i64 %fl, i64 0)
+  %r = call i64 @lml_linux_syscall4_by_id(i32 13, i64 %pi, i64 %ni, i64 %fl, i64 0)
   %fd = trunc i64 %r to i32
   ret i32 %fd
 }
@@ -370,7 +370,7 @@ entry:
 define internal i1 @close_fd(i32 %fd) nounwind {
 entry:
   %fi = sext i32 %fd to i64
-  %r = call i64 @lml_sys1(i32 2, i64 %fi)
+  %r = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %fi)
   %ok = icmp eq i64 %r, 0
   ret i1 %ok
 }
@@ -380,7 +380,7 @@ entry:
   %pi = sext i32 %parent to i64
   %ni = ptrtoint ptr %name to i64
   %flags = select i1 %dir, i64 512, i64 0
-  %r = call i64 @lml_sys3(i32 15, i64 %pi, i64 %ni, i64 %flags)
+  %r = call i64 @lml_linux_syscall3_by_id(i32 15, i64 %pi, i64 %ni, i64 %flags)
   %ok = icmp eq i64 %r, 0
   ret i1 %ok
 }
@@ -394,7 +394,7 @@ entry:
   br label %dloop
 dloop:
   %bi = ptrtoint ptr %dbuf to i64
-  %n = call i64 @lml_sys3(i32 11, i64 %fd, i64 %bi, i64 4096)
+  %n = call i64 @lml_linux_syscall3_by_id(i32 11, i64 %fd, i64 %bi, i64 4096)
   %more = icmp sgt i64 %n, 0
   br i1 %more, label %eloop, label %end_read
 eloop:
@@ -659,7 +659,7 @@ clear:
   %ok = icmp eq i64 %fc, 0
   ret i1 %ok
 dup:
-  %d = call i64 @lml_sys3(i32 16, i64 %from, i64 %to, i64 0)
+  %d = call i64 @lml_linux_syscall3_by_id(i32 16, i64 %from, i64 %to, i64 0)
   %good = icmp eq i64 %d, %to
   ret i1 %good
 }
@@ -718,13 +718,13 @@ fill_argv:
 mk_pipe:
   %pfi = ptrtoint ptr %pipefds to i64
   ; sys id 17 = pipe2(pipefds, O_CLOEXEC=524288)
-  %pr = call i64 @lml_sys2(i32 17, i64 %pfi, i64 524288)
+  %pr = call i64 @lml_linux_syscall2_by_id(i32 17, i64 %pfi, i64 524288)
   %pok = icmp eq i64 %pr, 0
   br i1 %pok, label %status_open, label %fail_argv
 status_open:
   %status_w = getelementptr i32, ptr %status_pipe, i64 1
   %spi = ptrtoint ptr %status_pipe to i64
-  %sr = call i64 @lml_sys2(i32 17, i64 %spi, i64 524288)
+  %sr = call i64 @lml_linux_syscall2_by_id(i32 17, i64 %spi, i64 524288)
   %sok = icmp eq i64 %sr, 0
   br i1 %sok, label %status_ready, label %fail_pipe
 status_ready:
@@ -739,7 +739,7 @@ fail_status:
   br label %fail_pipe
 do_clone:
   ; sys id 6 = clone(SIGCHLD=17, 0, 0, 0, 0) -- portable across x86_64 & aarch64
-  %pid = call i64 @lml_sys5(i32 6, i64 17, i64 0, i64 0, i64 0, i64 0)
+  %pid = call i64 @lml_linux_syscall5_by_id(i32 6, i64 17, i64 0, i64 0, i64 0, i64 0)
   %is_err = icmp slt i64 %pid, 0
   br i1 %is_err, label %fail_status, label %chk_child
 chk_child:
@@ -753,7 +753,7 @@ child_proc:
 child_chdir:
   %cwdi = ptrtoint ptr %cwd_u8 to i64
   ; sys id 10 = chdir(cwd_u8)
-  %cdr = call i64 @lml_sys1(i32 10, i64 %cwdi)
+  %cdr = call i64 @lml_linux_syscall1_by_id(i32 10, i64 %cwdi)
   %cd_bad = icmp slt i64 %cdr, 0
   br i1 %cd_bad, label %child_fail_cd, label %child_redir
 child_fail_cd:
@@ -767,14 +767,14 @@ child_dup:
   %wrfd = load i32, ptr %wr_p, align 4
   %rdfd64 = sext i32 %rdfd to i64
   %wrfd64 = sext i32 %wrfd to i64
-  %c_rd = call i64 @lml_sys1(i32 2, i64 %rdfd64)
+  %c_rd = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %rdfd64)
   %out_ok = call i1 @redirect_fd(i64 %wrfd64, i64 1)
   br i1 %out_ok, label %stderr, label %child_error
 stderr:
   br i1 %stdout_only, label %devnull, label %merge
 devnull:
   %ni = ptrtoint ptr @s_null to i64
-  %nullfd = call i64 @lml_sys4(i32 13, i64 -100, i64 %ni, i64 524289, i64 0)
+  %nullfd = call i64 @lml_linux_syscall4_by_id(i32 13, i64 -100, i64 %ni, i64 524289, i64 0)
   %valid = icmp sge i64 %nullfd, 0
   br i1 %valid, label %redirect, label %child_error
 merge:
@@ -787,7 +787,7 @@ check_wr:
   %gt2 = icmp sgt i32 %wrfd, 2
   br i1 %gt2, label %close_wr_c, label %child_exec
 close_wr_c:
-  %cw_c = call i64 @lml_sys1(i32 2, i64 %wrfd64)
+  %cw_c = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %wrfd64)
   br label %child_exec
 child_exec:
   %exi = ptrtoint ptr %exe_path to i64
@@ -795,7 +795,7 @@ child_exec:
   %envp = call ptr @lml_os_envp()
   %evi = ptrtoint ptr %envp to i64
   ; sys id 7 = execve(exe_path, argv_arr, envp)
-  %er = call i64 @lml_sys3(i32 7, i64 %exi, i64 %avi, i64 %evi)
+  %er = call i64 @lml_linux_syscall3_by_id(i32 7, i64 %exi, i64 %avi, i64 %evi)
   br label %child_error
 child_error:
   %exit_status = phi i32 [ 126, %child_fail_cd ], [ 127, %child_dup ], [ 127, %devnull ], [ 127, %redirect ], [ 127, %child_exec ]
@@ -808,7 +808,7 @@ parent_proc:
   br label %read_status
 read_status:
   %buf_i = ptrtoint ptr %chunk to i64
-  %nr = call i64 @lml_sys3(i32 0, i64 %erfd, i64 %buf_i, i64 1)
+  %nr = call i64 @lml_linux_syscall3_by_id(i32 0, i64 %erfd, i64 %buf_i, i64 1)
   %again = icmp eq i64 %nr, -4
   %exec_ok = icmp eq i64 %nr, 0
   br i1 %again, label %read_status, label %status_done
@@ -824,11 +824,11 @@ parent_cap:
   %pwrfd = load i32, ptr %pwr_p, align 4
   %prdfd64 = sext i32 %prdfd to i64
   %pwrfd64 = sext i32 %pwrfd to i64
-  %cpw = call i64 @lml_sys1(i32 2, i64 %pwrfd64)
+  %cpw = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %pwrfd64)
   br label %cap_loop
 cap_loop:
   %chi = ptrtoint ptr %chunk to i64
-  %rn = call i64 @lml_sys3(i32 0, i64 %prdfd64, i64 %chi, i64 4096)
+  %rn = call i64 @lml_linux_syscall3_by_id(i32 0, i64 %prdfd64, i64 %chi, i64 4096)
   %reintr = icmp eq i64 %rn, -4
   br i1 %reintr, label %cap_loop, label %cap_chk
 cap_chk:
@@ -853,13 +853,13 @@ read_error:
   store i32 0, ptr %cap_ok
   br label %close_reader
 close_reader:
-  %cpr = call i64 @lml_sys1(i32 2, i64 %prdfd64)
+  %cpr = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %prdfd64)
   br label %wait_loop
 wait_loop:
   store i32 0, ptr %wstatus, align 4
   %wsi = ptrtoint ptr %wstatus to i64
   ; sys id 8 = wait4(pid, &wstatus, 0, NULL)
-  %wr = call i64 @lml_sys4(i32 8, i64 %pid, i64 %wsi, i64 0, i64 0)
+  %wr = call i64 @lml_linux_syscall4_by_id(i32 8, i64 %pid, i64 %wsi, i64 0, i64 0)
   %weintr = icmp eq i64 %wr, -4
   br i1 %weintr, label %wait_loop, label %chk_wait
 chk_wait:
@@ -894,8 +894,8 @@ cl_pf:
   %fwr = load i32, ptr %fwr_p, align 4
   %frd64 = sext i32 %frd to i64
   %fwr64 = sext i32 %fwr to i64
-  %cf1 = call i64 @lml_sys1(i32 2, i64 %frd64)
-  %cf2 = call i64 @lml_sys1(i32 2, i64 %fwr64)
+  %cf1 = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %frd64)
+  %cf2 = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %fwr64)
   br label %fail_argv
 fail_argv:
   call void @lml_free(ptr %argv_arr)
@@ -989,7 +989,7 @@ fill_argv:
   %end_slot = getelementptr ptr, ptr %argv_arr, i64 %cnt64
   store ptr null, ptr %end_slot, align 8
   ; sys id 6 = clone(SIGCHLD=17, 0, 0, 0, 0)
-  %pid = call i64 @lml_sys5(i32 6, i64 17, i64 0, i64 0, i64 0, i64 0)
+  %pid = call i64 @lml_linux_syscall5_by_id(i32 6, i64 17, i64 0, i64 0, i64 0, i64 0)
   %is_err = icmp slt i64 %pid, 0
   br i1 %is_err, label %fail_argv, label %chk_child
 chk_child:
@@ -1000,7 +1000,7 @@ child_proc:
   br i1 %has_cwd, label %child_chdir, label %child_exec
 child_chdir:
   %cwdi = ptrtoint ptr %cwd_u8 to i64
-  %cdr = call i64 @lml_sys1(i32 10, i64 %cwdi)
+  %cdr = call i64 @lml_linux_syscall1_by_id(i32 10, i64 %cwdi)
   %cd_bad = icmp slt i64 %cdr, 0
   br i1 %cd_bad, label %child_fail_cd, label %child_exec
 child_fail_cd:
@@ -1011,7 +1011,7 @@ child_exec:
   %avi = ptrtoint ptr %argv_arr to i64
   %envp = call ptr @lml_os_envp()
   %evi = ptrtoint ptr %envp to i64
-  %er = call i64 @lml_sys3(i32 7, i64 %exi, i64 %avi, i64 %evi)
+  %er = call i64 @lml_linux_syscall3_by_id(i32 7, i64 %exi, i64 %avi, i64 %evi)
   call void @lml_exit(i32 127)
   unreachable
 parent_ok:
@@ -1037,7 +1037,7 @@ wait_loop:
   store i32 0, ptr %wstatus, align 4
   %wsi = ptrtoint ptr %wstatus to i64
   ; sys id 8 = wait4(-1, &wstatus, 0, NULL)
-  %wr = call i64 @lml_sys4(i32 8, i64 -1, i64 %wsi, i64 0, i64 0)
+  %wr = call i64 @lml_linux_syscall4_by_id(i32 8, i64 -1, i64 %wsi, i64 0, i64 0)
   %weintr = icmp eq i64 %wr, -4
   br i1 %weintr, label %wait_loop, label %chk_wait
 chk_wait:

@@ -8,8 +8,8 @@
 declare hidden void @test_backend_files(ptr, ptr)
 declare hidden i32 @test_child_output(ptr, ptr)
 declare hidden void @fixture_path(ptr, ptr, ptr)
-declare i64 @lml_sys1(i32, i64)
-declare i64 @lml_sys3(i32, i64, i64, i64)
+declare i64 @lml_linux_syscall1_by_id(i32, i64)
+declare i64 @lml_linux_syscall3_by_id(i32, i64, i64, i64)
 declare void @lml_exit(i32)
 declare void @lml_buf_init(ptr)
 declare void @lml_buf_free(ptr)
@@ -121,7 +121,7 @@ define dso_local i32 @test_mkdir_exclusive(ptr %dir) nounwind {
 entry:
   ; mkdirat(AT_FDCWD, dir, 0700)
   %path = ptrtoint ptr %dir to i64
-  %rc = call i64 @lml_sys3(i32 14, i64 -100, i64 %path, i64 448)
+  %rc = call i64 @lml_linux_syscall3_by_id(i32 14, i64 -100, i64 %path, i64 448)
   %ok = icmp eq i64 %rc, 0
   %created = zext i1 %ok to i32
   ret i32 %created
@@ -166,7 +166,7 @@ entry:
   br i1 %saved, label %enter, label %fail
 enter:
   %path = ptrtoint ptr %dir to i64
-  %cd = call i64 @lml_sys1(i32 10, i64 %path)
+  %cd = call i64 @lml_linux_syscall1_by_id(i32 10, i64 %path)
   %entered = icmp eq i64 %cd, 0
   br i1 %entered, label %test, label %fail
 test:
@@ -177,7 +177,7 @@ test:
   %gone = call i32 @cli_path_kind_nofollow(ptr @build)
   %sibling = call i32 @cli_path_kind_nofollow(ptr @nested)
   %orig = ptrtoint ptr %cwd to i64
-  %restore = call i64 @lml_sys1(i32 10, i64 %orig)
+  %restore = call i64 @lml_linux_syscall1_by_id(i32 10, i64 %orig)
   %restored = icmp eq i64 %restore, 0
   br i1 %restored, label %check, label %abort
 abort:

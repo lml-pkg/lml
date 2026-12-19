@@ -12,7 +12,7 @@ declare void @lml_free(ptr)
 declare i32 @lml_buf_push_bytes(ptr, ptr, i32)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
-declare i32 @lml_str_eq_icase(ptr, ptr)
+declare i32 @lml_str_eq_ascii_icase(ptr, ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
 declare i32 @lml_str_copy(ptr, i32, ptr)
 declare i32 @lml_str_append(ptr, i32, ptr)
@@ -302,7 +302,7 @@ choose:
 temporary:
   %attempt = phi i32 [ 0, %choose ], [ %next, %retry ]
   call void @cli_temp_name(ptr %tmp)
-  %same = call i32 @lml_str_eq_icase(ptr %base, ptr %tmp)
+  %same = call i32 @lml_str_eq_ascii_icase(ptr %base, ptr %tmp)
   %conflict = icmp ne i32 %same, 0
   br i1 %conflict, label %retry, label %create
 create:

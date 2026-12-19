@@ -34,7 +34,7 @@ declare i32 @lml_buf_push_u32_dec(ptr, i32)
 declare i32 @lml_buf_push_u64_hex16(ptr, i64)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
-declare i32 @lml_str_eq_icase(ptr, ptr)
+declare i32 @lml_str_eq_ascii_icase(ptr, ptr)
 declare i32 @lml_str_starts_with(ptr, ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
 declare i32 @lml_str_find(ptr, ptr)
@@ -419,11 +419,11 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 
 define internal i32 @os_kind_from_name(ptr captures(address_is_null) %os_name) nounwind memory(read) {
 entry:
-  %il = call i32 @lml_str_eq_icase(ptr %os_name, ptr @s_os_linux)
+  %il = call i32 @lml_str_eq_ascii_icase(ptr %os_name, ptr @s_os_linux)
   %bl = icmp ne i32 %il, 0
   br i1 %bl, label %ret1, label %chk_mac
 chk_mac:
-  %im = call i32 @lml_str_eq_icase(ptr %os_name, ptr @s_os_macos)
+  %im = call i32 @lml_str_eq_ascii_icase(ptr %os_name, ptr @s_os_macos)
   %bm = icmp ne i32 %im, 0
   br i1 %bm, label %ret2, label %ret0
 ret1:
@@ -447,10 +447,10 @@ use_host:
   %c3 = call i32 @lml_str_copy(ptr %out_triple, i32 %tr_cap, ptr %ht)
   ret i32 1
 chk_wx64:
-  %w1 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @s_os_win)
-  %w2 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_wx64)
-  %w3 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_wx86)
-  %w4 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @s_tr_wx64)
+  %w1 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @s_os_win)
+  %w2 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_wx64)
+  %w3 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_wx86)
+  %w4 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @s_tr_wx64)
   %wa = or i32 %w1, %w2
   %wb = or i32 %w3, %w4
   %wm = or i32 %wa, %wb
@@ -462,9 +462,9 @@ emit_wx64:
   %ew3 = call i32 @lml_str_copy(ptr %out_triple, i32 %tr_cap, ptr @s_tr_wx64)
   ret i32 1
 chk_wa64:
-  %wa1 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_wa64)
-  %wa2 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_wa86)
-  %wa3 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @s_tr_wa64)
+  %wa1 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_wa64)
+  %wa2 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_wa86)
+  %wa3 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @s_tr_wa64)
   %waa = or i32 %wa1, %wa2
   %wam = or i32 %waa, %wa3
   %is_wa = icmp ne i32 %wam, 0
@@ -475,10 +475,10 @@ emit_wa64:
   %ewa3 = call i32 @lml_str_copy(ptr %out_triple, i32 %tr_cap, ptr @s_tr_wa64)
   ret i32 1
 chk_lx64:
-  %l1 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @s_os_linux)
-  %l2 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_lx64)
-  %l3 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_lx86)
-  %l4 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @s_tr_lx64)
+  %l1 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @s_os_linux)
+  %l2 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_lx64)
+  %l3 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_lx86)
+  %l4 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @s_tr_lx64)
   %la = or i32 %l1, %l2
   %lb = or i32 %l3, %l4
   %lm = or i32 %la, %lb
@@ -490,9 +490,9 @@ emit_lx64:
   %el3 = call i32 @lml_str_copy(ptr %out_triple, i32 %tr_cap, ptr @s_tr_lx64)
   ret i32 1
 chk_la64:
-  %a1 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_la64)
-  %a2 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_la86)
-  %a3 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @s_tr_la64)
+  %a1 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_la64)
+  %a2 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_la86)
+  %a3 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @s_tr_la64)
   %aa = or i32 %a1, %a2
   %am = or i32 %aa, %a3
   %is_la = icmp ne i32 %am, 0
@@ -503,12 +503,12 @@ emit_la64:
   %ea3 = call i32 @lml_str_copy(ptr %out_triple, i32 %tr_cap, ptr @s_tr_la64)
   ret i32 1
 chk_ma64:
-  %m1 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @s_os_macos)
-  %m2 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @s_os_darwin)
-  %m3 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_ma64)
-  %m4 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_ma86)
-  %m5 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @a_da64)
-  %m6 = call i32 @lml_str_eq_icase(ptr %spec_or_null, ptr @s_tr_ma64)
+  %m1 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @s_os_macos)
+  %m2 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @s_os_darwin)
+  %m3 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_ma64)
+  %m4 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_ma86)
+  %m5 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @a_da64)
+  %m6 = call i32 @lml_str_eq_ascii_icase(ptr %spec_or_null, ptr @s_tr_ma64)
   %ma1 = or i32 %m1, %m2
   %ma2 = or i32 %m3, %m4
   %ma3 = or i32 %m5, %m6
@@ -718,7 +718,7 @@ init_linux:
   br label %init_linux_tpl
 init_linux_tpl:
   %harch = call ptr @cli_host_arch()
-  %is_arm_i = call i32 @lml_str_eq_icase(ptr %harch, ptr @s_arch_arm64)
+  %is_arm_i = call i32 @lml_str_eq_ascii_icase(ptr %harch, ptr @s_arch_arm64)
   %is_arm = icmp ne i32 %is_arm_i, 0
   %l_main = select i1 %is_arm, ptr @tpl_la64_main, ptr @tpl_lx64_main
   %l_test = select i1 %is_arm, ptr @tpl_la64_test, ptr @tpl_lx64_test
@@ -1558,7 +1558,7 @@ chk_empty:
   %emp = icmp eq i8 %c0, 0
   br i1 %emp, label %done, label %emit
 emit:
-  %is_arm_i = call i32 @lml_str_eq_icase(ptr %target_arch, ptr @s_arch_arm64)
+  %is_arm_i = call i32 @lml_str_eq_ascii_icase(ptr %target_arch, ptr @s_arch_arm64)
   %is_arm = icmp ne i32 %is_arm_i, 0
   %pfx = select i1 %is_arm, ptr @av_mcpu, ptr @av_march
   %c1 = call i32 @lml_str_copy(ptr %buf, i32 128, ptr %pfx)
@@ -1641,7 +1641,7 @@ entry:
   %ver_ok = icmp ne i32 %ver, 0
   br i1 %ver_ok, label %native, label %fail
 native:
-  %nat = call i32 @lml_str_eq_icase(ptr %cpu, ptr @s_cpu_native)
+  %nat = call i32 @lml_str_eq_ascii_icase(ptr %cpu, ptr @s_cpu_native)
   %is_nat = icmp ne i32 %nat, 0
   br i1 %is_nat, label %features, label %check_sdk
 features:
@@ -2394,7 +2394,7 @@ define internal i32 @push_lto_cpu(ptr %argv, ptr %arch, ptr %cpu, ptr %model_fla
 entry:
   %model = alloca [64 x i8], align 1
   %attrs = alloca [128 x i8], align 1
-  %arm = call i32 @lml_str_eq_icase(ptr %arch, ptr @s_arch_arm64)
+  %arm = call i32 @lml_str_eq_ascii_icase(ptr %arch, ptr @s_arch_arm64)
   %is_arm = icmp ne i32 %arm, 0
   %pos = call i32 @lml_str_find(ptr %cpu, ptr @s_plus)
   %has = icmp sge i32 %pos, 0
@@ -2834,7 +2834,7 @@ win_flags:
   %check32 = icmp ne i32 %wf0, 0
   br i1 %check32, label %win_flags_ok32, label %args_fail
 win_flags_ok32:
-  %is_arm_i = call i32 @lml_str_eq_icase(ptr %target_arch, ptr @s_arch_arm64)
+  %is_arm_i = call i32 @lml_str_eq_ascii_icase(ptr %target_arch, ptr @s_arch_arm64)
   %is_arm = icmp ne i32 %is_arm_i, 0
   %w_mach = select i1 %is_arm, ptr @av_w_arm64, ptr @av_w_x64
   %wf1 = call i32 @cli_slist_push(ptr %argv, ptr %w_mach)
@@ -3319,12 +3319,12 @@ err_bad_cpu:
   call void @cli_manifest_free(ptr %m)
   ret i32 1
 val_nat:
-  %is_nat_i = call i32 @lml_str_eq_icase(ptr %eff_cpu_s, ptr @s_cpu_native)
+  %is_nat_i = call i32 @lml_str_eq_ascii_icase(ptr %eff_cpu_s, ptr @s_cpu_native)
   %is_nat = icmp ne i32 %is_nat_i, 0
   br i1 %is_nat, label %chk_nat_arch, label %val_ent
 chk_nat_arch:
   %harch = call ptr @cli_host_arch()
-  %same_a = call i32 @lml_str_eq_icase(ptr %tgt_arch, ptr %harch)
+  %same_a = call i32 @lml_str_eq_ascii_icase(ptr %tgt_arch, ptr %harch)
   %same_ab = icmp ne i32 %same_a, 0
   br i1 %same_ab, label %val_ent, label %err_nat_x
 err_nat_x:
@@ -3602,7 +3602,7 @@ startup:
   %use_lnk = select i1 %pick_cl, ptr %clang_exe, ptr %lld_exe
 
   %sub_f = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 3
-  %is_w = call i32 @lml_str_eq_icase(ptr %sub_f, ptr @s_os_win)
+  %is_w = call i32 @lml_str_eq_ascii_icase(ptr %sub_f, ptr @s_os_win)
   %e0 = load i8, ptr %ent_f, align 1
   %has_ent = icmp ne i8 %e0, 0
   %wb = icmp ne i32 %is_w, 0
@@ -3900,7 +3900,7 @@ chk_ic:
   %use_ic = icmp ne i32 %ic_fs, 0
   br i1 %use_ic, label %cmp_ic, label %cmp_cs
 cmp_ic:
-  %eq1 = call i32 @lml_str_eq_icase(ptr %src_full, ptr %efull)
+  %eq1 = call i32 @lml_str_eq_ascii_icase(ptr %src_full, ptr %efull)
   br label %chk_eq
 cmp_cs:
   %eq2 = call i32 @lml_str_eq(ptr %src_full, ptr %efull)

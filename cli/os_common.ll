@@ -20,7 +20,7 @@ declare i32 @lml_buf_push_u32_dec(ptr, i32)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
 declare i32 @lml_str_eq(ptr, ptr)
-declare i32 @lml_str_eq_icase(ptr, ptr)
+declare i32 @lml_str_eq_ascii_icase(ptr, ptr)
 declare i32 @lml_str_starts_with(ptr, ptr)
 declare i32 @lml_str_find(ptr, ptr)
 declare i32 @lml_str_copy(ptr, i32, ptr)
@@ -31,9 +31,9 @@ declare void @lml_stderr_write(ptr, i32)
 
 ; lml/fs and lml/cli imports
 declare i32 @lml_fs_get_cwd(ptr, i32)
-declare void @lml_path_normalize_separators(ptr captures(none)) nounwind memory(argmem: readwrite)
+declare void @lml_path_normalize_separators_inplace(ptr captures(none)) nounwind memory(argmem: readwrite)
 declare i32 @lml_path_is_absolute(ptr captures(none)) nounwind memory(argmem: read)
-declare i32 @lml_path_resolve(ptr, ptr, ptr, i32)
+declare i32 @lml_path_resolve_lexical(ptr, ptr, ptr, i32)
 declare void @lml_path_basename_into(ptr, ptr, i32)
 declare void @lml_path_stem_into(ptr, ptr, i32)
 declare i32 @lml_fs_is_dir(ptr)
@@ -136,7 +136,7 @@ check:
   br i1 %valid, label %make, label %fail
 make:
   %copied = call i32 @lml_str_copy(ptr %buf, i32 1024, ptr %path)
-  call void @lml_path_normalize_separators(ptr %buf)
+  call void @lml_path_normalize_separators_inplace(ptr %buf)
   %ok = call i32 @lml_fs_mkdir_p(ptr %buf, i32 493) ; 0755
   ret i32 %ok
 fail:
@@ -393,7 +393,7 @@ loop:
   %ic = icmp ne i32 %icase, 0
   br i1 %ic, label %cmp_ic, label %cmp_cs
 cmp_ic:
-  %e1 = call i32 @lml_str_eq_icase(ptr %cur, ptr %str_u8)
+  %e1 = call i32 @lml_str_eq_ascii_icase(ptr %cur, ptr %str_u8)
   br label %chk_eq
 cmp_cs:
   %e2 = call i32 @lml_str_eq(ptr %cur, ptr %str_u8)
@@ -553,7 +553,7 @@ entry:
 
 define dso_local void @cli_path_norm_slashes(ptr %path) nounwind {
 entry:
-  call void @lml_path_normalize_separators(ptr %path)
+  call void @lml_path_normalize_separators_inplace(ptr %path)
   ret void
 }
 
@@ -565,7 +565,7 @@ entry:
 
 define dso_local i32 @cli_path_join(ptr %base, ptr %rel, ptr %out, i32 %cap) nounwind {
 entry:
-  %ok = call i32 @lml_path_resolve(ptr %base, ptr %rel, ptr %out, i32 %cap)
+  %ok = call i32 @lml_path_resolve_lexical(ptr %base, ptr %rel, ptr %out, i32 %cap)
   ret i32 %ok
 }
 
@@ -683,12 +683,12 @@ done:
 
 define dso_local i32 @cli_should_skip_dir(ptr captures(address_is_null) %name) nounwind memory(read) {
 entry:
-  %s1 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_git)
-  %s2 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_build)
-  %s3 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_lml)
-  %s4 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_target)
-  %s5 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_nm)
-  %s6 = call i32 @lml_str_eq_icase(ptr %name, ptr @s_skip_priv)
+  %s1 = call i32 @lml_str_eq_ascii_icase(ptr %name, ptr @s_skip_git)
+  %s2 = call i32 @lml_str_eq_ascii_icase(ptr %name, ptr @s_skip_build)
+  %s3 = call i32 @lml_str_eq_ascii_icase(ptr %name, ptr @s_skip_lml)
+  %s4 = call i32 @lml_str_eq_ascii_icase(ptr %name, ptr @s_skip_target)
+  %s5 = call i32 @lml_str_eq_ascii_icase(ptr %name, ptr @s_skip_nm)
+  %s6 = call i32 @lml_str_eq_ascii_icase(ptr %name, ptr @s_skip_priv)
   %a1 = or i32 %s1, %s2
   %a2 = or i32 %s3, %s4
   %a3 = or i32 %s5, %s6
@@ -1329,23 +1329,23 @@ chk_empty:
   %emp = icmp eq i8 %c0, 0
   br i1 %emp, label %ret_oz, label %chk_oz
 chk_oz:
-  %ez = call i32 @lml_str_eq_icase(ptr %s, ptr @oc_opt_oz)
+  %ez = call i32 @lml_str_eq_ascii_icase(ptr %s, ptr @oc_opt_oz)
   %bz = icmp ne i32 %ez, 0
   br i1 %bz, label %ret_oz, label %chk_o3
 chk_o3:
-  %e3 = call i32 @lml_str_eq_icase(ptr %s, ptr @oc_opt_o3)
+  %e3 = call i32 @lml_str_eq_ascii_icase(ptr %s, ptr @oc_opt_o3)
   %b3 = icmp ne i32 %e3, 0
   br i1 %b3, label %ret_o3, label %chk_o2
 chk_o2:
-  %e2 = call i32 @lml_str_eq_icase(ptr %s, ptr @oc_opt_o2)
+  %e2 = call i32 @lml_str_eq_ascii_icase(ptr %s, ptr @oc_opt_o2)
   %b2 = icmp ne i32 %e2, 0
   br i1 %b2, label %ret_o2, label %chk_o1
 chk_o1:
-  %e1 = call i32 @lml_str_eq_icase(ptr %s, ptr @oc_opt_o1)
+  %e1 = call i32 @lml_str_eq_ascii_icase(ptr %s, ptr @oc_opt_o1)
   %b1 = icmp ne i32 %e1, 0
   br i1 %b1, label %ret_o1, label %chk_o0
 chk_o0:
-  %e0 = call i32 @lml_str_eq_icase(ptr %s, ptr @oc_opt_o0)
+  %e0 = call i32 @lml_str_eq_ascii_icase(ptr %s, ptr @oc_opt_o0)
   %b0 = icmp ne i32 %e0, 0
   br i1 %b0, label %ret_o0, label %ret_bad
 ret_o3:
@@ -1372,11 +1372,11 @@ chk_empty:
   %emp = icmp eq i8 %c0, 0
   br i1 %emp, label %ret_full, label %chk_full
 chk_full:
-  %ef = call i32 @lml_str_eq_icase(ptr %s, ptr @oc_lto_full)
+  %ef = call i32 @lml_str_eq_ascii_icase(ptr %s, ptr @oc_lto_full)
   %bf = icmp ne i32 %ef, 0
   br i1 %bf, label %ret_full, label %chk_thin
 chk_thin:
-  %et = call i32 @lml_str_eq_icase(ptr %s, ptr @oc_lto_thin)
+  %et = call i32 @lml_str_eq_ascii_icase(ptr %s, ptr @oc_lto_thin)
   %bt = icmp ne i32 %et, 0
   br i1 %bt, label %ret_thin, label %ret_bad
 ret_full:
