@@ -68,14 +68,15 @@ jobs:
           (cd _ext/_std && "$cli" test --rebuild)
           cd _ext
           python3 - <<'PY'
-          import json, pathlib
-          manifest = pathlib.Path('lml.json')
-          data = json.loads(manifest.read_text())
-          deps = data['devDependencies']
-          for name in deps:
-              if name.startswith('lml/'):
-                  deps[name] = 'path:_std/' + name.split('/')[1]
-          manifest.write_text(json.dumps(data, indent=2))
+          import json, pathlib, subprocess
+          # Use the same commit for direct and transitive github: dependencies.
+          sha = subprocess.check_output(['git', '-C', '_std', 'rev-parse', 'HEAD'], text=True).strip()
+          lock = pathlib.Path('lml.lock')
+          data = json.loads(lock.read_text())
+          for entry in data['packages'].values():
+              for pkg in entry if isinstance(entry, list) else [entry]:
+                  if pkg['spec'].startswith('github:lml-pkg/lml-std@'):
+                      pkg['commit'] = sha
+          lock.write_text(json.dumps(data, indent=2))
           PY
-          rm lml.lock
           "$cli" test --rebuild
