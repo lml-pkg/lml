@@ -110,6 +110,7 @@ declare void @cli_resolved_free(ptr)
 declare i32 @cli_lint_buffer(ptr, ptr, i32, i32)
 declare i32 @cli_lint_file(ptr, i32)
 declare i32 @cli_decls_extract_buffer(ptr, i32, ptr, ptr, ptr)
+declare i32 @cli_doc_extract_buffer(ptr, i32, ptr)
 
 ; Platform-specific CLI OS backend tests
 declare i32 @test_mkdir_exclusive(ptr)
@@ -974,6 +975,52 @@ entry:
   %ok = and i1 %z0, %y2
   %oki = zext i1 %ok to i32
   call void @lml_test_record(ptr @t_cli_l23, i32 %oki)
+  ret void
+}
+
+@contracts_name = private unnamed_addr constant [18 x i8] c"cli/doc_contracts\00", align 1
+@contracts_input = private unnamed_addr constant [356 x i8] c"; API: First line <a>\0D\0A  define dso_local i32 @first(\0D\0A    i32 %n) { ret i32 %n }\0D\0A; API: Do not repeat.\0Adefine i32 @first(i32 %other) { ret i32 0 }\0A; API: Invisible.\0Adefine hidden void @hidden_fn() { ret void }\0A; API: Invisible.\0Adefine internal void @internal_fn() { ret void }\0Adeclare void @imported()\0A; API: Detached.\0A\0Adefine void @last() { ret void }\0A\00", align 1
+@contracts_expected = private unnamed_addr constant [81 x i8] c"    ; First line <a>\0A    declare i32 @first( i32 %n)\0A\0A    declare void @last()\0A\0A\00", align 1
+
+define internal void @test_doc_contracts() nounwind {
+entry:
+  %buf = alloca %struct.LmlByteBuf, align 8
+  call void @lml_buf_init(ptr %buf)
+  %ok = call i32 @cli_doc_extract_buffer(ptr @contracts_input, i32 355, ptr %buf)
+  %data = load ptr, ptr %buf, align 8
+  %present = icmp ne ptr %data, null
+  br i1 %present, label %compare, label %end
+compare:
+  %equal = call i32 @lml_str_eq(ptr %data, ptr @contracts_expected)
+  %all = and i32 %ok, %equal
+  br label %end
+end:
+  %passed = phi i32 [ %all, %compare ], [ 0, %entry ]
+  call void @lml_buf_free(ptr %buf)
+  call void @lml_test_record(ptr @contracts_name, i32 %passed)
+  ret void
+}
+
+@no_prefix_name = private unnamed_addr constant [18 x i8] c"cli/doc_no_prefix\00", align 1
+@no_prefix_input = private unnamed_addr constant [69 x i8] c"define void @plain() { ret void }\0A;\0Adefine void @next() { ret void }\00", align 1
+@no_prefix_expected = private unnamed_addr constant [54 x i8] c"    declare void @plain()\0A\0A    declare void @next()\0A\0A\00", align 1
+
+define internal void @test_doc_no_prefix() nounwind {
+entry:
+  %buf = alloca %struct.LmlByteBuf, align 8
+  call void @lml_buf_init(ptr %buf)
+  %ok = call i32 @cli_doc_extract_buffer(ptr @no_prefix_input, i32 68, ptr %buf)
+  %data = load ptr, ptr %buf, align 8
+  %present = icmp ne ptr %data, null
+  br i1 %present, label %compare, label %end
+compare:
+  %equal = call i32 @lml_str_eq(ptr %data, ptr @no_prefix_expected)
+  %all = and i32 %ok, %equal
+  br label %end
+end:
+  %passed = phi i32 [ %all, %compare ], [ 0, %entry ]
+  call void @lml_buf_free(ptr %buf)
+  call void @lml_test_record(ptr @no_prefix_name, i32 %passed)
   ret void
 }
 
@@ -1979,6 +2026,8 @@ entry:
   call void @with_tmp(ptr @tmp_lint, ptr @test_lint_regressions)
   call void @test_lint_llvm23()
   call void @test_decls_regressions()
+  call void @test_doc_contracts()
+  call void @test_doc_no_prefix()
   call void @with_tmp(ptr @tmp_manifest, ptr @test_manifest_and_lock)
   call void @with_tmp(ptr @tmp_verifier, ptr @test_verifier_regressions)
   call void @with_tmp(ptr @tmp_diamond, ptr @test_diamond)

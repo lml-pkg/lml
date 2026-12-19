@@ -137,6 +137,10 @@ jobs:
             if (-not (Select-String -Path "build\deps.decls.ll" -Pattern "@lml_buf_push_cstr" -Quiet)) {
               throw "lml decls output missing @lml_buf_push_cstr"
             }
+            & $lml doc -o build\deps.md
+            if ($LASTEXITCODE -ne 0 -or -not (Select-String -Path "build\deps.md" -Pattern "@lml_buf_push_cstr" -Quiet)) {
+              throw "lml doc failed or missing dependency"
+            }
             & $lml build
             if ($LASTEXITCODE -ne 0) { throw "lml build failed" }
             $out = & .\build\demo.exe
@@ -263,6 +267,9 @@ jobs:
           "$LML" install --update
           "$LML" decls -o build/deps.decls.ll
           grep -q "@lml_buf_push_cstr" build/deps.decls.ll
+          "$LML" doc -o build/deps.md
+          grep -q "@lml_buf_push_cstr" build/deps.md
+          "$LML" doc | cmp - build/deps.md
           "$LML" build
           OUT=$(./build/demo)
           echo "$OUT"
@@ -444,6 +451,9 @@ jobs:
           "$LML" install --update
           "$LML" decls -o build/deps.decls.ll
           grep -q "@lml_buf_push_cstr" build/deps.decls.ll
+          "$LML" doc -o build/deps.md
+          grep -q "@lml_buf_push_cstr" build/deps.md
+          "$LML" doc | cmp - build/deps.md
           "$LML" build
           OUT=$(./build/demo)
           echo "$OUT"

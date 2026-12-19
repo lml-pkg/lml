@@ -1,5 +1,5 @@
 ; cli/cli_main.ll -- Cross-platform lml CLI subcommands:
-; help, version, init, add, remove, install, build, test, lint, decls, clean.
+; help, version, init, add, remove, install, build, test, lint, decls, doc, clean.
 ; Supports 5 targets: windows-x64, windows-arm64, linux-x64, linux-arm64,
 ; macos-arm64. Zero OS-specific imports.
 
@@ -115,7 +115,7 @@ declare i32 @cli_resolve_all(ptr, ptr, ptr, ptr, i32, i32, ptr)
 
 ; cli/lint_decls.ll imports
 declare i32 @cli_cmd_lint(ptr)
-declare i32 @cli_cmd_decls(ptr, ptr)
+declare i32 @cli_cmd_decls(ptr, ptr, i1)
 
 ; Subcommand & flag strings
 @c_help = private unnamed_addr constant [5 x i8] c"help\00", align 1
@@ -134,6 +134,7 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @c_test = private unnamed_addr constant [5 x i8] c"test\00", align 1
 @c_lint = private unnamed_addr constant [5 x i8] c"lint\00", align 1
 @c_decls = private unnamed_addr constant [6 x i8] c"decls\00", align 1
+@c_doc = private unnamed_addr constant [4 x i8] c"doc\00", align 1
 @c_clean = private unnamed_addr constant [6 x i8] c"clean\00", align 1
 
 @f_windows = private unnamed_addr constant [10 x i8] c"--windows\00", align 1
@@ -335,6 +336,7 @@ declare i32 @cli_cmd_decls(ptr, ptr)
 @m_help9 = private unnamed_addr constant [114 x i8] c"  test [--opt <l>|--cpu <c>|--native|--lto <full|thin>|--profile <p>|-j <n>|--debug|--rebuild] Build & run tests\0A\00", align 1
 @m_help10 = private unnamed_addr constant [61 x i8] c"  lint [path]               Check LLVM 23 IR & alloca rules\0A\00", align 1
 @m_help11 = private unnamed_addr constant [61 x i8] c"  decls [-o file] [--dev]   Emit declare block for dep APIs\0A\00", align 1
+@m_help_doc = private unnamed_addr constant [66 x i8] c"  doc [-o file] [--dev]     Document dependency APIs in Markdown\0A\00", align 1
 @m_help12 = private unnamed_addr constant [53 x i8] c"  clean                     Remove build/ artifacts\0A\00", align 1
 @m_help13 = private unnamed_addr constant [47 x i8] c"  version                   Print lml version\0A\00", align 1
 
@@ -545,6 +547,7 @@ entry:
   call void @cli_out(ptr @m_help9)
   call void @cli_out(ptr @m_help10)
   call void @cli_out(ptr @m_help11)
+  call void @cli_out(ptr @m_help_doc)
   call void @cli_out(ptr @m_help12)
   call void @cli_out(ptr @m_help13)
   ret i32 0
@@ -4457,10 +4460,10 @@ free_lists:
 }
 
 ; ============================================================================
-; `lml decls [-o <file>] [--dev] [--target <os-arch>]` & `lml clean` (M6)
+; `lml decls|doc [-o <file>] [--dev] [--target <os-arch>]` & `lml clean` (M6)
 ; ============================================================================
 
-define internal i32 @cmd_decls(ptr %args) nounwind {
+define internal i32 @cmd_decls(ptr %args, i1 %doc) nounwind {
 entry:
   %options = alloca %struct.CliOptions, align 8
   %cwd = alloca [1024 x i8], align 1
@@ -4523,7 +4526,7 @@ fail_m:
   ret i32 1
 emit:
   %rsrcs = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 1
-  %rc = call i32 @cli_cmd_decls(ptr %rsrcs, ptr %out_f)
+  %rc = call i32 @cli_cmd_decls(ptr %rsrcs, ptr %out_f, i1 %doc)
   call void @cli_resolved_free(ptr %res)
   call void @cli_manifest_free(ptr %m)
   ret i32 %rc
@@ -4699,9 +4702,12 @@ have_cwd:
 chk_decls:
   %e_d = call i32 @lml_str_eq(ptr %cmd, ptr @c_decls)
   %is_d = icmp ne i32 %e_d, 0
-  br i1 %is_d, label %do_decls, label %chk_clean
+  %e_doc = call i32 @lml_str_eq(ptr %cmd, ptr @c_doc)
+  %doc = icmp ne i32 %e_doc, 0
+  %api = or i1 %is_d, %doc
+  br i1 %api, label %do_decls, label %chk_clean
 do_decls:
-  %rd = call i32 @cmd_decls(ptr %args)
+  %rd = call i32 @cmd_decls(ptr %args, i1 %doc)
   br label %exit_app
 
 chk_clean:

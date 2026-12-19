@@ -53,11 +53,32 @@ lml test [--opt <l>|--cpu <c>|--native|--lto <full|thin>|--profile <p>|-j <n>|--
                                               Build & run unit tests
 lml lint [path]                               Check LLVM 23 IR rules & entry-only allocas
 lml decls [-o file] [--dev] [--target <t>]    Emit %struct.* and declare signatures
+lml doc [-o file] [--dev] [--target <t>]      Write a dependency API reference (Markdown)
 lml clean                                     Remove build/ artifacts
 lml version                                   Print version & host target
 ```
 
 `--target`: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`.
+
+`lml doc` uses the same manifest, lockfile, target filtering and declaration
+conflict checks as `lml decls`. Run it at a project root. Output defaults to
+stdout. For example, `lml doc --dev --target linux-x64 -o build/deps.md`
+includes development dependencies. It documents functions in resolved dependencies,
+not the application's own sources. It omits internal, private and hidden functions,
+preserves parameter names and emits only the first matching public definition.
+
+A package can provide a one-line `; API: ` contract immediately before `define`.
+Older packages without the comment still show signatures. For instance:
+
+```llvm
+; API: Pass 1/rate, not rate. The return value is a sampled distance.
+define float @example_distance(float %u, float %inv_rate) nounwind {
+  ; ...
+}
+```
+
+For module pages covering **all** supported targets, source/test links and
+repository checks, see [tools/README.md](tools/README.md).
 
 See [docs/ABI.md](docs/ABI.md) for manifest schemas and conventions.
 
