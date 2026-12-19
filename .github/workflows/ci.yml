@@ -198,6 +198,9 @@ jobs:
           ld.lld --version
           opt --version
 
+      - name: Exercise library API drift checks
+        run: python3 tools/test_api.py
+
       - name: Bootstrap zero-libc lml (Linux x86_64)
         run: sh ./bootstrap.sh
 

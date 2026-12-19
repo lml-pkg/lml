@@ -64,3 +64,5 @@ See [docs/ABI.md](docs/ABI.md) for manifest schemas and conventions.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+[Library reference generation and ABI checks](tools/README.md) are optional maintainer tools.

@@ -1,0 +1,34 @@
+# Library reference checks
+
+Use Python 3.10+ on a checkout of `lml-std` or `lml-ext`. No dependencies outside
+the standard library, network calls or execution of the inspected project.
+Python isn't part of the compiler, bootstrap or published packages.
+
+```sh
+python3 tools/test_api.py
+python3 tools/api.py ../lml-std --write   # regenerate marked docs/api pages
+python3 tools/api.py ../lml-std           # check, including stale and orphan pages
+python3 tools/api.py ../lml-ext --report  # include potential duplicate/wrapper hints
+python3 tools/api.py ../lml-ext --diff ../other-checkout
+```
+
+Document each public definition (including platform variants) with a single
+`; API: ` line immediately before `define`. Explain behavior a type cannot
+express: units, preconditions, invalid inputs, result interpretation, lifetime,
+synchronization or numerical limits as relevant. Do not just restate the name.
+Keep text identical for one API across targets and describe exceptions explicitly.
+A direct call in `tests/*.ll` must check observable behavior. Link checks are
+source-based: even a direct call may not run on every platform. CI also builds
+and runs the native suites. No percentage here measures executed instructions.
+
+This scanner targets the repositories' unquoted `@lml_*` headers, one-line
+return types, argument lists with simple attributes and top-level closing braces.
+Sources come from the single-level module manifests. It checks selected target
+overlap, local `declare`/`define` types (not external dependencies), named Lml
+structure spellings, direct test calls, ambiguous suffixes and simple visible
+violations of memory/capture attributes. The wrapper report is advisory; sharing
+instructions is not a reason to remove independent contracts. The checker
+cannot prove memory effects, actual machine layouts or semantic correctness.
+Use LLVM verification, `lml lint` and target builds in addition to this check.
+`--diff` compares the exported type/target and named layout snapshots of two
+source trees following these conventions. Exit: 0 OK, 1 delta, 2 invalid input.
