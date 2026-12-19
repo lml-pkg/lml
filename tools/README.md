@@ -32,3 +32,21 @@ cannot prove memory effects, actual machine layouts or semantic correctness.
 Use LLVM verification, `lml lint` and target builds in addition to this check.
 `--diff` compares the exported type/target and named layout snapshots of two
 source trees following these conventions. Exit: 0 OK, 1 delta, 2 invalid input.
+
+## Optional Linux microbenchmarks
+
+`microbench.c` is a common host-only runner for the two libraries. Each library's
+`tools/build-bench.sh` compiles its own kernels and this runner with Clang 23.
+Use `build/microbench --check` for known-answer and repeatability checks without
+measuring performance. For measurements pass **individual decimal CPU IDs** from
+an independently verified physical performance-core set. The runner refuses
+empty, duplicate or disallowed IDs; it cannot infer the processor's core types.
+
+Workers are pinned one per ID. Each kernel gets one warm-up and seven recorded
+rounds, with the starting kernel rotated. Identical inputs must yield identical
+finite checksums for every worker and round. CSV `Mcall_s` is aggregate throughput
+across all workers, from the first start to the last stop, not inverse per-call
+latency. No I/O, pinning or worker creation is timed. Kernel loop/input generation,
+ordinary ABI calls and checksum accumulation are timed; no cross-module LTO or
+fast math. Use identical conditions, report the median and spread, and keep the
+machine free of competing work. CI never runs timing trials.
