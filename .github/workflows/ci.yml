@@ -211,6 +211,9 @@ jobs:
       - name: Lint all LLVM IR files
         run: ./build/lml lint
 
+      - name: Check project analysis and shared declarations
+        run: python3 tools/test_analysis.py
+
       - name: Run zero-libc CLI unit tests (Oz & O2)
         run: |
           ./build/lml test --opt Oz --rebuild
@@ -418,6 +421,9 @@ jobs:
 
       - name: Lint all LLVM IR files
         run: ./build/lml lint
+
+      - name: Check project analysis and shared declarations
+        run: python3 tools/test_analysis.py
 
       - name: Run CLI unit tests (Oz & O2)
         run: |

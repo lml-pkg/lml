@@ -52,6 +52,10 @@ lml build [--target <t>|--opt <Oz|O0..O3>|--cpu <c>|--native|--lto <full|thin>|-
 lml test [--opt <l>|--cpu <c>|--native|--lto <full|thin>|--profile <p>|-j <n>|--debug|--rebuild]
                                               Build & run unit tests
 lml lint [path]                               Check LLVM 23 IR rules & entry-only allocas
+lml lint --abi [--dev] [--target <t>]         Check signatures and named type layouts
+lml lint --duplicates [--dev] [--target <t>]  Report duplicate IR bodies (advisory)
+lml decls --check [path]                      Check marked shared declaration blocks
+lml decls --sync [path]                       Refresh marked blocks from lml.shared.ll
 lml decls [-o file] [--dev] [--target <t>]    Emit %struct.* and declare signatures
 lml doc [-o file] [--dev] [--target <t>]      Write a dependency API reference (Markdown)
 lml clean                                     Remove build/ artifacts
@@ -59,6 +63,45 @@ lml version                                   Print version & host target
 ```
 
 `--target`: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`.
+
+### Project analysis
+
+`lint --abi` and `lint --duplicates` read the build sources for **one target**
+(including resolved packages), using the project manifest and lockfile. Use
+`--dev` for development dependencies. Run once per target for platform-specific
+backends. Normal `lint [path]` remains a file-level IR check.
+
+* `--abi` compares external declarations and definitions, including calling
+  conventions, argument and return types, varargs and ABI attributes. It ignores
+  local names and optimizer promises such as `captures` and `nonnull`. Conflicting
+  concrete layouts of the same named type fail. For by-value aggregates it can
+  compare known outer layouts even when the names differ. Put type declarations
+  before functions. This is not an LLVM verifier: it does not infer pointee types,
+  resolve missing symbols, or check individual call instructions.
+* `--duplicates` compares complete token sequences, ignoring whitespace, comments,
+  function names and local SSA/label spellings. It prints matching locations without
+  failing the build. Review matches; identical bodies need not have identical intent.
+
+### Shared declarations
+
+Keep a non-empty block of ordinary LLVM IR declarations in `lml.shared.ll` at the
+project root. Opt a source file in with this pair of lines (at most once per file):
+
+```llvm
+; lml:begin shared
+; lml:end shared
+```
+
+From the same root run `lml decls --sync src` and commit the generated IR.
+`lml decls --check src` is read-only and returns nonzero on drift. A path may be
+a file or directory; the default is the current directory. Each marker must be on
+its own line, without indentation. Sync preflights marker structure across all
+selected files, replaces only the marked content with the canonical bytes (adding
+a final LF when missing), and leaves matching files alone. Writes are per-file,
+not a transaction across the tree. Use plain declarations only and verify the
+result with LLVM; no preprocessing is needed at build time.
+
+### Dependency documentation
 
 `lml doc` uses the same manifest, lockfile, target filtering and declaration
 conflict checks as `lml decls`. Run it at a project root. Output defaults to

@@ -116,6 +116,14 @@ declare i32 @cli_resolve_all(ptr, ptr, ptr, ptr, i32, i32, ptr)
 ; cli/lint_decls.ll imports
 declare i32 @cli_cmd_lint(ptr)
 declare i32 @cli_cmd_decls(ptr, ptr, i1)
+declare hidden i32 @cli_analyze(ptr, i32)
+declare hidden i32 @cli_shared(ptr, i1)
+@f_abi = private unnamed_addr constant [6 x i8] c"--abi\00", align 1
+@f_dups = private unnamed_addr constant [13 x i8] c"--duplicates\00", align 1
+@f_sync = private unnamed_addr constant [7 x i8] c"--sync\00", align 1
+@f_check = private unnamed_addr constant [8 x i8] c"--check\00", align 1
+@here = private unnamed_addr constant [2 x i8] c".\00", align 1
+@m_analysis = private unnamed_addr constant [31 x i8] c"lml: invalid analysis options\0A\00", align 1
 
 ; Subcommand & flag strings
 @c_help = private unnamed_addr constant [5 x i8] c"help\00", align 1
@@ -334,8 +342,8 @@ declare i32 @cli_cmd_decls(ptr, ptr, i1)
 @m_help7 = private unnamed_addr constant [117 x i8] c"  build [--target <t>|--opt <l>|--cpu <c>|--native|--lto <full|thin>|--profile <p>|-j <n>|--debug|--rebuild|-o <p>]\0A\00", align 1
 @m_help8 = private unnamed_addr constant [68 x i8] c"                            Incremental LTO build + zero-CRT check\0A\00", align 1
 @m_help9 = private unnamed_addr constant [114 x i8] c"  test [--opt <l>|--cpu <c>|--native|--lto <full|thin>|--profile <p>|-j <n>|--debug|--rebuild] Build & run tests\0A\00", align 1
-@m_help10 = private unnamed_addr constant [61 x i8] c"  lint [path]               Check LLVM 23 IR & alloca rules\0A\00", align 1
-@m_help11 = private unnamed_addr constant [61 x i8] c"  decls [-o file] [--dev]   Emit declare block for dep APIs\0A\00", align 1
+@m_help10 = private unnamed_addr constant [61 x i8] c"  lint [path] | --abi | --duplicates [--target <t>] [--dev]\0A\00", align 1
+@m_help11 = private unnamed_addr constant [60 x i8] c"  decls [-o file] [--dev] | --check [path] | --sync [path]\0A\00", align 1
 @m_help_doc = private unnamed_addr constant [66 x i8] c"  doc [-o file] [--dev]     Document dependency APIs in Markdown\0A\00", align 1
 @m_help12 = private unnamed_addr constant [53 x i8] c"  clean                     Remove build/ artifacts\0A\00", align 1
 @m_help13 = private unnamed_addr constant [47 x i8] c"  version                   Print lml version\0A\00", align 1
@@ -4463,8 +4471,10 @@ free_lists:
 ; `lml decls|doc [-o <file>] [--dev] [--target <os-arch>]` & `lml clean` (M6)
 ; ============================================================================
 
-define internal i32 @cmd_decls(ptr %args, i1 %doc) nounwind {
+; A borrowed argument slice hides the lint mode from the existing target/dev parser.
+define internal i32 @cmd_decls(ptr %args, i1 %doc, i32 %mode) nounwind {
 entry:
+  %view = alloca %struct.LmlStrList, align 8
   %options = alloca %struct.CliOptions, align 8
   %cwd = alloca [1024 x i8], align 1
   %man_path = alloca [1024 x i8], align 1
@@ -4473,7 +4483,17 @@ entry:
   %tgt_triple = alloca [64 x i8], align 1
   %m = alloca %struct.LmlManifest, align 8
   %res = alloca %struct.LmlResolved, align 8
-  %parsed = call i1 @read_options(ptr %args, i32 2, ptr %options)
+  %analyze = icmp ne i32 %mode, 0
+  %raw = load %struct.LmlStrList, ptr %args
+  %base = extractvalue %struct.LmlStrList %raw, 0
+  %len = extractvalue %struct.LmlStrList %raw, 1
+  %rest = getelementptr ptr, ptr %base, i32 1
+  %count = sub i32 %len, 1
+  %v0 = insertvalue %struct.LmlStrList %raw, ptr %rest, 0
+  %v1 = insertvalue %struct.LmlStrList %v0, i32 %count, 1
+  store %struct.LmlStrList %v1, ptr %view
+  %input = select i1 %analyze, ptr %view, ptr %args
+  %parsed = call i1 @read_options(ptr %input, i32 2, ptr %options)
   br i1 %parsed, label %run, label %bad_options
 bad_options:
   ret i32 1
@@ -4483,6 +4503,13 @@ run:
   %inc_dev = extractvalue %struct.CliOptions %opts, 4
   %tgt_arg = extractvalue %struct.CliOptions %opts, 0, 5
   %out_f = extractvalue %struct.CliOptions %opts, 0, 6
+  %out_set = icmp ne ptr %out_f, null
+  %bad_mode = and i1 %analyze, %out_set
+  br i1 %bad_mode, label %bad_output, label %target
+bad_output:
+  call void @cli_err(ptr @m_analysis)
+  ret i32 1
+target:
   %tok = call i32 @resolve_target(ptr %tgt_arg, ptr %tgt_os, i32 32, ptr %tgt_arch, i32 32, ptr %tgt_triple, i32 64)
   %tok_b = icmp ne i32 %tok, 0
   br i1 %tok_b, label %do_load, label %ret1_early
@@ -4526,7 +4553,39 @@ fail_m:
   ret i32 1
 emit:
   %rsrcs = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 1
-  %rc = call i32 @cli_cmd_decls(ptr %rsrcs, ptr %out_f, i1 %doc)
+  br i1 %analyze, label %collect, label %publish
+publish:
+  %normal = call i32 @cli_cmd_decls(ptr %rsrcs, ptr %out_f, i1 %doc)
+  br label %release
+collect:
+  ; Resolver owns rsrcs. Append copies of the project's target-selected sources.
+  %own = getelementptr %struct.LmlManifest, ptr %m, i32 0, i32 8
+  %lp = getelementptr %struct.LmlStrList, ptr %own, i32 0, i32 1
+  %size = load i32, ptr %lp
+  %empty = icmp eq i32 %size, 0
+  br i1 %empty, label %scan, label %append
+scan:
+  %found = call i32 @cli_scan_files_ext_checked(ptr @s_src_dir, ptr @s_ext_ll, i32 1, ptr %rsrcs)
+  %scanned = icmp ne i32 %found, 0
+  br i1 %scanned, label %inspect, label %failure
+append:
+  %idx = phi i32 [ 0, %collect ], [ %next, %more ]
+  %name = call ptr @cli_slist_get(ptr %own, i32 %idx)
+  %ok = call i32 @cli_slist_push_unique(ptr %rsrcs, ptr %name, i32 0)
+  %copied = icmp ne i32 %ok, 0
+  br i1 %copied, label %more, label %failure
+more:
+  %next = add i32 %idx, 1
+  %done = icmp eq i32 %next, %size
+  br i1 %done, label %inspect, label %append
+failure:
+  call void @cli_err(ptr @m_input)
+  br label %release
+inspect:
+  %result = call i32 @cli_analyze(ptr %rsrcs, i32 %mode)
+  br label %release
+release:
+  %rc = phi i32 [ %result, %inspect ], [ %normal, %publish ], [ 1, %failure ]
   call void @cli_resolved_free(ptr %res)
   call void @cli_manifest_free(ptr %m)
   ret i32 %rc
@@ -4663,6 +4722,20 @@ chk_lint:
   %is_l = icmp ne i32 %e_l, 0
   br i1 %is_l, label %do_lint, label %chk_decls
 do_lint:
+  %flagged = icmp sge i32 %argc, 3
+  br i1 %flagged, label %lint_mode, label %lint_plain
+lint_mode:
+  %flag = call ptr @cli_slist_get(ptr %args, i32 2)
+  %abi = call i32 @lml_str_eq(ptr %flag, ptr @f_abi)
+  %dup = call i32 @lml_str_eq(ptr %flag, ptr @f_dups)
+  %twice = shl i32 %dup, 1
+  %mode = or i32 %abi, %twice
+  %analysis = icmp ne i32 %mode, 0
+  br i1 %analysis, label %lint_project, label %lint_plain
+lint_project:
+  %report = call i32 @cmd_decls(ptr %args, i1 false, i32 %mode)
+  br label %exit_app
+lint_plain:
   %lint_extra = icmp sgt i32 %argc, 3
   br i1 %lint_extra, label %lint_err_extra, label %lint_chk_arg
 lint_err_extra:
@@ -4707,7 +4780,37 @@ chk_decls:
   %api = or i1 %is_d, %doc
   br i1 %api, label %do_decls, label %chk_clean
 do_decls:
-  %rd = call i32 @cmd_decls(ptr %args, i1 %doc)
+  %arg2 = icmp sge i32 %argc, 3
+  %maybe_shared = and i1 %is_d, %arg2
+  br i1 %maybe_shared, label %decls_mode, label %decls_plain
+decls_mode:
+  %option = call ptr @cli_slist_get(ptr %args, i32 2)
+  %check = call i32 @lml_str_eq(ptr %option, ptr @f_check)
+  %sync = call i32 @lml_str_eq(ptr %option, ptr @f_sync)
+  %either = or i32 %sync, %check
+  %manage = icmp ne i32 %either, 0
+  br i1 %manage, label %shared_opts, label %decls_plain
+shared_opts:
+  %too_many = icmp sgt i32 %argc, 4
+  br i1 %too_many, label %bad_shared, label %shared_arg
+shared_arg:
+  %path_set = icmp eq i32 %argc, 4
+  br i1 %path_set, label %shared_path, label %shared_run
+shared_path:
+  %where = call ptr @cli_slist_get(ptr %args, i32 3)
+  %byte = load i8, ptr %where
+  %opt = icmp eq i8 %byte, 45
+  br i1 %opt, label %bad_shared, label %shared_run
+bad_shared:
+  call void @cli_err(ptr @m_analysis)
+  br label %exit_app
+shared_run:
+  %path = phi ptr [ @here, %shared_arg ], [ %where, %shared_path ]
+  %write = icmp ne i32 %sync, 0
+  %shared_rc = call i32 @cli_shared(ptr %path, i1 %write)
+  br label %exit_app
+decls_plain:
+  %rd = call i32 @cmd_decls(ptr %args, i1 %doc, i32 0)
   br label %exit_app
 
 chk_clean:
@@ -4729,7 +4832,8 @@ exit_app:
                   [ %ra, %do_add ], [ %rr, %do_rm ], [ %rin, %do_inst ],
                   [ %rb, %do_build ], [ %rt, %do_test ], [ 1, %lint_err_extra ],
                   [ 1, %lint_err_opt ], [ %rl1, %lint_arg ], [ %rl2, %have_cwd ],
-                  [ %rd, %do_decls ], [ %rcl, %do_clean ], [ 1, %unknown ]
+                  [ %report, %lint_project ], [ %shared_rc, %shared_run ], [ 1, %bad_shared ],
+                  [ %rd, %decls_plain ], [ %rcl, %do_clean ], [ 1, %unknown ]
   call void @cli_slist_free(ptr %args)
   ret i32 %code
 }
