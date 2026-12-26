@@ -2343,7 +2343,8 @@ entry:
   ret i32 %n
 }
 
-; The seen list owns records "name Dpath" (or O for opaque). The two
+; The seen list owns records "name Dpath" (O for opaque types, H for
+; functions with only hidden definitions so far). The two
 ; output buffers own the corresponding definitions, so no input pointer
 ; survives a file read. Newer concrete records supersede opaque ones.
 define internal ptr @lookup_name(ptr %seen, %Tok %name) nounwind {
@@ -2456,7 +2457,10 @@ no:
 
 declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
 
-define internal i32 @merge_decl(ptr %seen, ptr %out, ptr %candidate, %Tok %name, i1 %opaque, ptr %file) nounwind {
+; Return 0 on failure, 1 for a duplicate or hidden entry, 2 for a new
+; visible entry. A compatible public definition can expose a previously
+; hidden function without appending a second declaration.
+define internal i32 @merge_decl(ptr %seen, ptr %out, ptr %candidate, %Tok %name, i1 %opaque, i1 %hidden, ptr %file) nounwind {
 entry:
   %key = alloca %struct.LmlByteBuf, align 8
   %prev = call ptr @lookup_name(ptr %seen, %Tok %name)
@@ -2470,7 +2474,15 @@ concrete:
   %ok = call i1 @compare_prior(ptr %out, %Tok %name, ptr %candidate, i1 %promote)
   br i1 %ok, label %resolved, label %conflict
 resolved:
-  br i1 %promote, label %insert, label %skip
+  br i1 %promote, label %insert, label %visibility
+visibility:
+  %was_hidden = icmp eq i8 %tag, 72
+  %visible = xor i1 %hidden, true
+  %expose = and i1 %was_hidden, %visible
+  br i1 %expose, label %publish, label %skip
+publish:
+  store i8 68, ptr %prev, align 1
+  ret i32 2
 skip:
   ret i32 1
 conflict:
@@ -2490,7 +2502,8 @@ insert:
   call void @lml_buf_init(ptr %key)
   %p = extractvalue %Tok %name, 0
   %n = call i32 @tok_size(%Tok %name)
-  %flag = select i1 %opaque, i8 79, i8 68
+  %visibility_tag = select i1 %hidden, i8 72, i8 68
+  %flag = select i1 %opaque, i8 79, i8 %visibility_tag
   %a = call i32 @lml_buf_push_bytes(ptr %key, ptr %p, i32 %n)
   %a_ok = icmp ne i32 %a, 0
   br i1 %a_ok, label %a_done, label %fail
@@ -2529,7 +2542,8 @@ copy_done:
   br i1 %nl_ok, label %nl_done, label %fail
 nl_done:
   call void @lml_buf_free(ptr %key)
-  ret i32 1
+  %status = select i1 %hidden, i32 1, i32 2
+  ret i32 %status
 fail:
   call void @lml_buf_free(ptr %key)
   ret i32 0
@@ -2901,7 +2915,7 @@ emit_type:
   br i1 %copy_ok, label %copy_done, label %fail
 copy_done:
   %opaque = call i1 @tok_eq(%Tok %rhs, ptr @kw_opaque)
-  %merged = call i32 @merge_decl(ptr %seen, ptr %types, ptr %buf, %Tok %t, i1 %opaque, ptr %file)
+  %merged = call i32 @merge_decl(ptr %seen, ptr %types, ptr %buf, %Tok %t, i1 %opaque, i1 false, ptr %file)
   %ok = icmp ne i32 %merged, 0
   br i1 %ok, label %advance, label %fail
 keyword:
@@ -2911,14 +2925,14 @@ keyword:
   br i1 %header, label %linkage, label %skip
 linkage:
   %prev = phi %Tok [ %t, %keyword ], [ %word, %linkage ]
-  %hidden = phi i1 [ false, %keyword ], [ %private, %linkage ]
+  %local_seen = phi i1 [ false, %keyword ], [ %private, %linkage ]
+  %hidden_seen = phi i1 [ false, %keyword ], [ %hidden, %linkage ]
   %word = call %Tok @next(%Tok %prev, ptr %limit)
   %kind = call i32 @classify_def_kw(%Tok %word)
   %local = icmp eq i32 %kind, 2
   %not_public = call i1 @tok_eq(%Tok %word, ptr @kw_hidden)
-  %omit = and i1 %doc, %not_public
-  %local_only = or i1 %omit, %local
-  %private = or i1 %hidden, %local_only
+  %hidden = or i1 %hidden_seen, %not_public
+  %private = or i1 %local_seen, %local
   %modifier = icmp ne i32 %kind, 0
   br i1 %modifier, label %linkage, label %signature
 signature:
@@ -2955,14 +2969,12 @@ emit_fn:
   %emitted = icmp ne i32 %emit, 0
   br i1 %emitted, label %register, label %fail
 register:
-  %before = call i32 @buf_len(ptr %decls)
-  %insert = call i32 @merge_decl(ptr %seen, ptr %decls, ptr %buf, %Tok %name, i1 false, ptr %file)
+  ; Hidden definitions still participate in cross-file signature checks.
+  %insert = call i32 @merge_decl(ptr %seen, ptr %decls, ptr %buf, %Tok %name, i1 false, i1 %hidden, ptr %file)
   %inserted = icmp ne i32 %insert, 0
   br i1 %inserted, label %check_doc, label %fail
 check_doc:
-  ; merge_decl already detects signature conflicts; document only new entries.
-  %after = call i32 @buf_len(ptr %decls)
-  %added = icmp ne i32 %after, %before
+  %added = icmp eq i32 %insert, 2
   %publish = and i1 %doc, %added
   br i1 %publish, label %document, label %advance
 document:
