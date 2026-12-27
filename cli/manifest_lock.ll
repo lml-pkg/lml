@@ -1193,7 +1193,89 @@ entry:
   ret i1 %ok
 }
 
+; Probe a half-full table of one-based record indices. The first key and
+; byte stride describe the same field in each record, even after realloc.
+define internal ptr @key_slot(ptr captures(address_is_null) %key, ptr captures(address_is_null) %base, i64 %stride, ptr %slots, i64 %cap) nounwind memory(read) alwaysinline {
+entry:
+  %hash = call i64 @cli_hash_cstr(ptr %key)
+  %first = urem i64 %hash, %cap
+  br label %probe
+probe:
+  %pos = phi i64 [ %first, %entry ], [ %next, %collision ]
+  %slot = getelementptr i32, ptr %slots, i64 %pos
+  %old = load i32, ptr %slot, align 4
+  %empty = icmp eq i32 %old, 0
+  br i1 %empty, label %done, label %compare
+compare:
+  %prior = sub i32 %old, 1
+  %index = zext i32 %prior to i64
+  %offset = mul i64 %index, %stride
+  %candidate = getelementptr i8, ptr %base, i64 %offset
+  %eq = call i32 @lml_str_eq(ptr %candidate, ptr %key)
+  %hit = icmp ne i32 %eq, 0
+  br i1 %hit, label %done, label %collision
+collision:
+  %inc = add i64 %pos, 1
+  %wrap = icmp eq i64 %inc, %cap
+  %next = select i1 %wrap, i64 0, i64 %inc
+  br label %probe
+done:
+  ret ptr %slot
+}
+
+; Each dependency object owns an optional scratch index. Build lazily from
+; the current manifest, which may already contain base or target entries.
+%DepIndex = type { ptr, i32 }
+
+define internal ptr @dep_slot(ptr captures(none) %index, ptr captures(address_is_null) %arr, i32 %len, i32 %cap, ptr captures(address_is_null) %name) nounwind {
+entry:
+  %sizep = getelementptr %DepIndex, ptr %index, i32 0, i32 1
+  %size = load i32, ptr %sizep, align 4
+  %old = load ptr, ptr %index, align 8
+  %enough = icmp uge i32 %size, %cap
+  br i1 %enough, label %lookup, label %allocate
+allocate:
+  ; Reserve space for the imminent array growth at a full capacity.
+  %full = icmp eq i32 %len, %cap
+  %twice = shl i32 %cap, 1
+  %newsize = select i1 %full, i32 %twice, i32 %cap
+  %wide = zext i32 %newsize to i64
+  %count = shl i64 %wide, 1
+  %bytes = shl i64 %count, 2
+  %new = call ptr @lml_alloc_zero(i64 %bytes)
+  %failed = icmp eq ptr %new, null
+  br i1 %failed, label %fail, label %rebuild
+rebuild:
+  call void @lml_free(ptr %old)
+  store ptr %new, ptr %index, align 8
+  store i32 %newsize, ptr %sizep, align 4
+  br label %insert
+insert:
+  %i = phi i32 [ 0, %rebuild ], [ %next, %insert ]
+  %key = getelementptr %struct.LmlDep, ptr %arr, i32 %i
+  %at = call ptr @key_slot(ptr %key, ptr %arr, i64 ptrtoint (ptr getelementptr (%struct.LmlDep, ptr null, i64 1) to i64), ptr %new, i64 %count)
+  %next = add i32 %i, 1
+  store i32 %next, ptr %at, align 4
+  %more = icmp ult i32 %next, %len
+  br i1 %more, label %insert, label %lookup
+lookup:
+  %table = phi ptr [ %old, %entry ], [ %new, %insert ]
+  %limit = phi i32 [ %size, %entry ], [ %newsize, %insert ]
+  %n = zext i32 %limit to i64
+  %capacity = shl i64 %n, 1
+  %slot = call ptr @key_slot(ptr %name, ptr %arr, i64 ptrtoint (ptr getelementptr (%struct.LmlDep, ptr null, i64 1) to i64), ptr %table, i64 %capacity)
+  ret ptr %slot
+fail:
+  ret ptr null
+}
+
 define dso_local i32 @cli_manifest_add_dep(ptr %m, ptr %name, ptr %spec, i32 %is_dev) nounwind {
+entry:
+  %ok = call i32 @manifest_put_dep(ptr %m, ptr %name, ptr %spec, i32 %is_dev, ptr null)
+  ret i32 %ok
+}
+
+define internal i32 @manifest_put_dep(ptr %m, ptr %name, ptr %spec, i32 %is_dev, ptr captures(address_is_null) %index) nounwind {
 entry:
   %fits = call i1 @dep_fits(ptr %name, ptr %spec)
   br i1 %fits, label %choose, label %fail
@@ -1217,17 +1299,36 @@ have_ptrs:
   %arr = load ptr, ptr %dp, align 8
   %len = load i32, ptr %lp, align 4
   %cap = load i32, ptr %cp, align 4
+  ; Small objects and one-off edits avoid building an index.
+  %batch = icmp ne ptr %index, null
+  %large = icmp uge i32 %len, 16
+  %indexed = and i1 %batch, %large
+  br i1 %indexed, label %lookup, label %linear
+lookup:
+  %slot = call ptr @dep_slot(ptr %index, ptr %arr, i32 %len, i32 %cap, ptr %name)
+  %oom = icmp eq ptr %slot, null
+  br i1 %oom, label %fail, label %check_slot
+check_slot:
+  %old = load i32, ptr %slot, align 4
+  %missing = icmp eq i32 %old, 0
+  br i1 %missing, label %append, label %found
+found:
+  %idx = sub i32 %old, 1
+  %prior = getelementptr %struct.LmlDep, ptr %arr, i32 %idx
+  br label %update
+linear:
   %any = icmp sgt i32 %len, 0
   br i1 %any, label %scan, label %append
 scan:
-  %i = phi i32 [ 0, %have_ptrs ], [ %i1, %scan_next ]
+  %i = phi i32 [ 0, %linear ], [ %i1, %scan_next ]
   %i64 = zext i32 %i to i64
-  %el = getelementptr %struct.LmlDep, ptr %arr, i64 %i64
-  %en = getelementptr %struct.LmlDep, ptr %el, i64 0, i32 0
+  %current = getelementptr %struct.LmlDep, ptr %arr, i64 %i64
+  %en = getelementptr %struct.LmlDep, ptr %current, i64 0, i32 0
   %eq = call i32 @lml_str_eq(ptr %en, ptr %name)
   %hit = icmp ne i32 %eq, 0
   br i1 %hit, label %update, label %scan_next
 update:
+  %el = phi ptr [ %prior, %found ], [ %current, %scan ]
   %es = getelementptr %struct.LmlDep, ptr %el, i64 0, i32 1
   %cs = call i32 @lml_str_copy(ptr %es, i32 512, ptr %spec)
   %updated = icmp sgt i32 %cs, 0
@@ -1238,6 +1339,7 @@ scan_next:
   %more = icmp slt i32 %i1, %len
   br i1 %more, label %scan, label %append
 append:
+  %publish_at = phi ptr [ null, %linear ], [ null, %scan_next ], [ %slot, %check_slot ]
   %full = icmp sge i32 %len, %cap
   br i1 %full, label %grow, label %store
 grow:
@@ -1271,6 +1373,12 @@ store:
 publish:
   %len1 = add i32 %len, 1
   store i32 %len1, ptr %lp, align 4
+  %remember = icmp ne ptr %publish_at, null
+  br i1 %remember, label %record, label %done
+record:
+  store i32 %len1, ptr %publish_at, align 4
+  br label %done
+done:
   ret i32 1
 fail:
   ret i32 0
@@ -1368,8 +1476,10 @@ fail:
 
 define internal i32 @parse_dep_object(ptr %jc, ptr %m, i32 %is_dev) nounwind {
 entry:
+  %index = alloca %DepIndex, align 8
   %key = alloca [128 x i8], align 1
   %val = alloca [512 x i8], align 1
+  store %DepIndex zeroinitializer, ptr %index, align 8
   %ok0 = call i32 @lml_json_consume_if_byte(ptr %jc, i32 123) ; '{'
   %c0 = icmp eq i32 %ok0, 0
   br i1 %c0, label %fail, label %chk_empty
@@ -1391,7 +1501,7 @@ read_v:
   %cv = icmp eq i32 %ok_v, 0
   br i1 %cv, label %fail, label %add
 add:
-  %ad = call i32 @cli_manifest_add_dep(ptr %m, ptr %key, ptr %val, i32 %is_dev)
+  %ad = call i32 @manifest_put_dep(ptr %m, ptr %key, ptr %val, i32 %is_dev, ptr %index)
   %ad_bad = icmp eq i32 %ad, 0
   br i1 %ad_bad, label %fail, label %add_ok
 add_ok:
@@ -1404,9 +1514,14 @@ eat_comma:
   br label %loop
 close:
   %ok_e = call i32 @lml_json_consume_if_byte(ptr %jc, i32 125)
-  ret i32 %ok_e
+  br label %finish
 fail:
-  ret i32 0
+  br label %finish
+finish:
+  %result = phi i32 [ %ok_e, %close ], [ 0, %fail ]
+  %slots = load ptr, ptr %index, align 8
+  call void @lml_free(ptr %slots)
+  ret i32 %result
 }
 
 ; Captures raw JSON value slice from %jc into heap-allocated NUL-terminated string.
@@ -2429,32 +2544,10 @@ fail:
 ; name across packages, or by spec within a single variant array.
 define internal ptr @lock_slot(ptr captures(address_is_null) %arr, ptr %slots, i64 %cap, i32 %i, i1 %by_spec) nounwind memory(read) alwaysinline {
 entry:
-  %el = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %i
-  %spec = getelementptr %struct.LmlLockEntry, ptr %el, i32 0, i32 1
-  %key = select i1 %by_spec, ptr %spec, ptr %el
-  %hash = call i64 @cli_hash_cstr(ptr %key)
-  %first = urem i64 %hash, %cap
-  br label %probe
-probe:
-  %pos = phi i64 [ %first, %entry ], [ %next, %collision ]
-  %slot = getelementptr i32, ptr %slots, i64 %pos
-  %old = load i32, ptr %slot, align 4
-  %empty = icmp eq i32 %old, 0
-  br i1 %empty, label %done, label %compare
-compare:
-  %prior = sub i32 %old, 1
-  %other = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %prior
-  %other_spec = getelementptr %struct.LmlLockEntry, ptr %other, i32 0, i32 1
-  %candidate = select i1 %by_spec, ptr %other_spec, ptr %other
-  %eq = call i32 @lml_str_eq(ptr %candidate, ptr %key)
-  %hit = icmp ne i32 %eq, 0
-  br i1 %hit, label %done, label %collision
-collision:
-  %inc = add i64 %pos, 1
-  %wrap = icmp eq i64 %inc, %cap
-  %next = select i1 %wrap, i64 0, i64 %inc
-  br label %probe
-done:
+  %spec = getelementptr %struct.LmlLockEntry, ptr %arr, i32 0, i32 1
+  %base = select i1 %by_spec, ptr %spec, ptr %arr
+  %key = getelementptr %struct.LmlLockEntry, ptr %base, i32 %i
+  %slot = call ptr @key_slot(ptr %key, ptr %base, i64 ptrtoint (ptr getelementptr (%struct.LmlLockEntry, ptr null, i64 1) to i64), ptr %slots, i64 %cap)
   ret ptr %slot
 }
 

@@ -93,6 +93,7 @@ declare i32 @cli_validate_git_ref(ptr)
 declare i32 @cli_is_safe_rel_subpath(ptr)
 declare i32 @cli_split_git_spec(ptr, ptr, i32, ptr, i32, ptr, i32)
 declare i32 @cli_manifest_load(ptr, ptr, ptr, ptr)
+declare i32 @cli_manifest_load_buf(ptr, i32, ptr, ptr, ptr) nounwind
 declare i32 @cli_manifest_save(ptr, ptr)
 declare void @cli_manifest_free(ptr)
 declare void @cli_lock_init(ptr)
@@ -1147,6 +1148,7 @@ entry:
   %ll = call i32 @cli_lock_load(ptr %d_lk_f, ptr %lf)
   call void @cli_lock_free(ptr %lf)
   call void @test_hash_roundtrip(ptr %d_lk_f)
+  call void @test_dependency_order()
   call void @test_lock_variants()
   call void @test_lock_reader(ptr %d_lk_f)
 
@@ -2218,4 +2220,38 @@ entry:
   call void @with_tmp(ptr @tmp_platform, ptr @test_platform_extra)
   %rc = call i32 @lml_test_finish()
   ret i32 %rc
+}
+
+; Cross the index threshold, replace the first key and apply an OS overlay.
+@t_dep_order = private unnamed_addr constant [30 x i8] c"cli/manifest_dependency_order\00"
+@dep_order = private unnamed_addr constant [351 x i8] c"{\22name\22:\22app\22,\22dependencies\22:{\22img\22:\22path:a\22,\22a\22:\22path:a\22,\22b\22:\22path:a\22,\22c\22:\22path:a\22,\22d\22:\22path:a\22,\22e\22:\22path:a\22,\22f\22:\22path:a\22,\22g\22:\22path:a\22,\22h\22:\22path:a\22,\22i\22:\22path:a\22,\22j\22:\22path:a\22,\22k\22:\22path:a\22,\22l\22:\22path:a\22,\22m\22:\22path:a\22,\22n\22:\22path:a\22,\22o\22:\22path:a\22,\22p\22:\22path:a\22,\22q\22:\22path:a\22,\22img\22:\22path:b\22},\22targets\22:{\22linux\22:{\22dependencies\22:{\22q\22:\22path:c\22,\22core\22:\22path:b\22}}}}\00"
+
+define internal void @test_dependency_order() nounwind {
+entry:
+  %m = alloca %struct.LmlManifest, align 8
+  %read = call i32 @cli_manifest_load_buf(ptr @dep_order, i32 350, ptr @d_lin, ptr @d_x64, ptr %m)
+  %ok = icmp eq i32 %read, 1
+  br i1 %ok, label %size, label %done
+size:
+  %lp = getelementptr %struct.LmlManifest, ptr %m, i32 0, i32 13
+  %len = load i32, ptr %lp, align 4
+  %enough = icmp eq i32 %len, 19
+  br i1 %enough, label %check, label %done
+check:
+  %dp = getelementptr %struct.LmlManifest, ptr %m, i32 0, i32 12
+  %deps = load ptr, ptr %dp, align 8
+  %img = getelementptr %struct.LmlDep, ptr %deps, i32 0, i32 1
+  %q = getelementptr %struct.LmlDep, ptr %deps, i32 17, i32 1
+  %core = getelementptr %struct.LmlDep, ptr %deps, i32 18, i32 1
+  %a = call i32 @lml_str_eq(ptr %img, ptr @spec_b)
+  %b = call i32 @lml_str_eq(ptr %q, ptr @spec_c)
+  %c = call i32 @lml_str_eq(ptr %core, ptr @spec_b)
+  %ab = and i32 %a, %b
+  %all = and i32 %ab, %c
+  br label %done
+done:
+  %result = phi i32 [ 0, %entry ], [ 0, %size ], [ %all, %check ]
+  call void @cli_manifest_free(ptr %m)
+  call void @lml_test_record(ptr @t_dep_order, i32 %result)
+  ret void
 }
