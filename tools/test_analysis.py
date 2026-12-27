@@ -287,6 +287,26 @@ define void @readOther() memory(inaccessiblemem: read) { ret void }
 """)
         self.assertNotIn('duplicate body', self.cli('lint', '--duplicates'))
 
+    def test_duplicate_argument_boundaries(self):
+        self.app.write_text("""
+%T = type { i32 }
+%U = type { i64 }
+define ptr @first(i32 allocalign %T, ptr allocptr %U) { ret ptr %U }
+define ptr @second(i32 allocalign %n, ptr allocptr %p) { ret ptr %p }
+define void @callerT(ptr %p) { %x = call noundef %T () %p() ret void }
+define void @callerU(ptr %q) { %y = call noundef %U () %q() ret void }
+define void @spaceT(ptr %p) { %x = call addrspace(0) %T () %p() ret void }
+define void @spaceU(ptr %q) { %y = call addrspace(0) %U () %q() ret void }
+define i32 @callback(ptr %T) { call void () %T() %z = add i32 0, 1 ret i32 %z }
+define i32 @renamed(ptr %f) { call void () %f() %s = add i32 0, 1 ret i32 %s }
+define void @loadT(ptr %p) { %x = load %T, ptr %p ret void }
+define void @loadU(ptr %p) { %y = load %U, ptr %p ret void }
+""")
+        output = self.cli('lint', '--duplicates')
+        self.assertEqual(output.count('duplicate body'), 2, output)
+        for f in ('first', 'second', 'callback', 'renamed'):
+            self.assertIn('@' + f, output)
+
     def test_duplicate_operands_and_calls(self):
         self.app.write_text(r'''
 %T = type { i32 }

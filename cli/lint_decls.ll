@@ -4003,7 +4003,7 @@ fail:
 
 ; Local values and named types may share a spelling. Only test the
 ; surrounding tokens when the file actually declared such a type.
-define internal i1 @dup_value_position(%Tok %prev, %Tok %after, ptr %limit) nounwind memory(read) {
+define internal i1 @dup_value_position(%Tok %prev, %Tok %after, ptr %limit, i32 %depth) nounwind memory(read) {
 entry:
   %next = extractvalue %Tok %after, 3
   ; A result type can precede a direct or indirect callee. A value can
@@ -4017,16 +4017,35 @@ context:
   %k = extractvalue %Tok %prev, 3
   switch i8 %k, label %keyword [
     i8 0, label %no
-    i8 34, label %yes
     i8 37, label %yes
-    i8 41, label %yes
+    i8 40, label %no
+    i8 41, label %after_group
     i8 62, label %yes
     i8 91, label %first_incoming
     i8 93, label %yes
+    i8 123, label %no
     i8 125, label %yes
     i8 105, label %integer
     i8 44, label %incoming
   ]
+after_group:
+  ; Parenthesized attributes can precede either a parameter or a result
+  ; type. In ") %T (...) %fn" the callee follows the entire signature.
+  %paren = icmp eq i8 %next, 40
+  br i1 %paren, label %signature, label %yes
+signature:
+  %end_group = call %Tok @group_end(%Tok %after, ptr %limit)
+  %callee = call %Tok @next(%Tok %end_group, ptr %limit)
+  %ck = extractvalue %Tok %callee, 3
+  switch i8 %ck, label %yes [
+    i8 64, label %no
+    i8 37, label %indirect
+  ]
+indirect:
+  %tail = call %Tok @next(%Tok %callee, ptr %limit)
+  %tk = extractvalue %Tok %tail, 3
+  %new_instruction = icmp eq i8 %tk, 61
+  ret i1 %new_instruction
 first_incoming:
   ; Values and basic blocks in phi pairs are untyped. An array constant
   ; instead has a typed element after its opening bracket.
@@ -4061,21 +4080,18 @@ width:
   %digit = icmp ult i8 %d, 10
   br i1 %digit, label %yes, label %keyword
 keyword:
-  ; In an argument list the operand can directly follow "align N".
-  %n = sub i8 %k, 48
-  %number = icmp ult i8 %n, 10
+  ; An operand may follow any parameter attribute, including "align N".
+  ; A bare type in a parameter list follows '(' or ',' (handled above).
+  ; Outside the list, a comma can instead terminate a type, as in load.
+  %inside = icmp sgt i32 %depth, 0
   %sep = icmp eq i8 %next, 44
   %last = icmp eq i8 %next, 41
-  %arg = or i1 %sep, %last
-  %aligned = and i1 %number, %arg
-  br i1 %aligned, label %yes, label %prefix
+  %boundary_arg = or i1 %sep, %last
+  %arg = and i1 %inside, %boundary_arg
+  br i1 %arg, label %yes, label %prefix
 prefix:
   %scalar = call i1 @tok_in(%Tok %prev, ptr @dup_value_prefix)
-  %flag = call i1 @tok_in(%Tok %prev, ptr @abi_flags)
-  %attr = call i1 @tok_in(%Tok %prev, ptr @abi_ignore)
-  %param = or i1 %flag, %attr
-  %value = or i1 %scalar, %param
-  ret i1 %value
+  ret i1 %scalar
 yes:
   ret i1 true
 no:
@@ -4099,6 +4115,7 @@ entry:
   br label %loop
 loop:
   %prior_token = phi %Tok [ zeroinitializer, %entry ], [ %t, %step ]
+  %depth = phi i32 [ 0, %entry ], [ %new_depth, %step ]
   %t = phi %Tok [ %word, %entry ], [ %next, %step ]
   %k = extractvalue %Tok %t, 3
   %p = extractvalue %Tok %t, 0
@@ -4135,7 +4152,7 @@ type_check:
   %is_type = call i1 @dup_known(ptr %type_index, ptr %type_names, ptr %spelling)
   br i1 %is_type, label %context, label %identifier
 context:
-  %value = call i1 @dup_value_position(%Tok %prior_token, %Tok %next, ptr %limit)
+  %value = call i1 @dup_value_position(%Tok %prior_token, %Tok %next, ptr %limit, i32 %depth)
   br i1 %value, label %identifier, label %literal
 literal:
   ; Preserve type and callee identity, including their namespaces.
@@ -4168,6 +4185,12 @@ written:
   %good = icmp ne i32 %result, 0
   br i1 %good, label %step, label %fail
 step:
+  %start_group = icmp eq i8 %k, 40
+  %finish_group = icmp eq i8 %k, 41
+  %down = zext i1 %start_group to i32
+  %up = zext i1 %finish_group to i32
+  %change = sub i32 %down, %up
+  %new_depth = add i32 %depth, %change
   br label %loop
 origin:
   call void @lml_buf_clear(ptr %tmp)
