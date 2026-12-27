@@ -1832,10 +1832,11 @@ entry:
 }
 
 ; Each keyword list ends with an empty string.
-define internal i1 @tok_in(%Tok %t, ptr captures(none) %list) nounwind memory(read) {
+define internal i32 @token_position(%Tok %t, ptr captures(none) %list) nounwind memory(read) {
 entry:
   br label %loop
 loop:
+  %pos = phi i32 [ 1, %entry ], [ %inc, %advance ]
   %word = phi ptr [ %list, %entry ], [ %next_word, %advance ]
   %first = load i8, ptr %word, align 1
   %end = icmp eq i8 %first, 0
@@ -1845,13 +1846,21 @@ compare:
   br i1 %match, label %found, label %advance
 advance:
   %len = call i32 @lml_str_len(ptr %word)
+  %inc = add i32 %pos, 1
   %stride = add i32 %len, 1
   %next_word = getelementptr i8, ptr %word, i32 %stride
   br label %loop
 found:
-  ret i1 true
+  ret i32 %pos
 missing:
-  ret i1 false
+  ret i32 0
+}
+
+define internal i1 @tok_in(%Tok %t, ptr captures(none) %list) nounwind memory(read) {
+entry:
+  %pos = call i32 @token_position(%Tok %t, ptr %list)
+  %found = icmp ne i32 %pos, 0
+  ret i1 %found
 }
 
 ; Mode before a scalar float type: 0 single, 1 phi, 2 binary, 3 awaiting
@@ -2410,8 +2419,9 @@ entry:
 ; functions with only hidden definitions so far). The two
 ; output buffers own the corresponding definitions, so no input pointer
 ; survives a file read. Newer concrete records supersede opaque ones.
-%NameIndex = type { ptr, i32 }
-%NameSlot = type { ptr, i32, i32 } ; owned record, raw token length, decoded hash
+%NameIndex = type { ptr, i32, i32 } ; slots, capacity, indexed type bytes
+; Owned record, raw token length, decoded hash, concrete layout offset/size.
+%NameSlot = type { ptr, i32, i32, i32, i32 }
 
 declare ptr @lml_alloc_zero(i64)
 declare void @lml_free(ptr)
@@ -2480,7 +2490,7 @@ found:
 
 define internal void @set_name_slot(ptr %slot, ptr %record, i32 %n, i32 %hash) nounwind memory(argmem: write) {
 entry:
-  %a = insertvalue %NameSlot poison, ptr %record, 0
+  %a = insertvalue %NameSlot zeroinitializer, ptr %record, 0
   %b = insertvalue %NameSlot %a, i32 %n, 1
   %c = insertvalue %NameSlot %b, i32 %hash, 2
   store %NameSlot %c, ptr %slot
@@ -2509,7 +2519,8 @@ grow:
   br i1 %too_big, label %fail, label %size
 allocate:
   %wide = zext i32 %cap to i64
-  %bytes = shl i64 %wide, 4
+  %table_end = getelementptr %NameSlot, ptr null, i64 %wide
+  %bytes = ptrtoaddr ptr %table_end to i64
   %table = call ptr @lml_alloc_zero(i64 %bytes)
   %oom = icmp eq ptr %table, null
   br i1 %oom, label %fail, label %loop
@@ -2540,6 +2551,8 @@ commit:
   call void @lml_free(ptr %old)
   store ptr %table, ptr %index
   store i32 %cap, ptr %cp
+  %indexed = getelementptr %NameIndex, ptr %index, i32 0, i32 2
+  store i32 0, ptr %indexed
   br label %lookup
 lookup:
   %slots = load ptr, ptr %index
@@ -2659,7 +2672,12 @@ concrete:
   %ok = call i1 @compare_prior(ptr %out, %Tok %name, ptr %candidate, i1 %promote)
   br i1 %ok, label %resolved, label %conflict
 resolved:
-  br i1 %promote, label %insert, label %visibility
+  br i1 %promote, label %invalidate, label %visibility
+invalidate:
+  ; Removing an opaque record shifted all subsequent type definitions.
+  %indexed = getelementptr %NameIndex, ptr %index, i32 0, i32 2
+  store i32 0, ptr %indexed
+  br label %insert
 visibility:
   %was_hidden = icmp eq i8 %tag, 72
   %visible = xor i1 %hidden, true
@@ -3393,6 +3411,12 @@ cleanup:
 @abi_ignore = private unnamed_addr constant [90 x i8] c"ccc\00nocapture\00noalias\00noundef\00nonnull\00readonly\00readnone\00writeonly\00returned\00nofree\00immarg\00\00", align 1
 @abi_param = private unnamed_addr constant [78 x i8] c"captures\00dereferenceable\00dereferenceable_or_null\00range\00initializes\00nofpclass\00\00", align 1
 @abi_align = private unnamed_addr constant [6 x i8] c"align\00", align 1
+@abi_cc = private unnamed_addr constant [3 x i8] c"cc\00", align 1
+@abi_byval = private unnamed_addr constant [6 x i8] c"byval\00", align 1
+@abi_flags = private unnamed_addr constant [66 x i8] c"signext\00zeroext\00inreg\00nest\00swiftself\00swifterror\00swiftasync\00noext\00\00", align 1
+; LLVM 23 canonical spelling by numeric calling convention. Empty entries
+; stay numeric; only ccN / cc N requires walking the table.
+@abi_conventions = private unnamed_addr constant [1093 x i8] c"ccc\00\00\00\00\00\00\00\00fastcc\00coldcc\00ghccc\00\00\00anyregcc\00preserve_mostcc\00preserve_allcc\00swiftcc\00cxx_fast_tlscc\00tailcc\00cfguard_checkcc\00swifttailcc\00preserve_nonecc\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00x86_stdcallcc\00x86_fastcallcc\00arm_apcscc\00arm_aapcscc\00arm_aapcs_vfpcc\00msp430_intrcc\00x86_thiscallcc\00ptx_kernel\00ptx_device\00\00\00spir_func\00spir_kernel\00intel_ocl_bicc\00x86_64_sysvcc\00win64cc\00x86_vectorcallcc\00hhvmcc\00hhvm_ccc\00x86_intrcc\00avr_intrcc \00avr_signalcc \00\00amdgpu_vs\00amdgpu_gs\00amdgpu_ps\00amdgpu_cs\00amdgpu_kernel\00x86_regcallcc\00amdgpu_hs\00\00amdgpu_ls\00amdgpu_es\00aarch64_vector_pcs\00aarch64_sve_vector_pcs\00\00amdgpu_gfx\00\00aarch64_sme_preservemost_from_x0\00aarch64_sme_preservemost_from_x2\00amdgpu_cs_chain\00amdgpu_cs_chain_preserve\00m68k_rtdcc\00graalcc\00\00\00riscv_vector_cc\00aarch64_sme_preservemost_from_x1\00riscv_vls_cc(32)\00riscv_vls_cc(64)\00riscv_vls_cc(128)\00riscv_vls_cc(256)\00riscv_vls_cc(512)\00riscv_vls_cc(1024)\00riscv_vls_cc(2048)\00riscv_vls_cc(4096)\00riscv_vls_cc(8192)\00riscv_vls_cc(16384)\00riscv_vls_cc(32768)\00riscv_vls_cc(65536)\00amdgpu_gfx_whole_wave\00cheriot_compartmentcallcc\00cheriot_compartmentcalleecc\00cheriot_librarycallcc\00", align 1
 @dup_msg = private unnamed_addr constant [19 x i8] c": duplicate body: \00", align 1
 @shared_name = private unnamed_addr constant [14 x i8] c"lml.shared.ll\00", align 1
 @shared_begin = private unnamed_addr constant [19 x i8] c"; lml:begin shared\00", align 1
@@ -3400,42 +3424,155 @@ cleanup:
 @shared_fail = private unnamed_addr constant [58 x i8] c"lml decls: invalid or stale shared block, or I/O failed: \00", align 1
 @shared_ok = private unnamed_addr constant [32 x i8] c"lml decls: shared blocks ready\0A\00", align 1
 
-; For named aggregates passed by value, compare the known concrete layout.
-; Opaque and not-yet-defined types keep their nominal spelling.
-define internal %Tok @known_layout(ptr %types, %Tok %name) nounwind {
+; Index only newly appended types, lazily on the first by-value use. Rebuild
+; after a rehash or opaque promotion. Store byte ranges, not pointers into
+; the growing output buffer. The names already have slots from merge_decl.
+define internal %Tok @known_layout(ptr %index, ptr %types, %Tok %name) nounwind {
 entry:
   %p = load ptr, ptr %types
   %n = call i32 @buf_len(ptr %types)
+  %empty = icmp eq i32 %n, 0
+  br i1 %empty, label %unknown, label %check
+check:
+  %slots = load ptr, ptr %index
+  %cp = getelementptr %NameIndex, ptr %index, i32 0, i32 1
+  %cap = load i32, ptr %cp
+  %cursor = getelementptr %NameIndex, ptr %index, i32 0, i32 2
+  %pos = load i32, ptr %cursor
+  %current = icmp eq i32 %n, %pos
+  br i1 %current, label %lookup, label %start
+start:
+  %begin = getelementptr i8, ptr %p, i32 %pos
   %limit = getelementptr i8, ptr %p, i32 %n
-  %first = call %Tok @lex(ptr %p, ptr %limit, i32 1)
+  %first = call %Tok @lex(ptr %begin, ptr %limit, i32 1)
   br label %loop
 loop:
-  %t = phi %Tok [ %first, %entry ], [ %following, %step ]
+  %t = phi %Tok [ %first, %start ], [ %following, %read ]
   %k = extractvalue %Tok %t, 3
   %valid = icmp eq i8 %k, 37
-  br i1 %valid, label %read, label %unknown
+  br i1 %valid, label %read, label %finish
 read:
   %eq = call %Tok @next(%Tok %t, ptr %limit)
   %type = call %Tok @next(%Tok %eq, ptr %limit)
   %rhs = call %Tok @next(%Tok %type, ptr %limit)
   %end = call %Tok @type_end(%Tok %rhs, ptr %limit)
-  %same = call i1 @same_token(%Tok %t, %Tok %name)
-  br i1 %same, label %found, label %step
-step:
+  %h = call i32 @name_hash(%Tok %t)
+  %slot = call ptr @name_slot(ptr %slots, i32 %cap, %Tok %t, i32 %h)
+  %off = getelementptr %NameSlot, ptr %slot, i32 0, i32 3
+  %len = getelementptr %NameSlot, ptr %slot, i32 0, i32 4
+  %a = extractvalue %Tok %rhs, 0
+  %b = extractvalue %Tok %end, 1
+  %offset = call i32 @distance(ptr %p, ptr %a)
+  %size = call i32 @distance(ptr %a, ptr %b)
+  %opaque = call i1 @tok_eq(%Tok %rhs, ptr @kw_opaque)
+  %bytes = select i1 %opaque, i32 0, i32 %size
+  store i32 %offset, ptr %off
+  store i32 %bytes, ptr %len
   %following = call %Tok @next(%Tok %end, ptr %limit)
   br label %loop
-found:
-  %opaque = call i1 @tok_eq(%Tok %rhs, ptr @kw_opaque)
-  %stop = extractvalue %Tok %end, 1
-  %layout = insertvalue %Tok %rhs, ptr %stop, 1
-  %result = select i1 %opaque, %Tok %name, %Tok %layout
-  ret %Tok %result
+finish:
+  store i32 %n, ptr %cursor
+  br label %lookup
+lookup:
+  %hash = call i32 @name_hash(%Tok %name)
+  %found = call ptr @name_slot(ptr %slots, i32 %cap, %Tok %name, i32 %hash)
+  %lp = getelementptr %NameSlot, ptr %found, i32 0, i32 4
+  %length = load i32, ptr %lp
+  %missing = icmp eq i32 %length, 0
+  br i1 %missing, label %unknown, label %concrete
+concrete:
+  %op = getelementptr %NameSlot, ptr %found, i32 0, i32 3
+  %at = load i32, ptr %op
+  %src = getelementptr i8, ptr %p, i32 %at
+  %stop = getelementptr i8, ptr %src, i32 %length
+  %kind = load i8, ptr %src
+  %x = insertvalue %Tok %name, ptr %src, 0
+  %y = insertvalue %Tok %x, ptr %stop, 1
+  %layout = insertvalue %Tok %y, i8 %kind, 3
+  ret %Tok %layout
 unknown:
   ret %Tok %name
 }
 
-; Strip optimizer-only promises, not calling conventions or ABI attributes
-; such as sret, byval, signext, zeroext or inreg. Keep varargs and address spaces.
+; Numeric conventions are the uncommon case. Keep unassigned IDs distinct.
+define internal %Tok @abi_convention(%Tok %digits) nounwind memory(read) {
+entry:
+  %begin = extractvalue %Tok %digits, 0
+  %end = extractvalue %Tok %digits, 1
+  br label %parse
+parse:
+  %p = phi ptr [ %begin, %entry ], [ %next, %step ]
+  %n = phi i32 [ 0, %entry ], [ %id, %step ]
+  %done = icmp eq ptr %p, %end
+  br i1 %done, label %walk, label %digit
+digit:
+  %ch = load i8, ptr %p
+  %d = sub i8 %ch, 48
+  %valid = icmp ult i8 %d, 10
+  br i1 %valid, label %step, label %unknown
+step:
+  %v = zext i8 %d to i32
+  %base = mul i32 %n, 10
+  %id = add i32 %base, %v
+  %next = getelementptr i8, ptr %p, i32 1
+  %known = icmp ult i32 %id, 128
+  br i1 %known, label %parse, label %unknown
+walk:
+  %word = phi ptr [ @abi_conventions, %parse ], [ %following, %advance ]
+  %i = phi i32 [ 0, %parse ], [ %inc, %advance ]
+  %len = call i32 @lml_str_len(ptr %word)
+  %stop = getelementptr i8, ptr %word, i32 %len
+  %match = icmp eq i32 %i, %n
+  br i1 %match, label %found, label %advance
+advance:
+  %inc = add i32 %i, 1
+  %following = getelementptr i8, ptr %stop, i32 1
+  br label %walk
+found:
+  %blank = icmp eq i32 %len, 0
+  %x = insertvalue %Tok %digits, ptr %word, 0
+  %y = insertvalue %Tok %x, ptr %stop, 1
+  %result = select i1 %blank, %Tok %digits, %Tok %y
+  ret %Tok %result
+unknown:
+  ret %Tok %digits
+}
+
+; Bare ABI flags form a set. Emit it at the return/parameter boundary,
+; together with alignment only for a by-value copy. A nested group may
+; itself contain commas and parentheses, so it cannot end the parameter.
+define internal i1 @flush_abi_attrs(ptr %out, i32 %flags, i1 %byval, %Tok %align) nounwind {
+entry:
+  %any = icmp ne i32 %flags, 0
+  br i1 %any, label %emit, label %alignment
+emit:
+  %a = call i32 @lml_buf_push_u32_dec(ptr %out, i32 %flags)
+  %b = call i32 @lml_buf_push_u8(ptr %out, i8 32)
+  %both = and i32 %a, %b
+  %wrote = icmp ne i32 %both, 0
+  br i1 %wrote, label %alignment, label %fail
+alignment:
+  %p = extractvalue %Tok %align, 0
+  %explicit = icmp ne ptr %p, null
+  %keep = and i1 %byval, %explicit
+  br i1 %keep, label %write, label %ok
+write:
+  %n = call i32 @tok_size(%Tok %align)
+  %c = call i32 @lml_buf_push_cstr(ptr %out, ptr @abi_align)
+  %d = call i32 @lml_buf_push_bytes(ptr %out, ptr %p, i32 %n)
+  %e = call i32 @lml_buf_push_u8(ptr %out, i8 32)
+  %cd = and i32 %c, %d
+  %all = and i32 %cd, %e
+  %good = icmp ne i32 %all, 0
+  ret i1 %good
+ok:
+  ret i1 true
+fail:
+  ret i1 false
+}
+
+; Strip optimizer-only promises, not calling conventions or ABI attributes.
+; Keep typed attributes, varargs and address spaces in the token stream.
 define internal i1 @check_signature(ptr %index, ptr %seen, ptr %types, ptr %decls, ptr %sig, %Tok %name, ptr %file) nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
@@ -3447,12 +3584,54 @@ entry:
   br label %loop
 loop:
   %t = phi %Tok [ %first, %entry ], [ %next, %advance ]
+  %depth = phi i32 [ 0, %entry ], [ %depth1, %advance ]
+  %flags = phi i32 [ 0, %entry ], [ %flags1, %advance ]
+  %byval = phi i1 [ false, %entry ], [ %byval1, %advance ]
+  %alignment = phi %Tok [ zeroinitializer, %entry ], [ %alignment1, %advance ]
   %k = extractvalue %Tok %t, 3
-  switch i8 %k, label %attr [
+  switch i8 %k, label %classify [
     i8 0, label %merge
     i8 1, label %fail
     i8 37, label %resolve
+    i8 64, label %flush
+    i8 44, label %separator
+    i8 41, label %separator
+    i8 99, label %cc_test
   ]
+separator:
+  %outer = icmp eq i32 %depth, 1
+  br i1 %outer, label %flush, label %plain
+flush:
+  %pushed = call i1 @flush_abi_attrs(ptr %buf, i32 %flags, i1 %byval, %Tok %alignment)
+  br i1 %pushed, label %plain, label %fail
+cc_test:
+  %start = extractvalue %Tok %t, 0
+  %len = call i32 @tok_size(%Tok %t)
+  %cc = call i32 @slice_starts_with(ptr %start, i32 %len, ptr @abi_cc)
+  %prefix = icmp ne i32 %cc, 0
+  br i1 %prefix, label %cc_kind, label %attr
+cc_kind:
+  %split = icmp eq i32 %len, 2
+  br i1 %split, label %spaced, label %joined
+joined:
+  %suffix = getelementptr i8, ptr %start, i32 2
+  %ch = load i8, ptr %suffix
+  %d = sub i8 %ch, 48
+  %numeric = icmp ult i8 %d, 10
+  %id = insertvalue %Tok %t, ptr %suffix, 0
+  br i1 %numeric, label %map_cc, label %attr
+spaced:
+  %number = call %Tok @next(%Tok %t, ptr %limit)
+  br label %map_cc
+map_cc:
+  %digits = phi %Tok [ %id, %joined ], [ %number, %spaced ]
+  %convention = call %Tok @abi_convention(%Tok %digits)
+  %default = call i1 @tok_eq(%Tok %convention, ptr @abi_ignore)
+  br i1 %default, label %advance, label %copy
+classify:
+  %alpha = sub i8 %k, 97
+  %word = icmp ult i8 %alpha, 26
+  br i1 %word, label %attr, label %plain
 attr:
   %ignored = call i1 @tok_in(%Tok %t, ptr @abi_ignore)
   br i1 %ignored, label %advance, label %check_arg
@@ -3460,16 +3639,26 @@ check_arg:
   %group = call i1 @tok_in(%Tok %t, ptr @abi_param)
   %align = call i1 @tok_eq(%Tok %t, ptr @abi_align)
   %skip = or i1 %group, %align
-  br i1 %skip, label %argument, label %copy
+  br i1 %skip, label %argument, label %flag
 argument:
   %arg = call %Tok @next(%Tok %t, ptr %limit)
   %last = call %Tok @group_end(%Tok %arg, ptr %limit)
+  %pending = select i1 %align, %Tok %arg, %Tok %alignment
   br label %advance
+flag:
+  %pos = call i32 @token_position(%Tok %t, ptr @abi_flags)
+  %bare = icmp ne i32 %pos, 0
+  %bit = shl i32 1, %pos
+  %set = or i32 %flags, %bit
+  br i1 %bare, label %advance, label %plain
 resolve:
-  %layout = call %Tok @known_layout(ptr %types, %Tok %t)
+  %layout = call %Tok @known_layout(ptr %index, ptr %types, %Tok %t)
+  br label %copy
+plain:
   br label %copy
 copy:
-  %piece = phi %Tok [ %layout, %resolve ], [ %t, %check_arg ]
+  %piece = phi %Tok [ %layout, %resolve ], [ %t, %plain ], [ %convention, %map_cc ]
+  %consumed = phi %Tok [ %t, %resolve ], [ %t, %plain ], [ %digits, %map_cc ]
   %ptr = extractvalue %Tok %piece, 0
   %size = call i32 @tok_size(%Tok %piece)
   %a = call i32 @lml_buf_push_bytes(ptr %buf, ptr %ptr, i32 %size)
@@ -3478,7 +3667,33 @@ copy:
   %wrote = icmp ne i32 %ok, 0
   br i1 %wrote, label %advance, label %fail
 advance:
-  %prev = phi %Tok [ %t, %attr ], [ %t, %copy ], [ %last, %argument ]
+  %prev = phi %Tok [ %t, %attr ], [ %consumed, %copy ], [ %last, %argument ], [ %t, %flag ], [ %digits, %map_cc ]
+  %mask = phi i32 [ %flags, %attr ], [ %flags, %copy ], [ %flags, %argument ], [ %set, %flag ], [ %flags, %map_cc ]
+  %al = phi %Tok [ %alignment, %attr ], [ %alignment, %copy ], [ %pending, %argument ], [ %alignment, %flag ], [ %alignment, %map_cc ]
+  %close = call i8 @closer(i8 %k)
+  %opens = icmp ne i8 %close, 0
+  %r1 = icmp eq i8 %k, 41
+  %r2 = icmp eq i8 %k, 93
+  %r3 = icmp eq i8 %k, 125
+  %r4 = icmp eq i8 %k, 62
+  %rd = or i1 %r1, %r2
+  %rb = or i1 %r3, %r4
+  %closes = or i1 %rd, %rb
+  %inc = zext i1 %opens to i32
+  %dec = zext i1 %closes to i32
+  %deeper = add i32 %depth, %inc
+  %depth1 = sub i32 %deeper, %dec
+  %comma = icmp eq i8 %k, 44
+  %sep = or i1 %r1, %comma
+  %param = icmp eq i32 %depth, 1
+  %endarg = and i1 %sep, %param
+  %global = icmp eq i8 %k, 64
+  %reset = or i1 %endarg, %global
+  %is_byval = call i1 @tok_eq(%Tok %t, ptr @abi_byval)
+  %has = or i1 %byval, %is_byval
+  %flags1 = select i1 %reset, i32 0, i32 %mask
+  %alignment1 = select i1 %reset, %Tok zeroinitializer, %Tok %al
+  %byval1 = select i1 %reset, i1 false, i1 %has
   %next = call %Tok @next(%Tok %prev, ptr %limit)
   br label %loop
 merge:

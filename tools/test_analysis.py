@@ -60,6 +60,46 @@ class Analysis(unittest.TestCase):
         self.app.write_text(many + alias.replace('ptr, i32', 'ptr, i32 zeroext'))
         self.assertIn('lib.ll', self.cli('lint', '--abi', status=1))
 
+    def test_abi_attributes_and_conventions(self):
+        for left, right, status in [
+            ('fastcc i32 @f()', 'cc 8 i32 @f()', 0),
+            ('coldcc i32 @f()', 'cc9 i32 @f()', 0),
+            ('ccc void @f()', 'cc 0 void @f()', 0),
+            ('cc 77 void @f()', 'cc 76 void @f()', 1),
+            ('cc 8 void @f()', 'void @f()', 1),
+            ('inreg zeroext i8 @f(i8 inreg signext)', 'zeroext inreg i8 @f(i8 signext inreg)', 0),
+            ('void @f(i8 inreg, i8)', 'void @f(i8, i8 inreg)', 1),
+            ('void @f(ptr align 4)', 'void @f(ptr align 8)', 0),
+            ('void @f(ptr byval(i64) align 8)', 'void @f(ptr align 16 byval(i64))', 1),
+            ('void @f(ptr byval(i64) align 8)', 'void @f(ptr byval(i64))', 1),
+            ('void @f(ptr byval({i32,i32}) align 8, ptr align 4)',
+             'void @f(ptr align 8 byval({i32,i32}), ptr align 32)', 0),
+            ('void @f(ptr align 8 byval({i32,i32}))', 'void @f(ptr align 16 byval({i32,i32}))', 1),
+            ('void @f(ptr sret(i32))', 'void @f(ptr sret(i64))', 1),
+            ('void @f(ptr addrspace(1))', 'void @f(ptr)', 1),
+        ]:
+            with self.subTest(left=left, right=right):
+                self.app.write_text('declare ' + left + '\n')
+                self.dep.write_text('declare ' + right + '\n')
+                self.cli('lint', '--abi', status=status)
+
+    def test_layout_index_growth_and_promotion(self):
+        # Cache an offset after an opaque type, then promote it and grow both
+        # the type buffer and the name table. Match aliases, not just names.
+        self.manifest.pop('dependencies')
+        self.manifest['sources'].append('pkg/lib.ll')
+        (self.root / 'lml.json').write_text(json.dumps(self.manifest))
+        self.app.write_text('%O = type opaque\n%Old = type { i32 }\n'
+                            'declare void @a(%Old)\n%O = type { i64 }\n'
+                            'declare void @b(%O)\ndeclare void @c(%Old)\n')
+        types = ''.join(f'%T{i} = type {{ i{i+1} }}\n' for i in range(1200))
+        refs = ''.join(f'declare void @fn{i}(%T{i})\n' for i in range(1200))
+        self.dep.write_text(types + refs + 'declare void @a(%T31)\ndeclare void @c(%T31)\n'
+                            + r'declare void @b(%"T\363")' + '\n')
+        self.cli('lint', '--abi')
+        self.dep.write_text(types + refs + 'declare void @b(%T64)\n')
+        self.assertIn('@b', self.cli('lint', '--abi', status=1))
+
     def test_library_analysis(self):
         self.manifest['testSources'] = self.manifest.pop('sources')
         self.manifest['devDependencies'] = self.manifest.pop('dependencies')

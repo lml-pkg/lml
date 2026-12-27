@@ -86,7 +86,10 @@ Run once per target for platform-specific
 backends. Normal `lint [path]` remains a file-level IR check.
 
 * `--abi` compares external declarations and definitions, including calling
-  conventions, argument and return types, varargs and ABI attributes. It ignores
+  conventions, argument and return types, varargs and ABI attributes. Numeric
+  calling conventions (e.g. `cc 8` and `fastcc`) and the order of independent
+  argument flags are normalized. Explicit `byval` alignment is significant;
+  an omitted alignment is not inferred from the target. The check ignores
   local names and optimizer promises such as `captures` and `nonnull`. Conflicting
   concrete layouts of the same named type fail. For by-value aggregates it can
   compare known outer layouts even when the names differ. Put type declarations
