@@ -47,6 +47,7 @@ declare i32 @pipe(ptr)
 declare i32 @fork()
 declare i32 @dup2(i32, i32)
 declare i32 @execve(ptr, ptr, ptr)
+declare i64 @sysconf(i32)
 declare i32 @waitpid(i32, ptr, i32)
 
 ; Shared CLI imports
@@ -626,7 +627,7 @@ entry:
 
 define dso_local i32 @cli_run_argv(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code) nounwind {
 entry:
-  %r = call i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 false)
+  %r = call i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 false, ptr null)
   ret i32 %r
 }
 
@@ -635,13 +636,13 @@ entry:
   %valid = icmp ne ptr %out_stdout, null
   br i1 %valid, label %run, label %fail
 run:
-  %r = call i32 @run_child(ptr %argv, ptr %cwd, ptr %out_stdout, ptr %out_exit, i1 true)
+  %r = call i32 @run_child(ptr %argv, ptr %cwd, ptr %out_stdout, ptr %out_exit, i1 true, ptr null)
   ret i32 %r
 fail:
   ret i32 0
 }
 
-define internal i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 %stdout_only) nounwind {
+define internal i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 %stdout_only, ptr %async_pid) nounwind {
 entry:
   %exe_path = alloca [4096 x i8], align 1
   ; A successful exec closes the status writer without sending a byte.
@@ -649,7 +650,6 @@ entry:
   %status_pipe = alloca [2 x i32], align 4
   %pipefds = alloca [2 x i32], align 4
   %chunk = alloca [4096 x i8], align 1
-  %wstatus = alloca i32, align 4
   %cap_ok = alloca i32, align 4
   store i32 1, ptr %cap_ok, align 4
 
@@ -793,6 +793,15 @@ status_done:
   %discard_rd = call i1 @close_fd(i32 %err_rd)
   %started = zext i1 %exec_ok to i32
   store i32 %started, ptr %cap_ok
+  ; Only hand successful, non-capturing execs to the compiler queue.
+  ; Reap setup failures here so the caller never sees a phantom job.
+  %async = icmp ne ptr %async_pid, null
+  %detach = and i1 %async, %exec_ok
+  br i1 %detach, label %handoff, label %sync
+handoff:
+  store i32 %pid, ptr %async_pid
+  br label %ok_free
+sync:
   br i1 %do_cap, label %parent_cap, label %wait_loop
 parent_cap:
   %prd_p = getelementptr [2 x i32], ptr %pipefds, i64 0, i64 0
@@ -835,27 +844,9 @@ close_reader:
   %cpr = call i32 @close(i32 %prdfd)
   br label %wait_loop
 wait_loop:
-  store i32 0, ptr %wstatus, align 4
-  %wr = call i32 @waitpid(i32 %pid, ptr %wstatus, i32 0)
-  %wneg = icmp slt i32 %wr, 0
-  br i1 %wneg, label %w_eintr, label %decode_st
-w_eintr:
-  %wep = call ptr @__error()
-  %wev = load i32, ptr %wep, align 4
-  %is_we = icmp eq i32 %wev, 4
-  br i1 %is_we, label %wait_loop, label %fail_argv
-decode_st:
-  br i1 %has_ec, label %st_ec, label %ok_free
-st_ec:
-  %ws = load i32, ptr %wstatus, align 4
-  %sig = and i32 %ws, 127
-  %exited = icmp eq i32 %sig, 0
-  %code_sh = lshr i32 %ws, 8
-  %code_norm = and i32 %code_sh, 255
-  %code_sig = add i32 %sig, 128
-  %final_ec = select i1 %exited, i32 %code_norm, i32 %code_sig
-  store i32 %final_ec, ptr %out_exit_code, align 4
-  br label %ok_free
+  %joined = call i32 @wait_child(i32 %pid, ptr %out_exit_code)
+  %ok_wait = icmp eq i32 %joined, %pid
+  br i1 %ok_wait, label %ok_free, label %fail_argv
 ok_free:
   call void @lml_free(ptr %argv_arr)
   %co_fin = load i32, ptr %cap_ok, align 4
@@ -881,22 +872,66 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_supports_parallel() nounwind memory(none) {
+define internal i32 @wait_child(i32 %pid, ptr %out_exit_code) nounwind {
 entry:
+  %wstatus = alloca i32, align 4
+  %has_ec = icmp ne ptr %out_exit_code, null
+  br label %wait_loop
+wait_loop:
+  store i32 0, ptr %wstatus, align 4
+  %wr = call i32 @waitpid(i32 %pid, ptr %wstatus, i32 0)
+  %wneg = icmp slt i32 %wr, 0
+  br i1 %wneg, label %w_eintr, label %decode_st
+w_eintr:
+  %wep = call ptr @__error()
+  %wev = load i32, ptr %wep, align 4
+  %is_we = icmp eq i32 %wev, 4
+  br i1 %is_we, label %wait_loop, label %fail
+decode_st:
+  br i1 %has_ec, label %st_ec, label %done
+st_ec:
+  %ws = load i32, ptr %wstatus, align 4
+  %sig = and i32 %ws, 127
+  %exited = icmp eq i32 %sig, 0
+  %code_sh = lshr i32 %ws, 8
+  %code_norm = and i32 %code_sh, 255
+  %code_sig = add i32 %sig, 128
+  %final_ec = select i1 %exited, i32 %code_norm, i32 %code_sig
+  store i32 %final_ec, ptr %out_exit_code, align 4
+  br label %done
+done:
+  ret i32 %wr
+fail:
   ret i32 0
 }
 
-define dso_local i32 @cli_cpu_count() nounwind memory(none) {
+define dso_local i32 @cli_supports_parallel() nounwind memory(none) {
 entry:
   ret i32 1
 }
 
-define dso_local i64 @cli_spawn_argv(ptr captures(none) %argv_list, ptr captures(none) %cwd_u8) nounwind memory(none) {
+define dso_local i32 @cli_cpu_count() nounwind {
 entry:
-  ret i64 0
+  %online = call i64 @sysconf(i32 58) ; _SC_NPROCESSORS_ONLN
+  %ok = icmp sgt i64 %online, 0
+  %n = trunc i64 %online to i32
+  %cpus = select i1 %ok, i32 %n, i32 1
+  ret i32 %cpus
 }
 
-define dso_local i64 @cli_wait_any(ptr captures(none) %out_exit_code) nounwind memory(none) {
+define dso_local i64 @cli_spawn_argv(ptr %argv_list, ptr %cwd_u8) nounwind {
 entry:
-  ret i64 0
+  %pid = alloca i32, align 4
+  store i32 0, ptr %pid
+  %r = call i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr null, ptr null, i1 false, ptr %pid)
+  %child = load i32, ptr %pid
+  %id = zext i32 %child to i64
+  ret i64 %id
+}
+
+define dso_local i64 @cli_wait_any(ptr %out_exit_code) nounwind {
+entry:
+  %child = call i32 @wait_child(i32 -1, ptr %out_exit_code)
+  %id = zext i32 %child to i64
+  ret i64 %id
 }

@@ -66,12 +66,13 @@ class Libcalls(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name)
 
-    def test_native(self):
+    def native_fixture(self, sources):
         # Use the actual CLI, including its separate Mach-O linker path.
         host, entry = {'linux': ('linux', '_start'), 'win32': ('windows', 'mainCRTStartup'),
                        'darwin': ('macos', 'main')}[sys.platform]
         exe = self.path / ('probe.exe' if os.name == 'nt' else 'probe')
-        app = TRANSFER + APP
+        transfer = 'declare void @transfer(ptr, ptr, i64)\n' if sources else TRANSFER
+        app = transfer + APP
         if host != 'macos':
             app += f'''
 declare void @lml_exit(i32)
@@ -85,9 +86,34 @@ entry:
         shutil.copytree(STD / 'core', self.path / 'core')
         (self.path / 'app.ll').write_text(app)
         manifest = {'name': 'probe', 'version': '0.0.1', 'platforms': [host],
-                    'sources': ['app.ll'], 'dependencies': {'lml/core': 'path:core'},
+                    'sources': ['app.ll', *sources], 'dependencies': {'lml/core': 'path:core'},
                     'targets': {host: {'entry': entry, 'out': exe.name}}}
         (self.path / 'lml.json').write_text(json.dumps(manifest))
+        return host, exe
+
+    def test_parallel_recovery(self):
+        # More jobs than slots; a failed child must be attributed to its own
+        # source. Drain the other jobs and remove temporary files on return.
+        sources = [f'part {i}.ll' for i in range(6)]
+        _, exe = self.native_fixture(sources)
+        for i, name in enumerate(sources):
+            (self.path / name).write_text(f'define i32 @part{i}() {{ ret i32 {i} }}\n')
+        transfer = self.path / sources[2]
+        transfer.write_text(TRANSFER.replace('ret void', 'ret i32 1'))
+        build = [LML, 'build', '--opt', 'O0', '-j', '2']
+        failed = subprocess.run(build, cwd=self.path, text=True, capture_output=True, timeout=90)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertRegex(failed.stderr + failed.stdout, r'lml: compile failed: .*part 2[.]ll')
+        self.assertFalse(exe.exists())
+        self.assertFalse(list(self.path.rglob('*.tmp.*')))
+        transfer.write_text(TRANSFER)
+        run(*build, cwd=self.path)
+        run(exe, cwd=self.path)
+        run(LML, 'build', '--opt', 'O0', '-j', '1', '--rebuild', cwd=self.path)
+        run(exe, cwd=self.path)
+
+    def test_native(self):
+        host, exe = self.native_fixture([])
         for mode in ('full', 'thin'):
             with self.subTest(mode=mode):
                 run(LML, 'build', '--opt', 'O3', '--lto', mode, '--rebuild', cwd=self.path)

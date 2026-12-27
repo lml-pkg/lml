@@ -78,6 +78,8 @@ declare dllimport i32 @GetEnvironmentVariableW(ptr, ptr, i32)
 declare dllimport i32 @CreatePipe(ptr, ptr, ptr, i32)
 declare dllimport i32 @SetHandleInformation(ptr, i32, i32)
 declare dllimport i32 @CreateProcessW(ptr, ptr, ptr, ptr, i32, i32, ptr, ptr, ptr, ptr)
+declare dllimport i32 @GetActiveProcessorCount(i16)
+declare dllimport i32 @WaitForMultipleObjects(i32, ptr, i32, i32)
 declare dllimport i32 @WaitForSingleObject(ptr, i32)
 declare dllimport i32 @GetExitCodeProcess(ptr, ptr)
 
@@ -838,7 +840,7 @@ done:
 
 define dso_local i32 @cli_run_argv(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code) nounwind {
 entry:
-  %r = call i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 false)
+  %r = call i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 false, ptr null)
   ret i32 %r
 }
 
@@ -847,7 +849,7 @@ entry:
   %valid = icmp ne ptr %out_stdout, null
   br i1 %valid, label %run, label %fail
 run:
-  %r = call i32 @run_child(ptr %argv, ptr %cwd, ptr %out_stdout, ptr %out_exit, i1 true)
+  %r = call i32 @run_child(ptr %argv, ptr %cwd, ptr %out_stdout, ptr %out_exit, i1 true, ptr null)
   ret i32 %r
 fail:
   ret i32 0
@@ -939,7 +941,7 @@ fail:
   ret i32 0
 }
 
-define internal i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 %stdout_only) nounwind {
+define internal i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 %stdout_only, ptr %async_handle) nounwind {
 entry:
   %exe_path = alloca [1024 x i8], align 1
   %cmd_buf = alloca %struct.LmlByteBuf, align 8
@@ -1040,6 +1042,17 @@ chk_spawn:
   %sp_ok = icmp ne i32 %ok, 0
   br i1 %sp_ok, label %post_spawn, label %fail_pipe
 post_spawn:
+  %async = icmp ne ptr %async_handle, null
+  br i1 %async, label %handoff, label %sync
+handoff:
+  ; The queue owns the process handle. No code needs the primary thread.
+  %thread_slot = getelementptr i8, ptr %pi, i64 8
+  %thread = load ptr, ptr %thread_slot
+  %closed = call i32 @CloseHandle(ptr %thread)
+  %process = load ptr, ptr %pi
+  store ptr %process, ptr %async_handle
+  br label %ok_free
+sync:
   br i1 %do_cap, label %read_loop, label %wait_proc
 read_loop:
   %rd_h2 = load ptr, ptr %h_rd, align 8
@@ -1126,23 +1139,93 @@ ret0:
   ret i32 0
 }
 
-define dso_local i32 @cli_supports_parallel() nounwind memory(none) {
-entry:
-  ret i32 0
-}
+; Only the single-threaded compiler driver owns this dense wait set. Its
+; 64-job cap is also Windows MAXIMUM_WAIT_OBJECTS. Return opaque positive
+; tokens, not array indices: moving the last handle must not rename a job.
+@children = internal global [64 x ptr] zeroinitializer, align 8
+@child_count = internal global i32 0, align 4
 
-define dso_local i32 @cli_cpu_count() nounwind memory(none) {
+define dso_local i32 @cli_supports_parallel() nounwind memory(none) {
 entry:
   ret i32 1
 }
 
-define dso_local i64 @cli_spawn_argv(ptr captures(none) %argv_list, ptr captures(none) %cwd_u8) nounwind memory(none) {
+define dso_local i32 @cli_cpu_count() nounwind {
 entry:
+  %n = call i32 @GetActiveProcessorCount(i16 -1) ; ALL_PROCESSOR_GROUPS
+  %ok = icmp ugt i32 %n, 0
+  %cpus = select i1 %ok, i32 %n, i32 1
+  ret i32 %cpus
+}
+
+define dso_local i64 @cli_spawn_argv(ptr %argv_list, ptr %cwd_u8) nounwind {
+entry:
+  %n = load i32, ptr @child_count
+  %room = icmp ult i32 %n, 64
+  br i1 %room, label %launch, label %fail
+launch:
+  %slot = getelementptr ptr, ptr @children, i32 %n
+  %r = call i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr null, ptr null, i1 false, ptr %slot)
+  %ok = icmp ne i32 %r, 0
+  br i1 %ok, label %started, label %fail
+started:
+  %count = add i32 %n, 1
+  store i32 %count, ptr @child_count
+  %h = load ptr, ptr %slot
+  ; Win32 interoperable handles have 32 significant bits, even on Win64.
+  %token = ptrtoaddr ptr %h to i64
+  %id = and i64 %token, 4294967295
+  ret i64 %id
+fail:
   ret i64 0
 }
 
-define dso_local i64 @cli_wait_any(ptr captures(none) %out_exit_code) nounwind memory(none) {
+define dso_local i64 @cli_wait_any(ptr %out_exit_code) nounwind {
 entry:
+  %ec = alloca i32, align 4
+  %n = load i32, ptr @child_count
+  %empty = icmp eq i32 %n, 0
+  br i1 %empty, label %fail, label %wait
+wait:
+  %index = call i32 @WaitForMultipleObjects(i32 %n, ptr @children, i32 0, i32 -1)
+  %signalled = icmp ult i32 %index, %n ; WAIT_OBJECT_0 + index
+  br i1 %signalled, label %read_exit, label %drain_one
+read_exit:
+  %slot = getelementptr ptr, ptr @children, i32 %index
+  %process = load ptr, ptr %slot
+  store i32 -1, ptr %ec
+  %got = call i32 @GetExitCodeProcess(ptr %process, ptr %ec)
+  %ok = icmp ne i32 %got, 0
+  %code = load i32, ptr %ec
+  %exit = select i1 %ok, i32 %code, i32 -1
+  br label %remove
+drain_one:
+  ; Don't leave the same failed wait set in place. Drain one child and
+  ; report it as failed so the driver stops scheduling and drains the rest.
+  %first = load ptr, ptr @children
+  %waited = call i32 @WaitForSingleObject(ptr %first, i32 -1)
+  br label %remove
+remove:
+  %pos = phi ptr [ %slot, %read_exit ], [ @children, %drain_one ]
+  %h = phi ptr [ %process, %read_exit ], [ %first, %drain_one ]
+  %result = phi i32 [ %exit, %read_exit ], [ -1, %drain_one ]
+  %token = ptrtoaddr ptr %h to i64
+  %id = and i64 %token, 4294967295
+  %closed = call i32 @CloseHandle(ptr %h)
+  %last = sub i32 %n, 1
+  %tail = getelementptr ptr, ptr @children, i32 %last
+  %other = load ptr, ptr %tail
+  store ptr %other, ptr %pos
+  store ptr null, ptr %tail
+  store i32 %last, ptr @child_count
+  %has_ec = icmp ne ptr %out_exit_code, null
+  br i1 %has_ec, label %save, label %done
+save:
+  store i32 %result, ptr %out_exit_code
+  br label %done
+done:
+  ret i64 %id
+fail:
   ret i64 0
 }
 

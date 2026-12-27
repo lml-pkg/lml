@@ -64,6 +64,12 @@ lml version                                   Print version & host target
 
 `--target`: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`.
 
+`build` and `test` compile independent sources concurrently on Linux,
+macOS and Windows. The default job limit is the online CPU count (at most
+16). Use `-j 1` for serial builds or `-j N` to allow up to 64 compiler
+processes. A failed compile stops new work and the driver waits for all
+outstanding jobs before returning. Linking runs after compilation succeeds.
+
 `--rebuild` also bypasses the linker’s ThinLTO cache. Since object hashes
 cannot track files read by the assembler, sources containing `.incbin` or
 `.include` are always recompiled and disable ThinLTO cache reuse for that link.

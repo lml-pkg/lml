@@ -114,6 +114,10 @@ declare i32 @cli_doc_extract_buffer(ptr, i32, ptr)
 
 ; Platform-specific CLI OS backend tests
 declare i32 @test_mkdir_exclusive(ptr)
+declare i32 @cli_supports_parallel()
+declare i32 @cli_cpu_count()
+declare i64 @cli_spawn_argv(ptr, ptr)
+declare i64 @cli_wait_any(ptr)
 declare void @test_platform_extra(ptr)
 
 ; Test names
@@ -2015,6 +2019,46 @@ entry:
   %ops = and i32 %ops5, %deleted
   %passed = select i1 %checks, i32 %ops, i32 0
   call void @lml_test_record(ptr %name, i32 %passed)
+  ret void
+}
+
+define hidden void @test_parallel(ptr %yes, ptr %no, ptr %name) nounwind {
+entry:
+  %ec = alloca i32, align 4
+  store i32 -1, ptr %ec
+  %supported = call i32 @cli_supports_parallel()
+  %cpus = call i32 @cli_cpu_count()
+  %p1 = call i64 @cli_spawn_argv(ptr %yes, ptr null)
+  %p2 = call i64 @cli_spawn_argv(ptr %no, ptr null)
+  %w1 = call i64 @cli_wait_any(ptr %ec)
+  %ec1 = load i32, ptr %ec
+  store i32 -1, ptr %ec
+  %w2 = call i64 @cli_wait_any(ptr %ec)
+  %ec2 = load i32, ptr %ec
+  %first = icmp eq i64 %w1, %p1
+  %true_pid = select i1 %first, i64 %w1, i64 %w2
+  %false_pid = select i1 %first, i64 %w2, i64 %w1
+  %true_ec = select i1 %first, i32 %ec1, i32 %ec2
+  %false_ec = select i1 %first, i32 %ec2, i32 %ec1
+  %a = icmp eq i32 %supported, 1
+  %b = icmp sge i32 %cpus, 1
+  %c = icmp sgt i64 %p1, 0
+  %d = icmp sgt i64 %p2, 0
+  %e = icmp eq i64 %true_pid, %p1
+  %f = icmp eq i64 %false_pid, %p2
+  %g = icmp eq i32 %true_ec, 0
+  %h = icmp eq i32 %false_ec, 1
+  %passed0 = and i1 %a, %b
+  %passed1 = and i1 %passed0, %c
+  %passed2 = and i1 %passed1, %d
+  %passed3 = and i1 %passed2, %e
+  %passed4 = and i1 %passed3, %f
+  %passed5 = and i1 %passed4, %g
+  %passed = and i1 %passed5, %h
+  %different = icmp ne i64 %p1, %p2
+  %valid = and i1 %passed, %different
+  %ok = zext i1 %valid to i32
+  call void @lml_test_record(ptr %name, i32 %ok)
   ret void
 }
 

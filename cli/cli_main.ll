@@ -1693,7 +1693,7 @@ fail:
   ret i32 0
 }
 
-; Compiles .ll sources into content-keyed .bc (or .o for O0) objects (parallel on Linux when jobs > 1).
+; Compiles .ll sources into content-keyed .bc (or .o for O0) objects (parallel when jobs > 1).
 ; Sets *out_recompiled to number of sources that required compilation. Returns 1 on success, 0 on failure.
 define internal i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %target_triple, ptr %target_arch, ptr %srcs, ptr %obj_dir, i32 %mode, ptr %cpu_opt, i32 %lto_thin, ptr %profile_path, i32 %jobs, i32 %rebuild, ptr %out_bcs, ptr %out_recompiled, ptr %bypass_cache) nounwind {
 entry:
@@ -1912,7 +1912,7 @@ choose_exec:
   %use_par = and i1 %p_a, %t_gt1
   br i1 %use_par, label %par_init, label %ser_loop
 
-; Serial fallback path (jobs == 1, single file, or non-Linux OS backend)
+; Serial fallback path (jobs == 1, single file, or serial-only backend)
 ser_loop:
   %si = phi i32 [ 0, %choose_exec ], [ %si1, %ser_next ]
   %ssrc = call ptr @cli_slist_get(ptr %todo_srcs, i32 %si)
@@ -1950,7 +1950,7 @@ ser_next:
   %smore = icmp slt i32 %si1, %todo_cnt
   br i1 %smore, label %ser_loop, label %ret1_free
 
-; Parallel job pool (up to min(jobs, todo_cnt, 64) concurrent clang processes via clone + wait4(-1))
+; Parallel job pool (up to min(jobs, todo_cnt, 64) concurrent clang processes via the native spawn/wait backend)
 par_init:
   %j_lt_t = icmp slt i32 %jobs, %todo_cnt
   %ej0 = select i1 %j_lt_t, i32 %jobs, i32 %todo_cnt
@@ -2031,7 +2031,7 @@ do_wait:
   br i1 %w_ok, label %match_slot, label %wait_err
 wait_err:
   ; wait_any is the portable wait primitive. Retry once per outstanding
-  ; slot, matching returned PIDs so unrelated children don't count.
+  ; slot, matching returned job tokens so unrelated children don't count.
   call void @cli_err(ptr @m_err_wait)
   br label %drain
 drain:

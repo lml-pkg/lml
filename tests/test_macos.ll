@@ -3,13 +3,10 @@
 
 %struct.LmlStrList = type { ptr, i32, i32 }
 
+declare hidden void @test_parallel(ptr, ptr, ptr)
 declare hidden void @test_backend_files(ptr, ptr)
 declare hidden i32 @test_child_output(ptr, ptr)
 declare i32 @mkdir(ptr, i16 zeroext)
-declare i32 @fork()
-declare i32 @waitpid(i32, ptr, i32)
-declare void @_exit(i32) noreturn
-declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 declare void @lml_test_record(ptr, i32)
 declare i32 @lml_str_eq(ptr, ptr)
 
@@ -80,7 +77,7 @@ entry:
   call void @test_backend_files(ptr %dir, ptr @t_mac_fs)
   %args = call i32 @test_child_output(ptr @shell_args, ptr @expected)
   call void @lml_test_record(ptr @t_mac_av, i32 %args)
-  call void @test_parallel()
+  call void @test_parallel(ptr @yes, ptr @no, ptr @t_mac_pr)
   ret void
 }
 
@@ -90,42 +87,4 @@ entry:
   %ok = icmp eq i32 %rc, 0
   %created = zext i1 %ok to i32
   ret i32 %created
-}
-
-; Darwin's cli_spawn_argv and cli_wait_any are stubs. Run the synchronous
-; backend in two processes and verify both child statuses independently.
-define internal void @test_parallel() nounwind {
-entry:
-  %ec = alloca i32, align 4
-  %status = alloca i32, align 4
-  store i32 -1, ptr %status
-  %pid = call i32 @fork()
-  %child = icmp eq i32 %pid, 0
-  br i1 %child, label %run_true, label %parent
-run_true:
-  %a = call i32 @cli_run_argv(ptr @yes, ptr null, ptr null, ptr %ec)
-  %code = load i32, ptr %ec
-  %ran = icmp eq i32 %a, 1
-  %result = select i1 %ran, i32 %code, i32 127
-  call void @_exit(i32 %result)
-  unreachable
-parent:
-  %spawned = icmp sgt i32 %pid, 0
-  br i1 %spawned, label %run_false, label %finish
-run_false:
-  %b = call i32 @cli_run_argv(ptr @no, ptr null, ptr null, ptr %ec)
-  %value = load i32, ptr %ec
-  %waited = call i32 @waitpid(i32 %pid, ptr %status, i32 0)
-  %raw = load i32, ptr %status
-  %reaped = icmp eq i32 %waited, %pid
-  %zero = icmp eq i32 %raw, 0
-  %one = icmp eq i32 %value, 1
-  %codes = and i1 %zero, %one
-  %valid = and i1 %codes, %reaped
-  %ok = select i1 %valid, i32 %b, i32 0
-  br label %finish
-finish:
-  %passed = phi i32 [ 0, %parent ], [ %ok, %run_false ]
-  call void @lml_test_record(ptr @t_mac_pr, i32 %passed)
-  ret void
 }

@@ -4,6 +4,7 @@
 %struct.LmlStrList = type { ptr, i32, i32 }
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 
+declare hidden void @test_parallel(ptr, ptr, ptr)
 declare hidden void @test_backend_files(ptr, ptr)
 declare hidden i32 @test_child_output(ptr, ptr)
 declare dllimport i32 @CreateDirectoryW(ptr, ptr)
@@ -58,6 +59,15 @@ declare void @cli_path_dirname(ptr, ptr, i32)
 @quoted_items = private constant [3 x ptr] [ptr @cmd, ptr @tricky, ptr @empty]
 @quoted = private constant %struct.LmlStrList { ptr @quoted_items, i32 3, i32 3 }
 
+@t_win_pr = private unnamed_addr constant [24 x i8] c"win/parallel_exit_codes\00"
+@exit = private unnamed_addr constant [5 x i8] c"exit\00"
+@zero = private unnamed_addr constant [2 x i8] c"0\00"
+@one = private unnamed_addr constant [2 x i8] c"1\00"
+@yes_items = private constant [5 x ptr] [ptr @cmd, ptr @no_autorun, ptr @execute, ptr @exit, ptr @zero]
+@no_items = private constant [5 x ptr] [ptr @cmd, ptr @no_autorun, ptr @execute, ptr @exit, ptr @one]
+@yes = private constant %struct.LmlStrList { ptr @yes_items, i32 5, i32 5 }
+@no = private constant %struct.LmlStrList { ptr @no_items, i32 5, i32 5 }
+
 define dso_local void @test_platform_extra(ptr %dir) nounwind {
 entry:
   %cwd = alloca [512 x i8], align 1
@@ -104,6 +114,7 @@ entry:
   %valid = select i1 %bad, i1 false, i1 %good
   %strict = select i1 %valid, i32 %root, i32 0
   call void @lml_test_record(ptr @t_win_utf8, i32 %strict)
+  call void @test_parallel(ptr @yes, ptr @no, ptr @t_win_pr)
   call void @test_quotes()
   ; cmd's built-in echo prints the literal quotation marks and CRLF.
   %child = call i32 @test_child_output(ptr @cmdline, ptr @expected)
