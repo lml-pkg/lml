@@ -3144,8 +3144,22 @@ save_type:
   br i1 %saved_type, label %advance, label %fail
 emit_type:
   call void @lml_buf_clear(ptr %buf)
-  %p = extractvalue %Tok %t, 0
   %q = extractvalue %Tok %last, 1
+  br i1 %abi, label %layout, label %verbatim
+layout:
+  ; Index canonical layouts so named and literal byval types agree.
+  %field = phi %Tok [ %t, %emit_type ], [ %following, %layout_next ]
+  %field_written = call %Tok @abi_append(ptr %buf, %Tok %field, %Tok %field, ptr %q)
+  %written_kind = extractvalue %Tok %field_written, 3
+  %copied = icmp ugt i8 %written_kind, 1
+  br i1 %copied, label %layout_next, label %fail
+layout_next:
+  %following = call %Tok @next(%Tok %field_written, ptr %q)
+  %following_kind = extractvalue %Tok %following, 3
+  %complete = icmp eq i8 %following_kind, 0
+  br i1 %complete, label %copy_done, label %layout
+verbatim:
+  %p = extractvalue %Tok %t, 0
   %n = call i32 @distance(ptr %p, ptr %q)
   %copy = call i32 @lml_buf_push_bytes(ptr %buf, ptr %p, i32 %n)
   %copy_ok = icmp ne i32 %copy, 0
@@ -3519,6 +3533,67 @@ unchanged:
   ret %Tok %digits
 }
 
+; Shared by signature and aggregate layout comparisons. The rendered token
+; can come from a resolved type or convention, while the cursor always
+; refers to the input. Return the last consumed token, or zero on failure.
+define internal %Tok @abi_append(ptr %buf, %Tok %piece, %Tok %cursor, ptr %limit) nounwind {
+entry:
+  %k = extractvalue %Tok %piece, 3
+  switch i8 %k, label %copy [
+    i8 48, label %decimal
+    i8 97, label %address
+    i8 105, label %int_type
+  ]
+address:
+  %space = call i1 @tok_eq(%Tok %piece, ptr @kw_addrspace)
+  br i1 %space, label %read_space, label %copy
+read_space:
+  %open = call %Tok @next(%Tok %cursor, ptr %limit)
+  %number = call %Tok @next(%Tok %open, ptr %limit)
+  %value = call %Tok @abi_decimal(%Tok %number)
+  %zero = call i1 @tok_eq(%Tok %value, ptr @abi_zero)
+  br i1 %zero, label %check_space, label %copy
+check_space:
+  %close = call %Tok @next(%Tok %number, ptr %limit)
+  %left = extractvalue %Tok %open, 3
+  %right = extractvalue %Tok %close, 3
+  %lp = icmp eq i8 %left, 40
+  %rp = icmp eq i8 %right, 41
+  %default = and i1 %lp, %rp
+  br i1 %default, label %skip, label %copy
+skip:
+  ret %Tok %close
+int_type:
+  %tp = extractvalue %Tok %piece, 0
+  %tn = call i32 @tok_size(%Tok %piece)
+  %padded = call i32 @slice_starts_with(ptr %tp, i32 %tn, ptr @abi_padded_int)
+  %trim = icmp ne i32 %padded, 0
+  br i1 %trim, label %width, label %copy
+width:
+  %ip = call i32 @lml_buf_push_u8(ptr %buf, i8 105)
+  %ip_ok = icmp ne i32 %ip, 0
+  %w = getelementptr i8, ptr %tp, i32 1
+  %width_digits = insertvalue %Tok %piece, ptr %w, 0
+  br i1 %ip_ok, label %decimal, label %fail
+decimal:
+  %digits = phi %Tok [ %piece, %entry ], [ %width_digits, %width ]
+  %canonical = call %Tok @abi_decimal(%Tok %digits)
+  br label %copy
+copy:
+  %word = phi %Tok [ %piece, %entry ], [ %piece, %address ], [ %piece, %read_space ], [ %piece, %check_space ], [ %piece, %int_type ], [ %canonical, %decimal ]
+  %ptr = extractvalue %Tok %word, 0
+  %size = call i32 @tok_size(%Tok %word)
+  %a = call i32 @lml_buf_push_bytes(ptr %buf, ptr %ptr, i32 %size)
+  %b = call i32 @lml_buf_push_u8(ptr %buf, i8 32)
+  %ok = and i32 %a, %b
+  %wrote = icmp ne i32 %ok, 0
+  br i1 %wrote, label %done, label %fail
+done:
+  ret %Tok %cursor
+fail:
+  ret %Tok zeroinitializer
+}
+
 ; Numeric conventions are the uncommon case. Keep unassigned IDs distinct.
 define internal %Tok @abi_convention(%Tok %digits) nounwind memory(read) {
 entry:
@@ -3622,7 +3697,6 @@ loop:
     i8 44, label %separator
     i8 41, label %separator
     i8 99, label %cc_test
-    i8 48, label %decimal
   ]
 separator:
   %outer = icmp eq i32 %depth, 1
@@ -3665,9 +3739,7 @@ attr:
 check_arg:
   %group = call i1 @tok_in(%Tok %t, ptr @abi_param)
   %align = call i1 @tok_eq(%Tok %t, ptr @kw_align)
-  %space = call i1 @tok_eq(%Tok %t, ptr @kw_addrspace)
-  %numbered = or i1 %align, %space
-  %has_arg = or i1 %group, %numbered
+  %has_arg = or i1 %group, %align
   br i1 %has_arg, label %read_arg, label %flag
 read_arg:
   %arg = call %Tok @next(%Tok %t, ptr %limit)
@@ -3684,12 +3756,9 @@ unwrap:
 normalize:
   %raw = phi %Tok [ %arg, %read_number ], [ %inner, %unwrap ]
   %value = call %Tok @abi_decimal(%Tok %raw)
-  %zero = call i1 @tok_eq(%Tok %value, ptr @abi_zero)
-  %consume = or i1 %align, %zero
-  %updated = select i1 %align, %Tok %value, %Tok %alignment
-  br i1 %consume, label %argument, label %plain
+  br label %argument
 argument:
-  %pending = phi %Tok [ %alignment, %read_arg ], [ %updated, %normalize ]
+  %pending = phi %Tok [ %alignment, %read_arg ], [ %value, %normalize ]
   %last = call %Tok @group_end(%Tok %arg, ptr %limit)
   br label %advance
 flag:
@@ -3702,33 +3771,13 @@ resolve:
   %layout = call %Tok @known_layout(ptr %index, ptr %types, %Tok %t)
   br label %copy
 plain:
-  %starts_i = icmp eq i8 %k, 105
-  br i1 %starts_i, label %int_type, label %copy
-int_type:
-  %tp = extractvalue %Tok %t, 0
-  %tn = call i32 @tok_size(%Tok %t)
-  %padded = call i32 @slice_starts_with(ptr %tp, i32 %tn, ptr @abi_padded_int)
-  %trim = icmp ne i32 %padded, 0
-  br i1 %trim, label %width, label %copy
-width:
-  %ip = call i32 @lml_buf_push_u8(ptr %buf, i8 105)
-  %ip_ok = icmp ne i32 %ip, 0
-  %w = getelementptr i8, ptr %tp, i32 1
-  %width_digits = insertvalue %Tok %t, ptr %w, 0
-  br i1 %ip_ok, label %decimal, label %fail
-decimal:
-  %decimal_tok = phi %Tok [ %t, %loop ], [ %width_digits, %width ]
-  %canonical = call %Tok @abi_decimal(%Tok %decimal_tok)
   br label %copy
 copy:
-  %piece = phi %Tok [ %layout, %resolve ], [ %t, %plain ], [ %t, %int_type ], [ %canonical, %decimal ], [ %convention, %map_cc ]
-  %consumed = phi %Tok [ %t, %resolve ], [ %t, %plain ], [ %t, %int_type ], [ %t, %decimal ], [ %digits, %map_cc ]
-  %ptr = extractvalue %Tok %piece, 0
-  %size = call i32 @tok_size(%Tok %piece)
-  %a = call i32 @lml_buf_push_bytes(ptr %buf, ptr %ptr, i32 %size)
-  %b = call i32 @lml_buf_push_u8(ptr %buf, i8 32)
-  %ok = and i32 %a, %b
-  %wrote = icmp ne i32 %ok, 0
+  %piece = phi %Tok [ %layout, %resolve ], [ %t, %plain ], [ %convention, %map_cc ]
+  %cursor = phi %Tok [ %t, %resolve ], [ %t, %plain ], [ %digits, %map_cc ]
+  %consumed = call %Tok @abi_append(ptr %buf, %Tok %piece, %Tok %cursor, ptr %limit)
+  %tag = extractvalue %Tok %consumed, 3
+  %wrote = icmp ugt i8 %tag, 1
   br i1 %wrote, label %advance, label %fail
 advance:
   %prev = phi %Tok [ %t, %attr ], [ %consumed, %copy ], [ %last, %argument ], [ %t, %flag ], [ %digits, %map_cc ]

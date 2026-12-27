@@ -99,6 +99,22 @@ class Analysis(unittest.TestCase):
                 self.dep.write_text('declare ' + right + '\n')
                 self.cli('lint', '--abi', status=status)
 
+    def test_abi_numbers_in_layouts(self):
+        self.app.write_text('%A = type { ptr addrspace(0), [04 x i032] }\n'
+                            'declare void @f(ptr byval(%A) align(8))\n')
+        for name, layout, status in [
+            ('%A', '{ ptr, [4 x i32] }', 0),
+            ('%B', '{ ptr, [4 x i32] }', 0),
+            ('%B', '{ ptr addrspace(1), [4 x i32] }', 1),
+            ('%A', '{ ptr, [4 x i16] }', 1),
+        ]:
+            with self.subTest(name=name, layout=layout):
+                self.dep.write_text(f'{name} = type {layout}\n'
+                                    f'declare void @f(ptr byval({name}) align 8)\n')
+                self.cli('lint', '--abi', status=status)
+        self.dep.write_text('declare void @f(ptr byval({ptr, [4 x i32]}) align 8)\n')
+        self.cli('lint', '--abi')
+
     def test_layout_index_growth_and_promotion(self):
         # Cache an offset after an opaque type, then promote it and grow both
         # the type buffer and the name table. Match aliases, not just names.
