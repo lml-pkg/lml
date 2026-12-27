@@ -20,7 +20,6 @@ declare i32 @lml_str_eq(ptr, ptr)
 
 ; cli/os_* imports
 declare i32 @cli_slist_push(ptr, ptr)
-declare i32 @cli_slist_contains(ptr, ptr, i32)
 declare void @cli_slist_init(ptr)
 declare void @cli_slist_free(ptr)
 declare i32 @cli_slist_push_unique(ptr, ptr, i32)
@@ -1440,9 +1439,15 @@ error:
 ; quoted digit strings. Only names, never arbitrary string data, are decoded.
 define internal %Tok @name_content(%Tok %t) nounwind memory(read) {
 entry:
+  %content = call %Tok @identifier_content(%Tok %t, i32 1)
+  ret %Tok %content
+}
+
+define internal %Tok @identifier_content(%Tok %t, i32 %sigil) nounwind memory(read) {
+entry:
   %a = extractvalue %Tok %t, 0
   %b = extractvalue %Tok %t, 1
-  %p = getelementptr i8, ptr %a, i32 1
+  %p = getelementptr i8, ptr %a, i32 %sigil
   %empty = icmp eq ptr %p, %b
   br i1 %empty, label %bad, label %check
 check:
@@ -3094,8 +3099,10 @@ entry:
 
 define internal i32 @extract_file(ptr %index, ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr %file, ptr %docs, i32 %mode) nounwind {
 entry:
+  %type_index = alloca %NameIndex, align 8
   %type_names = alloca %struct.LmlStrList, align 8
   %buf = alloca %struct.LmlByteBuf, align 8
+  store %NameIndex zeroinitializer, ptr %type_index
   call void @cli_slist_init(ptr %type_names)
   call void @lml_buf_init(ptr %buf)
   %limit = getelementptr i8, ptr %data, i32 %len
@@ -3103,16 +3110,23 @@ entry:
   %doc = icmp ne ptr %docs, null
   %abi = icmp eq i32 %mode, 1
   %duplicates = icmp eq i32 %mode, 2
+  br label %phase
+phase:
+  ; Only duplicate scanning needs a preliminary pass. Skip whole groups
+  ; while collecting file-local type names, including forward references.
+  %collect = phi i1 [ %duplicates, %entry ], [ false, %eof ]
   br label %loop
 loop:
-  %t = phi %Tok [ %first, %entry ], [ %next, %advance ]
+  %t = phi %Tok [ %first, %phase ], [ %next, %advance ]
   %k = extractvalue %Tok %t, 3
   %line = extractvalue %Tok %t, 2
   switch i8 %k, label %keyword [
-    i8 0, label %success
+    i8 0, label %eof
     i8 1, label %parse_error
     i8 37, label %type_test
   ]
+eof:
+  br i1 %collect, label %phase, label %success
 type_test:
   %eq = call %Tok @next(%Tok %t, ptr %limit)
   %assign_kind = extractvalue %Tok %eq, 3
@@ -3128,19 +3142,17 @@ type_rhs:
   %bad = icmp ult i8 %tag, 2
   br i1 %bad, label %parse_error, label %type_mode
 type_mode:
-  br i1 %duplicates, label %remember_type, label %emit_type
+  br i1 %duplicates, label %scan_type, label %emit_type
+scan_type:
+  br i1 %collect, label %remember_type, label %advance
 remember_type:
   ; Do not alpha-rename known aggregate type names as if they were locals.
-  call void @lml_buf_clear(ptr %buf)
-  %type_start = extractvalue %Tok %t, 0
-  %type_size = call i32 @tok_size(%Tok %t)
-  %copied_name = call i32 @lml_buf_push_bytes(ptr %buf, ptr %type_start, i32 %type_size)
-  %copied_type = icmp ne i32 %copied_name, 0
+  %copied_type = call i1 @dup_name(ptr %buf, %Tok %t, i1 false)
   br i1 %copied_type, label %save_type, label %fail
 save_type:
   %type_name = load ptr, ptr %buf
-  %saved_name = call i32 @cli_slist_push(ptr %type_names, ptr %type_name)
-  %saved_type = icmp ne i32 %saved_name, 0
+  %saved_name = call i32 @dup_intern(ptr %type_index, ptr %type_names, ptr %type_name, i32 1)
+  %saved_type = icmp sge i32 %saved_name, 0
   br i1 %saved_type, label %advance, label %fail
 emit_type:
   call void @lml_buf_clear(ptr %buf)
@@ -3170,14 +3182,16 @@ copy_done:
   %ok = icmp ne i32 %merged, 0
   br i1 %ok, label %advance, label %fail
 keyword:
+  br i1 %collect, label %skip, label %function_test
+function_test:
   %def = call i1 @tok_eq(%Tok %t, ptr @kw_define)
   %decl = call i1 @tok_eq(%Tok %t, ptr @kw_declare)
   %header = or i1 %def, %decl
   br i1 %header, label %linkage, label %skip
 linkage:
-  %prev = phi %Tok [ %t, %keyword ], [ %word, %linkage ]
-  %local_seen = phi i1 [ false, %keyword ], [ %private, %linkage ]
-  %hidden_seen = phi i1 [ false, %keyword ], [ %hidden, %linkage ]
+  %prev = phi %Tok [ %t, %function_test ], [ %word, %linkage ]
+  %local_seen = phi i1 [ false, %function_test ], [ %private, %linkage ]
+  %hidden_seen = phi i1 [ false, %function_test ], [ %hidden, %linkage ]
   %word = call %Tok @next(%Tok %prev, ptr %limit)
   %kind = call i32 @classify_def_kw(%Tok %word)
   %local = icmp eq i32 %kind, 2
@@ -3217,7 +3231,7 @@ balance:
 body_mode:
   br i1 %duplicates, label %fingerprint, label %visibility
 fingerprint:
-  %tracked = call i1 @track_body(ptr %seen, ptr %type_names, ptr %file, %Tok %name, %Tok %word, %Tok %close)
+  %tracked = call i1 @track_body(ptr %index, ptr %seen, ptr %type_index, ptr %type_names, ptr %file, %Tok %name, %Tok %word, %Tok %close)
   br i1 %tracked, label %advance, label %fail
 visibility:
   br i1 %private, label %advance, label %emit_fn
@@ -3250,20 +3264,23 @@ skip:
   %invalid = icmp eq i8 %invalid_kind, 1
   br i1 %invalid, label %parse_error, label %advance
 advance:
-  %final = phi %Tok [ %end, %skip ], [ %last, %copy_done ], [ %last, %save_type ], [ %rp, %external_decl ], [ %close, %fingerprint ], [ %tail, %compare_abi ], [ %close, %visibility ], [ %tail, %check_doc ], [ %tail, %document ]
+  %final = phi %Tok [ %end, %skip ], [ %last, %copy_done ], [ %last, %scan_type ], [ %last, %save_type ], [ %rp, %external_decl ], [ %close, %fingerprint ], [ %tail, %compare_abi ], [ %close, %visibility ], [ %tail, %check_doc ], [ %tail, %document ]
   %next = call %Tok @next(%Tok %final, ptr %limit)
   br label %loop
 parse_error:
   call i32 @emit_lint_msg(ptr %file, i32 %line, ptr @m_parse, i32 0)
   br label %fail
 fail:
-  call void @cli_slist_free(ptr %type_names)
-  call void @lml_buf_free(ptr %buf)
-  ret i32 0
+  br label %release
 success:
+  br label %release
+release:
+  %rc = phi i32 [ 0, %fail ], [ 1, %success ]
+  %type_slots = load ptr, ptr %type_index, align 8
+  call void @lml_free(ptr %type_slots)
   call void @cli_slist_free(ptr %type_names)
   call void @lml_buf_free(ptr %buf)
-  ret i32 1
+  ret i32 %rc
 }
 
 define dso_local i32 @cli_cmd_decls(ptr %src_list, ptr %out_file, i1 %doc) nounwind {
@@ -3821,46 +3838,267 @@ done:
   ret i1 %result
 }
 
-; Intern local identifiers in first-use order. Branch targets and label
-; definitions share the same namespace. Do not conflate constants or callees.
-define internal i32 @local_id(ptr %names, ptr %s) nounwind {
+; Duplicate scans have three lifetimes: body keys span the project, types
+; belong to a file, and local IDs restart for each function. The lists own
+; the strings. The slots store one-based list positions, never input pointers.
+declare i64 @cli_hash_cstr(ptr captures(address_is_null)) nounwind memory(read)
+
+define internal ptr @dup_slot(ptr %slots, i32 %cap, ptr %list, ptr %s) nounwind memory(read) {
 entry:
-  %lp = getelementptr %struct.LmlStrList, ptr %names, i32 0, i32 1
-  %n = load i32, ptr %lp
+  %hash = call i64 @cli_hash_cstr(ptr %s)
+  %first = trunc i64 %hash to i32
+  %mask = sub i32 %cap, 1
+  br label %probe
+probe:
+  %n = phi i32 [ %first, %entry ], [ %next, %compare ]
+  %bucket = and i32 %n, %mask
+  %slot = getelementptr i32, ptr %slots, i32 %bucket
+  %prior = load i32, ptr %slot, align 4
+  %empty = icmp eq i32 %prior, 0
+  br i1 %empty, label %done, label %compare
+compare:
+  %id = sub i32 %prior, 1
+  %other = call ptr @cli_slist_get(ptr %list, i32 %id)
+  %eq = call i32 @lml_str_eq(ptr %other, ptr %s)
+  %match = icmp ne i32 %eq, 0
+  %next = add i32 %bucket, 1
+  br i1 %match, label %done, label %probe
+done:
+  ret ptr %slot
+}
+
+; Return the first index of s or append it. Body keys have stride two
+; because the caller follows each new key with its printable location.
+define internal i32 @dup_intern(ptr %index, ptr %list, ptr %s, i32 %stride) nounwind {
+entry:
+  %np = getelementptr %struct.LmlStrList, ptr %list, i32 0, i32 1
+  %count = load i32, ptr %np, align 4
+  %cp = getelementptr %NameIndex, ptr %index, i32 0, i32 1
+  %cap = load i32, ptr %cp, align 4
+  %slots = load ptr, ptr %index, align 8
+  %half = lshr i32 %cap, 1
+  %threshold = mul i32 %half, %stride
+  %full = icmp uge i32 %count, %threshold
+  br i1 %full, label %grow, label %lookup
+grow:
+  %max = icmp uge i32 %cap, 1073741824
+  br i1 %max, label %fail, label %allocate
+allocate:
+  %twice = shl i32 %cap, 1
+  %first = icmp eq i32 %cap, 0
+  %new_cap = select i1 %first, i32 32, i32 %twice
+  %wide = zext i32 %new_cap to i64
+  %bytes = shl i64 %wide, 2
+  %table = call ptr @lml_alloc_zero(i64 %bytes)
+  %null = icmp eq ptr %table, null
+  br i1 %null, label %fail, label %loop
+loop:
+  %i = phi i32 [ 0, %allocate ], [ %next, %rehash ]
+  %end = icmp eq i32 %i, %count
+  br i1 %end, label %commit, label %rehash
+rehash:
+  %key = call ptr @cli_slist_get(ptr %list, i32 %i)
+  %dest = call ptr @dup_slot(ptr %table, i32 %new_cap, ptr %list, ptr %key)
+  %pos = add i32 %i, 1
+  store i32 %pos, ptr %dest, align 4
+  %next = add i32 %i, %stride
+  br label %loop
+commit:
+  call void @lml_free(ptr %slots)
+  store ptr %table, ptr %index, align 8
+  store i32 %new_cap, ptr %cp, align 4
+  br label %lookup
+lookup:
+  %base = phi ptr [ %slots, %entry ], [ %table, %commit ]
+  %size = phi i32 [ %cap, %entry ], [ %new_cap, %commit ]
+  %slot = call ptr @dup_slot(ptr %base, i32 %size, ptr %list, ptr %s)
+  %prior = load i32, ptr %slot, align 4
+  %empty = icmp eq i32 %prior, 0
+  br i1 %empty, label %append, label %hit
+hit:
+  %id = sub i32 %prior, 1
+  ret i32 %id
+append:
+  %pushed = call i32 @cli_slist_push(ptr %list, ptr %s)
+  %ok = icmp ne i32 %pushed, 0
+  br i1 %ok, label %save, label %fail
+save:
+  %encoded = add i32 %count, 1
+  store i32 %encoded, ptr %slot, align 4
+  ret i32 %count
+fail:
+  ret i32 -1
+}
+
+define internal i1 @dup_known(ptr %index, ptr %list, ptr %s) nounwind memory(read) {
+entry:
+  %table = load ptr, ptr %index, align 8
+  %empty = icmp eq ptr %table, null
+  br i1 %empty, label %no, label %check
+check:
+  %cp = getelementptr %NameIndex, ptr %index, i32 0, i32 1
+  %cap = load i32, ptr %cp, align 4
+  %slot = call ptr @dup_slot(ptr %table, i32 %cap, ptr %list, ptr %s)
+  %value = load i32, ptr %slot, align 4
+  %found = icmp ne i32 %value, 0
+  ret i1 %found
+no:
+  ret i1 false
+}
+
+@dup_after_operand = private unnamed_addr constant [129 x i8] c"ret\00br\00switch\00indirectbr\00invoke\00callbr\00resume\00catchswitch\00catchret\00cleanupret\00unreachable\00store\00fence\00call\00tail\00notail\00musttail\00\00"
+@dup_value_prefix = private unnamed_addr constant [93 x i8] c"void\00ptr\00half\00bfloat\00float\00double\00fp128\00x86_fp80\00ppc_fp128\00label\00token\00metadata\00from\00within\00\00"
+
+; Build one spelling for definitions and references. A label definition
+; lacks the % sigil. Keep numbered slots distinct from quoted digit names.
+define internal i1 @dup_name(ptr %buf, %Tok %t, i1 %label) nounwind {
+entry:
+  call void @lml_buf_clear(ptr %buf)
+  %skip = select i1 %label, i32 0, i32 1
+  %content = call %Tok @identifier_content(%Tok %t, i32 %skip)
+  %tag = extractvalue %Tok %content, 3
+  %marked = call i32 @lml_buf_push_u8(ptr %buf, i8 %tag)
+  %ok = icmp ne i32 %marked, 0
+  br i1 %ok, label %classify, label %fail
+classify:
+  %end = extractvalue %Tok %content, 1
+  %raw_end = extractvalue %Tok %t, 1
+  %quoted = icmp ne ptr %raw_end, %end
+  br i1 %quoted, label %unescape, label %plain
+plain:
+  %numeric = icmp eq i8 %tag, 35
+  br i1 %numeric, label %slot, label %copy
+slot:
+  %digits = call %Tok @abi_decimal(%Tok %content)
+  br label %copy
+copy:
+  %name = phi %Tok [ %content, %plain ], [ %digits, %slot ]
+  %data = extractvalue %Tok %name, 0
+  %size = call i32 @tok_size(%Tok %name)
+  %copied = call i32 @lml_buf_push_bytes(ptr %buf, ptr %data, i32 %size)
+  %ready = icmp ne i32 %copied, 0
+  ret i1 %ready
+unescape:
+  %first = extractvalue %Tok %content, 0
   br label %loop
 loop:
-  %i = phi i32 [ 0, %entry ], [ %inc, %check ]
-  %end = icmp eq i32 %i, %n
-  br i1 %end, label %add, label %check
-check:
-  %prior = call ptr @cli_slist_get(ptr %names, i32 %i)
-  %eq = call i32 @lml_str_eq(ptr %prior, ptr %s)
-  %hit = icmp ne i32 %eq, 0
-  %inc = add i32 %i, 1
-  br i1 %hit, label %found, label %loop
-found:
-  ret i32 %i
-add:
-  %pushed = call i32 @cli_slist_push(ptr %names, ptr %s)
-  %ok = icmp ne i32 %pushed, 0
-  %id = select i1 %ok, i32 %n, i32 -1
-  ret i32 %id
+  %p = phi ptr [ %first, %unescape ], [ %next, %append ]
+  %done = icmp uge ptr %p, %end
+  br i1 %done, label %success, label %read
+read:
+  %pair = call { i8, ptr } @decode(ptr %p, ptr %end)
+  %byte = extractvalue { i8, ptr } %pair, 0
+  %next = extractvalue { i8, ptr } %pair, 1
+  %nul = icmp eq i8 %byte, 0
+  br i1 %nul, label %fail, label %append
+append:
+  %written = call i32 @lml_buf_push_u8(ptr %buf, i8 %byte)
+  %more = icmp ne i32 %written, 0
+  br i1 %more, label %loop, label %fail
+success:
+  ret i1 true
+fail:
+  ret i1 false
+}
+
+; Local values and named types may share a spelling. Only test the
+; surrounding tokens when the file actually declared such a type.
+define internal i1 @dup_value_position(%Tok %prev, %Tok %after, ptr %limit) nounwind memory(read) {
+entry:
+  %next = extractvalue %Tok %after, 3
+  ; A result type can precede a direct or indirect callee. A value can
+  ; precede another % token when that token begins a new instruction.
+  switch i8 %next, label %context [
+    i8 61, label %yes
+    i8 64, label %no
+    i8 37, label %following
+  ]
+context:
+  %k = extractvalue %Tok %prev, 3
+  switch i8 %k, label %keyword [
+    i8 0, label %no
+    i8 34, label %yes
+    i8 37, label %yes
+    i8 41, label %yes
+    i8 62, label %yes
+    i8 91, label %first_incoming
+    i8 93, label %yes
+    i8 125, label %yes
+    i8 105, label %integer
+    i8 44, label %incoming
+  ]
+first_incoming:
+  ; Values and basic blocks in phi pairs are untyped. An array constant
+  ; instead has a typed element after its opening bracket.
+  %comma = icmp eq i8 %next, 44
+  ret i1 %comma
+incoming:
+  ; An untyped right operand ends at metadata or the next instruction.
+  ; A type after a comma can also begin a typed argument or struct member.
+  switch i8 %next, label %instruction [
+    i8 93, label %yes
+    i8 44, label %following
+  ]
+following:
+  %more = call %Tok @next(%Tok %after, ptr %limit)
+  %tag = extractvalue %Tok %more, 3
+  %assignment = icmp eq i8 %tag, 61
+  %metadata = icmp eq i8 %tag, 33
+  %end = or i1 %assignment, %metadata
+  ret i1 %end
+instruction:
+  %boundary = call i1 @tok_in(%Tok %after, ptr @dup_after_operand)
+  ret i1 %boundary
+integer:
+  %size = call i32 @tok_size(%Tok %prev)
+  %wide = icmp ugt i32 %size, 1
+  br i1 %wide, label %width, label %no
+width:
+  %p = extractvalue %Tok %prev, 0
+  %p1 = getelementptr i8, ptr %p, i32 1
+  %second = load i8, ptr %p1, align 1
+  %d = sub i8 %second, 48
+  %digit = icmp ult i8 %d, 10
+  br i1 %digit, label %yes, label %keyword
+keyword:
+  ; In an argument list the operand can directly follow "align N".
+  %n = sub i8 %k, 48
+  %number = icmp ult i8 %n, 10
+  %sep = icmp eq i8 %next, 44
+  %last = icmp eq i8 %next, 41
+  %arg = or i1 %sep, %last
+  %aligned = and i1 %number, %arg
+  br i1 %aligned, label %yes, label %prefix
+prefix:
+  %scalar = call i1 @tok_in(%Tok %prev, ptr @dup_value_prefix)
+  %flag = call i1 @tok_in(%Tok %prev, ptr @abi_flags)
+  %attr = call i1 @tok_in(%Tok %prev, ptr @abi_ignore)
+  %param = or i1 %flag, %attr
+  %value = or i1 %scalar, %param
+  ret i1 %value
+yes:
+  ret i1 true
+no:
+  ret i1 false
 }
 
 ; Entries in seen are pairs: complete token key and printable origin.
 ; Keys use length-prefixed raw tokens and a separate tag for local indices.
-define internal i1 @track_body(ptr %seen, ptr %type_names, ptr %file, %Tok %name, %Tok %word, %Tok %close) nounwind {
+define internal i1 @track_body(ptr %index, ptr %seen, ptr %type_index, ptr %type_names, ptr %file, %Tok %name, %Tok %word, %Tok %close) nounwind {
 entry:
   %key = alloca %struct.LmlByteBuf, align 8
   %tmp = alloca %struct.LmlByteBuf, align 8
+  %local_index = alloca %NameIndex, align 8
   %names = alloca %struct.LmlStrList, align 8
   call void @lml_buf_init(ptr %key)
   call void @lml_buf_init(ptr %tmp)
+  store %NameIndex zeroinitializer, ptr %local_index
   call void @cli_slist_init(ptr %names)
   %skip = extractvalue %Tok %name, 0
   %limit = extractvalue %Tok %close, 1
   br label %loop
 loop:
+  %prior_token = phi %Tok [ zeroinitializer, %entry ], [ %t, %step ]
   %t = phi %Tok [ %word, %entry ], [ %next, %step ]
   %k = extractvalue %Tok %t, 3
   %p = extractvalue %Tok %t, 0
@@ -3872,25 +4110,41 @@ process:
   br i1 %self, label %step, label %classify
 classify:
   %nk = extractvalue %Tok %next, 3
-  %label = icmp eq i8 %nk, 58
+  ; Attribute list entries such as memory(argmem: read) are not labels.
+  %pk = extractvalue %Tok %prior_token, 3
+  %first_item = icmp eq i8 %pk, 40
+  %next_item = icmp eq i8 %pk, 44
+  %item = or i1 %first_item, %next_item
+  %colon_follows = icmp eq i8 %nk, 58
+  %label = select i1 %item, i1 false, i1 %colon_follows
   %local = icmp eq i8 %k, 37
-  %rename = or i1 %label, %local
+  %global = icmp eq i8 %k, 64
+  %named_token = or i1 %local, %global
+  %normalize = or i1 %label, %named_token
   %size = call i32 @tok_size(%Tok %t)
-  br i1 %rename, label %intern, label %raw
+  br i1 %normalize, label %intern, label %raw
 intern:
-  call void @lml_buf_clear(ptr %tmp)
-  %full = call i32 @lml_buf_push_bytes(ptr %tmp, ptr %p, i32 %size)
-  %ready = icmp ne i32 %full, 0
-  br i1 %ready, label %type_check, label %fail
-type_check:
+  %ready = call i1 @dup_name(ptr %tmp, %Tok %t, i1 %label)
+  br i1 %ready, label %class, label %fail
+class:
   %spelling = load ptr, ptr %tmp
-  %known = call i32 @cli_slist_contains(ptr %type_names, ptr %spelling, i32 0)
-  %is_type = icmp ne i32 %known, 0
-  br i1 %is_type, label %raw, label %identifier
+  br i1 %label, label %identifier, label %reference
+reference:
+  br i1 %global, label %literal, label %type_check
+type_check:
+  %is_type = call i1 @dup_known(ptr %type_index, ptr %type_names, ptr %spelling)
+  br i1 %is_type, label %context, label %identifier
+context:
+  %value = call i1 @dup_value_position(%Tok %prior_token, %Tok %next, ptr %limit)
+  br i1 %value, label %identifier, label %literal
+literal:
+  ; Preserve type and callee identity, including their namespaces.
+  %marker = call i32 @lml_buf_push_u8(ptr %key, i8 %k)
+  %length = call i32 @buf_len(ptr %tmp)
+  %marked = icmp ne i32 %marker, 0
+  br i1 %marked, label %raw, label %fail
 identifier:
-  %offset = zext i1 %local to i32
-  %idstr = getelementptr i8, ptr %spelling, i32 %offset
-  %id = call i32 @local_id(ptr %names, ptr %idstr)
+  %id = call i32 @dup_intern(ptr %local_index, ptr %names, ptr %spelling, i32 1)
   %valid = icmp sge i32 %id, 0
   br i1 %valid, label %indexed, label %fail
 indexed:
@@ -3901,9 +4155,11 @@ indexed:
   %b = and i32 %a, %sep
   br label %written
 raw:
-  %count = call i32 @lml_buf_push_u32_dec(ptr %key, i32 %size)
+  %src = phi ptr [ %p, %classify ], [ %spelling, %literal ]
+  %n = phi i32 [ %size, %classify ], [ %length, %literal ]
+  %count = call i32 @lml_buf_push_u32_dec(ptr %key, i32 %n)
   %colon = call i32 @lml_buf_push_u8(ptr %key, i8 58)
-  %data = call i32 @lml_buf_push_bytes(ptr %key, ptr %p, i32 %size)
+  %data = call i32 @lml_buf_push_bytes(ptr %key, ptr %src, i32 %n)
   %c = and i32 %count, %colon
   %d = and i32 %c, %data
   br label %written
@@ -3933,15 +4189,12 @@ origin:
   %total = load i32, ptr %lp
   br i1 %made, label %search, label %fail
 search:
-  %i = phi i32 [ 0, %origin ], [ %inc, %compare ]
-  %stop = icmp eq i32 %i, %total
-  br i1 %stop, label %save, label %compare
-compare:
-  %other = call ptr @cli_slist_get(ptr %seen, i32 %i)
-  %same = call i32 @lml_str_eq(ptr %other, ptr %body)
-  %match = icmp ne i32 %same, 0
-  %inc = add i32 %i, 2
-  br i1 %match, label %report, label %search
+  %i = call i32 @dup_intern(ptr %index, ptr %seen, ptr %body, i32 2)
+  %failed = icmp slt i32 %i, 0
+  br i1 %failed, label %fail, label %check
+check:
+  %new = icmp eq i32 %i, %total
+  br i1 %new, label %save, label %report
 report:
   %idx = add i32 %i, 1
   %prev = call ptr @cli_slist_get(ptr %seen, i32 %idx)
@@ -3951,15 +4204,15 @@ report:
   call void @cli_out(ptr @m_nl)
   br label %cleanup
 save:
-  %saved = call i32 @cli_slist_push(ptr %seen, ptr %body)
   %named = call i32 @cli_slist_push(ptr %seen, ptr %text)
-  %both = and i32 %saved, %named
-  %ok = icmp ne i32 %both, 0
+  %ok = icmp ne i32 %named, 0
   br label %cleanup
 fail:
   br label %cleanup
 cleanup:
   %pass = phi i1 [ false, %fail ], [ true, %report ], [ %ok, %save ]
+  %local_slots = load ptr, ptr %local_index, align 8
+  call void @lml_free(ptr %local_slots)
   call void @cli_slist_free(ptr %names)
   call void @lml_buf_free(ptr %key)
   call void @lml_buf_free(ptr %tmp)

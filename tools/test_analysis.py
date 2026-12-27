@@ -228,6 +228,115 @@ define void @g(ptr %p) { store %B zeroinitializer, ptr %p ret void }
 """)
         self.assertNotIn('duplicate body', self.cli('lint', '--duplicates'))
 
+    def test_duplicate_spelling(self):
+        self.app.write_text(r"""
+define i32 @first(i32 %"arg") {
+entry:
+  br label %"b\62"
+bb:
+  %"su\6d" = add i32 %arg, 1
+  ret i32 %sum
+}
+define i32 @second(i32 %n) {
+"start":
+  br label %done
+done:
+  %x = add i32 %n, 1
+  ret i32 %x
+}
+define i32 @left(i32 %0, i32 %"0") { ret i32 %0 }
+define i32 @right(i32 %0, i32 %"0") { ret i32 %"0" }
+""")
+        output = self.cli('lint', '--duplicates')
+        self.assertEqual(output.count('duplicate body'), 1, output)
+        self.assertIn('@first', output)
+        self.assertIn('@second', output)
+
+    def test_duplicate_type_namespace(self):
+        self.app.write_text(r"""
+%A = type { i32 }
+%B = type { i64 }
+define i32 @shadow(i32 %A) { ret i32 %A }
+define i32 @plain(i32 %val) { ret i32 %val }
+define void @putA(ptr %p) { store %"A" zeroinitializer, ptr %p ret void }
+define void @putB(ptr %p) { store %"B" zeroinitializer, ptr %p ret void }
+define void @alsoA(ptr %q) { store %A zeroinitializer, ptr %q ret void }
+define ptr @aligned(ptr byval(%A) align 4 %A) { ret ptr %A }
+define ptr @copy(ptr byval(%"A") align 4 %v) { ret ptr %v }
+define void @indirect(ptr %B) { call void %B() ret void }
+define void @other(ptr %cb) { call void %cb() ret void }
+""")
+        output = self.cli('lint', '--duplicates')
+        self.assertEqual(output.count('duplicate body'), 4, output)
+        for f in ('shadow', 'plain', 'putA', 'alsoA', 'aligned', 'copy', 'indirect', 'other'):
+            self.assertIn('@' + f, output)
+        self.assertNotIn('@putB', output)
+
+    def test_duplicate_result_types_and_attributes(self):
+        self.app.write_text("""
+define %A @earlyA() { unreachable }
+define %B @earlyB() { unreachable }
+%A = type { i32 }
+%B = type { i64 }
+define ccc %A @laterA() { unreachable }
+define ccc %B @laterB() { unreachable }
+define void @useA(ptr %p) { %x = call ccc %A %p() ret void }
+define void @useB(ptr %q) { %y = call ccc %B %q() ret void }
+define void @readArg() memory(argmem: read) { ret void }
+define void @readOther() memory(inaccessiblemem: read) { ret void }
+""")
+        self.assertNotIn('duplicate body', self.cli('lint', '--duplicates'))
+
+    def test_duplicate_operands_and_calls(self):
+        self.app.write_text(r'''
+%T = type { i32 }
+declare i32 @get(i32)
+declare i32 @other(i32)
+define i32 @one(i32 %T) {
+  %x = add i32 1, %T
+  %y = call i32 @"g\65t"(i32 %x)
+  %r = sub i32 %y, %T
+  ret i32 %r
+}
+define i32 @two(i32 %v) {
+  %a = add i32 1, %v
+  %b = call i32 @get(i32 %a)
+  %c = sub i32 %b, %v
+  ret i32 %c
+}
+define i32 @three(i32 %v) {
+  %a = add i32 1, %v
+  %b = call i32 @other(i32 %a)
+  %c = sub i32 %b, %v
+  ret i32 %c
+}
+''')
+        output = self.cli('lint', '--duplicates')
+        self.assertEqual(output.count('duplicate body'), 1, output)
+        self.assertIn('@one', output)
+        self.assertIn('@two', output)
+        self.assertNotIn('@three', output)
+
+    def test_duplicate_growth_and_first_location(self):
+        # Exercise both indexes beyond their first table and reuse a body
+        # from a different input file after the read buffer has changed.
+        def chain(name, var, add):
+            code = [f'define i32 @{name}(i32 %{var}0) {{']
+            code += [f'  %{var}{i+1} = add i32 %{var}{i}, {add}' for i in range(90)]
+            return '\n'.join([*code, f'  ret i32 %{var}90', '}', ''])
+
+        self.dep.write_text(chain('base', 'a', 1) + ''.join(
+            f'define i32 @f{i}(i32 %x) {{ ret i32 {i} }}\n' for i in range(180)))
+        self.app.write_text(chain('same', 'b', 1) + chain('other', 'a', 2)
+                           + chain('again', 'r', 1))
+        output = self.cli('lint', '--duplicates')
+        reports = [line for line in output.splitlines() if 'duplicate body' in line]
+        self.assertEqual(len(reports), 2, output)
+        self.assertIn('@same', reports[0])
+        self.assertIn('@again', reports[1])
+        for line in reports:
+            self.assertIn('lib.ll:1 @base', line)
+
     def test_sync(self):
         canonical = b'%Pair = type { i32, i64 }'
         (self.root / 'lml.shared.ll').write_bytes(canonical)
