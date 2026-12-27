@@ -69,3 +69,29 @@ without all three symbols, then link without an explicit reference to any
 of them. Maps are checked for x64 and arm64 ELF and COFF, full and local thin
 LTO. This part is a link test, not execution on foreign hosts. No distributed
 ThinLTO or Mach-O archive support is assumed.
+
+## Optional Linux x86-64 perf build
+
+For a trusted local Zero-CRT project, run these from the project directory
+(important for relative `.incbin` paths). Use the same LLVM 23 toolchain,
+including `llvm-config`, its development headers and libraries, `clang++`,
+`ld.lld` and `llvm-readelf`, and Python 3.10+. This is a host utility, not a
+compiler dependency, new CLI flag, sample profile or PGO training step.
+
+```sh
+lml build --opt O3 --lto full --rebuild -o build/control/app
+python3 /path/to/lml/tools/unwind.py build/control/app
+# new executable: build/control/unwind/app
+```
+
+Use the fresh executable in place; do not copy it, edit the cache or run a
+concurrent build. The tool consumes its trusted local v2 link stamp (not an
+integrity check), with no external libraries, no CPU override or `native` /
+`x86-64-v3`. It rewrites private copies of the ordered application and
+library bitcode with asynchronous `uwtable`, keeping the originals and
+stamps intact. LLD retains symbols and separates code pages to avoid
+ambiguous mappings for perf/libdw. No frame pointers or debug lines are
+forced. Inline assembly, naked functions, startup and thread stack switches
+may terminate a chain; inlined calls do not have separate physical frames.
+Do not use the relink for timing. Run `python3 tools/test_unwind.py` from
+the compiler checkout after bootstrap to test the diagnostic path.

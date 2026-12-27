@@ -194,7 +194,7 @@ jobs:
           fi
           echo "$HOME/.local/llvm-23/bin" >> "$GITHUB_PATH"
           sudo apt-get update
-          sudo apt-get install -y qemu-user
+          sudo apt-get install -y qemu-user libxml2-dev libzstd-dev zlib1g-dev
 
       - name: Check LLVM 23 toolchain
         run: |
@@ -220,6 +220,9 @@ jobs:
 
       - name: Check implicit memory libcalls (full and thin LTO)
         run: python3 tools/test_libcalls.py
+
+      - name: Check isolated perf unwind links (no kernel permissions needed)
+        run: python3 tools/test_unwind.py
 
       - name: Run zero-libc CLI unit tests (Oz & O2)
         run: |
