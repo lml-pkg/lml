@@ -1,6 +1,7 @@
 """Black-box tests for native cross-module analysis and shared declarations."""
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess
 import tempfile
@@ -49,6 +50,60 @@ class Analysis(unittest.TestCase):
         self.assertIn('@make', self.cli('decls'))  # old dep-only output still works
         self.cli('lint', '--abi', '-o', 'bad.ll', status=1)
         self.assertFalse((self.root / 'bad.ll').exists())
+
+    def test_extern_weak_and_index_growth(self):
+        # Exercise a resize, alternate spelling, and a real ABI difference.
+        many = ''.join(f'declare i32 @fn{i}(i32)\n' for i in range(1200))
+        alias = r'declare extern_weak i32 @"m\61ke"(ptr, i32)' + '\n'
+        self.app.write_text(many + alias)
+        self.cli('lint', '--abi')
+        self.app.write_text(many + alias.replace('ptr, i32', 'ptr, i32 zeroext'))
+        self.assertIn('lib.ll', self.cli('lint', '--abi', status=1))
+
+    def test_library_analysis(self):
+        self.manifest['testSources'] = self.manifest.pop('sources')
+        self.manifest['devDependencies'] = self.manifest.pop('dependencies')
+        (self.root / 'lml.json').write_text(json.dumps(self.manifest))
+        self.app.write_text('declare i64 @make(ptr, i32)\n')
+        self.assertIn('@make', self.cli('lint', '--abi', '--dev', status=1))
+        self.app.write_text('declare extern_weak i32 @make(ptr, i32)\n')
+        self.cli('lint', '--abi', '--dev')
+        self.cli('lint', '--duplicates', '--dev')
+        # A real implicit application tree still takes precedence.
+        (self.root / 'src').mkdir()
+        (self.root / 'src' / 'main.ll').write_text('declare i32 @make(i32)\n')
+        self.assertIn('main.ll', self.cli('lint', '--abi', '--dev', status=1))
+
+    @unittest.skipUnless(platform.system() == 'Linux' and platform.machine() == 'x86_64',
+                         'fixture uses the Linux x86-64 exit syscall')
+    def test_external_assembler_inputs(self):
+        self.manifest['targets'] = {'linux': {'entry': '_start', 'out': 'probe'}}
+        self.manifest.pop('dependencies')
+        (self.root / 'lml.json').write_text(json.dumps(self.manifest))
+        src = r"""module asm ".pushsection .rodata"
+module asm ".globl blob"
+module asm "blob:"
+module asm ".incbin \22asset.bin\22"
+module asm ".popsection"
+@blob = external global i8
+define void @_start() nounwind alignstack(16) {
+  %a = load volatile i8, ptr @blob
+  %r = zext i8 %a to i64
+  call void asm sideeffect "syscall", "{rax},{rdi},~{rcx},~{r11},~{memory}"(i64 60, i64 %r)
+  unreachable
+}
+"""
+        for lto in ('full', 'thin'):
+            for directive in ('.incbin', r'\2Eincbin', '.include'):
+                with self.subTest(lto=lto, directive=directive):
+                    self.app.write_text(src.replace('.incbin', directive))
+                    for value, args in [(7, []), (9, []), (11, ['--rebuild'])]:
+                        data = (f'.byte {value}\n'.encode() if directive == '.include'
+                                else bytes([value]))
+                        (self.root / 'asset.bin').write_bytes(data)
+                        self.cli('build', '--opt', 'O3', '--lto', lto, *args)
+                        result = subprocess.run([self.root / 'probe'], timeout=10)
+                        self.assertEqual(result.returncode, value)
 
     def test_layout_and_alias(self):
         self.dep.write_text('%Pair = type { i32, i64 }\ndefine void @use(%Pair %x) { ret void }\n')

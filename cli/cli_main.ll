@@ -1298,7 +1298,16 @@ ret0:
 
 ; Append a fixed-width digest of the bytes actually read. A missing input
 ; or allocation failure must never produce a usable partial cache key.
+declare hidden i1 @cli_asm_reads_files(ptr, i32) nounwind memory(read)
+
 define internal i32 @append_file_hash(ptr %buf, ptr %path) nounwind {
+entry:
+  %ok = call i32 @append_hash_checked(ptr %buf, ptr %path, ptr null)
+  ret i32 %ok
+}
+
+; Inspect the exact source bytes we hash, without a second file read.
+define internal i32 @append_hash_checked(ptr %buf, ptr %path, ptr %external) nounwind {
 entry:
   %bytes = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %bytes)
@@ -1309,11 +1318,18 @@ hash:
   %data = load ptr, ptr %bytes
   %lp = getelementptr %struct.LmlByteBuf, ptr %bytes, i64 0, i32 1
   %len = load i32, ptr %lp
+  %source = icmp ne ptr %external, null
+  br i1 %source, label %inspect, label %digest
+inspect:
+  %reads = call i1 @cli_asm_reads_files(ptr %data, i32 %len)
+  store i1 %reads, ptr %external
+  br label %digest
+digest:
   %h = call i64 @cli_hash64(ptr %data, i32 %len)
   %push = call i32 @lml_buf_push_u64_hex16(ptr %buf, i64 %h)
   br label %cleanup
 cleanup:
-  %result = phi i32 [ 0, %entry ], [ %push, %hash ]
+  %result = phi i32 [ 0, %entry ], [ %push, %digest ]
   call void @lml_buf_free(ptr %bytes)
   ret i32 %result
 }
@@ -1679,8 +1695,9 @@ fail:
 
 ; Compiles .ll sources into content-keyed .bc (or .o for O0) objects (parallel on Linux when jobs > 1).
 ; Sets *out_recompiled to number of sources that required compilation. Returns 1 on success, 0 on failure.
-define internal i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %target_triple, ptr %target_arch, ptr %srcs, ptr %obj_dir, i32 %mode, ptr %cpu_opt, i32 %lto_thin, ptr %profile_path, i32 %jobs, i32 %rebuild, ptr %out_bcs, ptr %out_recompiled) nounwind {
+define internal i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %target_triple, ptr %target_arch, ptr %srcs, ptr %obj_dir, i32 %mode, ptr %cpu_opt, i32 %lto_thin, ptr %profile_path, i32 %jobs, i32 %rebuild, ptr %out_bcs, ptr %out_recompiled, ptr %bypass_cache) nounwind {
 entry:
+  %external = alloca i1, align 1
   %stem = alloca [128 x i8], align 1
   %san = alloca [64 x i8], align 1
   %rel_bc = alloca [256 x i8], align 1
@@ -1697,6 +1714,8 @@ entry:
   %slot_idx = alloca [64 x i32], align 4
   %ec = alloca i32, align 4
 
+  %forced = icmp ne i32 %rebuild, 0
+  store i1 %forced, ptr %bypass_cache
   %has_rc = icmp ne ptr %out_recompiled, null
   br i1 %has_rc, label %z_rc, label %prep
 z_rc:
@@ -1768,7 +1787,7 @@ scan_loop:
   %k6 = call i32 @stamp_push_line(ptr %key_buf, ptr %profile_path)
   %k7 = call i32 @stamp_push_line(ptr %key_buf, ptr %profile_data)
   %k8 = call i32 @stamp_push_line(ptr %key_buf, ptr %clang_ver)
-  %k9 = call i32 @append_file_hash(ptr %key_buf, ptr %src)
+  %k9 = call i32 @append_hash_checked(ptr %key_buf, ptr %src, ptr %external)
   %ok_k1 = and i32 %k0, %k1
   %ok_k2 = and i32 %ok_k1, %k2
   %ok_k3 = and i32 %ok_k2, %k3
@@ -1814,7 +1833,13 @@ push_bc:
   %check4 = icmp ne i32 %ps, 0
   br i1 %check4, label %push_bc_ok4, label %fail_scan
 push_bc_ok4:
-  %force = icmp ne i32 %rebuild, 0
+  ; Only this object needs to be recompiled. Thin LTO caches at link
+  ; time are per invocation and do not account for assembler inputs.
+  %uncached = load i1, ptr %external
+  %previous = load i1, ptr %bypass_cache
+  %bypass = or i1 %previous, %uncached
+  store i1 %bypass, ptr %bypass_cache
+  %force = or i1 %forced, %uncached
   br i1 %force, label %queue_cc, label %chk_mtime
 chk_mtime:
   %tm_src = call i64 @cli_file_mtime(ptr %src)
@@ -2475,6 +2500,8 @@ entry:
   %is_rel = icmp ne i32 %opt_mode, 1
   %thin_req = icmp ne i32 %lto_thin, 0
   %is_thin = and i1 %is_rel, %thin_req
+  %cache_enabled = icmp ne ptr %thin_cache_dir, null
+  %cache_thin = and i1 %is_thin, %cache_enabled
   %is_l = icmp eq i32 %os_kind, 1
   %is_m = icmp eq i32 %os_kind, 2
   br i1 %is_m, label %mac_pre_lto, label %push_linker_exe
@@ -2644,7 +2671,7 @@ elf_lto_extra:
   %check10 = icmp ne i32 %ok_arg4, 0
   br i1 %check10, label %elf_lto_extra_ok10, label %args_fail
 elf_lto_extra_ok10:
-  br i1 %is_thin, label %elf_add_tcache, label %elf_tail
+  br i1 %cache_thin, label %elf_add_tcache, label %elf_tail
 elf_add_tcache:
   %arg5 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_thin_cache, ptr %thin_cache_dir)
   %check11 = icmp ne i32 %arg5, 0
@@ -2722,7 +2749,7 @@ elf_cl_lld_opts:
   %check18 = icmp ne i32 %ecf_icf, 0
   br i1 %check18, label %elf_cl_lld_opts_ok18, label %args_fail
 elf_cl_lld_opts_ok18:
-  br i1 %is_thin, label %elf_cl_lld_tcache, label %elf_cl_chk_dyn
+  br i1 %cache_thin, label %elf_cl_lld_tcache, label %elf_cl_chk_dyn
 elf_cl_lld_tcache:
   %xl = call i32 @cli_slist_push(ptr %argv, ptr @av_xlinker)
   %arg8 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_thin_cache, ptr %thin_cache_dir)
@@ -2909,7 +2936,7 @@ win_lto_extra:
   %check41 = icmp ne i32 %arg11, 0
   br i1 %check41, label %win_lto_extra_ok41, label %args_fail
 win_lto_extra_ok41:
-  br i1 %is_thin, label %win_add_tcache, label %win_chk_cpu
+  br i1 %cache_thin, label %win_add_tcache, label %win_chk_cpu
 win_add_tcache:
   %arg12 = call i32 @push_prefixed_arg(ptr %argv, ptr @av_w_ltocache, ptr %thin_cache_dir)
   %check42 = icmp ne i32 %arg12, 0
@@ -3211,6 +3238,7 @@ entry:
   %stamp_path = alloca [1088 x i8], align 1
   %stamp_buf = alloca %struct.LmlByteBuf, align 8
   %recompiled_v = alloca i32, align 4
+  %bypass_cache = alloca i1, align 1
   %clang_exe = alloca [512 x i8], align 1
   %clang_ver = alloca [256 x i8], align 1
   %lld_exe = alloca [512 x i8], align 1
@@ -3712,7 +3740,7 @@ mk_tcache_d:
   %cache_ok = icmp ne i32 %mktc, 0
   br i1 %cache_ok, label %exec_cc, label %path_error
 exec_cc:
-  %cc_ok = call i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %tgt_triple, ptr %tgt_arch, ptr %all_srcs, ptr %obj_dir, i32 %eff_mode, ptr %eff_cpu_s, i32 %eff_lto_thin, ptr %eff_prof, i32 %eff_jobs, i32 %is_reb, ptr %bcs, ptr %recompiled_v)
+  %cc_ok = call i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %tgt_triple, ptr %tgt_arch, ptr %all_srcs, ptr %obj_dir, i32 %eff_mode, ptr %eff_cpu_s, i32 %eff_lto_thin, ptr %eff_prof, i32 %eff_jobs, i32 %is_reb, ptr %bcs, ptr %recompiled_v, ptr %bypass_cache)
   %cc_good = icmp ne i32 %cc_ok, 0
   br i1 %cc_good, label %prep_link, label %fail_all
 
@@ -3773,7 +3801,9 @@ link_stage:
   call void @cli_out(ptr @m_link_pfx)
   call void @cli_out(ptr %out_path)
   call void @cli_out(ptr @m_nl)
-  %lk_ok = call i32 @link_binary(ptr %use_lnk, ptr %tgt_triple, ptr %tgt_arch, ptr %sdk_lib, ptr %bcs, ptr %use_res, ptr %rlibs, ptr %tmp_out, i32 %os_k, i32 %is_w, ptr %use_ent, i32 %eff_mode, ptr %eff_cpu_s, i32 %elf_mode, i32 %eff_lto_thin, ptr %thin_cache_dir, ptr %eff_prof)
+  %bypass = load i1, ptr %bypass_cache
+  %cache_path = select i1 %bypass, ptr null, ptr %thin_cache_dir
+  %lk_ok = call i32 @link_binary(ptr %use_lnk, ptr %tgt_triple, ptr %tgt_arch, ptr %sdk_lib, ptr %bcs, ptr %use_res, ptr %rlibs, ptr %tmp_out, i32 %os_k, i32 %is_w, ptr %use_ent, i32 %eff_mode, ptr %eff_cpu_s, i32 %elf_mode, i32 %eff_lto_thin, ptr %cache_path, ptr %eff_prof)
   %lk_good = icmp ne i32 %lk_ok, 0
   br i1 %lk_good, label %chk_crt, label %fail_all
 
@@ -3940,6 +3970,7 @@ entry:
   %eff_prof = alloca [1024 x i8], align 1
   %thin_cache_dir = alloca [1024 x i8], align 1
   %recompiled_v = alloca i32, align 4
+  %bypass_cache = alloca i1, align 1
   %clang_exe = alloca [512 x i8], align 1
   %clang_ver = alloca [256 x i8], align 1
   %lld_exe = alloca [512 x i8], align 1
@@ -4383,7 +4414,7 @@ mk_ttcache_d:
   %cache_ok = icmp ne i32 %tmktc, 0
   br i1 %cache_ok, label %exec_cc_t, label %path_error
 exec_cc_t:
-  %cc_ok = call i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %ht, ptr %ha, ptr %all_srcs, ptr %tobj_dir, i32 %eff_mode, ptr %eff_cpu_s, i32 %eff_lto_thin, ptr %eff_prof, i32 %eff_jobs, i32 %is_reb, ptr %bcs, ptr %recompiled_v)
+  %cc_ok = call i32 @compile_sources(ptr %clang_exe, ptr %clang_ver, ptr %ht, ptr %ha, ptr %all_srcs, ptr %tobj_dir, i32 %eff_mode, ptr %eff_cpu_s, i32 %eff_lto_thin, ptr %eff_prof, i32 %eff_jobs, i32 %is_reb, ptr %bcs, ptr %recompiled_v, ptr %bypass_cache)
   %cc_g = icmp ne i32 %cc_ok, 0
   br i1 %cc_g, label %do_lk_test, label %fail_all
 
@@ -4416,7 +4447,9 @@ do_lk_test:
 
   %skip_crt = or i1 %tdyn_a, %tis_lin_dyn
   store i1 true, ptr %linking
-  %lk_ok = call i32 @link_binary(ptr %tuse_lnk, ptr %ht, ptr %ha, ptr %sdk_lib, ptr %bcs, ptr %tuse_res, ptr %rlibs, ptr %texe, i32 %os_k, i32 0, ptr %tent, i32 %eff_mode, ptr %eff_cpu_s, i32 %telf_mode, i32 %eff_lto_thin, ptr %thin_cache_dir, ptr %eff_prof)
+  %bypass = load i1, ptr %bypass_cache
+  %cache_path = select i1 %bypass, ptr null, ptr %thin_cache_dir
+  %lk_ok = call i32 @link_binary(ptr %tuse_lnk, ptr %ht, ptr %ha, ptr %sdk_lib, ptr %bcs, ptr %tuse_res, ptr %rlibs, ptr %texe, i32 %os_k, i32 0, ptr %tent, i32 %eff_mode, ptr %eff_cpu_s, i32 %telf_mode, i32 %eff_lto_thin, ptr %cache_path, ptr %eff_prof)
   %lk_g = icmp ne i32 %lk_ok, 0
   br i1 %lk_g, label %verify_test, label %fail_all
 verify_test:
@@ -4559,7 +4592,23 @@ publish:
   br label %release
 collect:
   ; Resolver owns rsrcs. Append copies of the project's target-selected sources.
-  %own = getelementptr %struct.LmlManifest, ptr %m, i32 0, i32 8
+  ; A library with no application tree can still have a complete set of
+  ; target-specific test sources. Do not mask a real src/ in an app.
+  %app = getelementptr %struct.LmlManifest, ptr %m, i32 0, i32 8
+  %tests = getelementptr %struct.LmlManifest, ptr %m, i32 0, i32 9
+  %app_len = getelementptr %struct.LmlStrList, ptr %app, i32 0, i32 1
+  %napp = load i32, ptr %app_len
+  %implicit = icmp eq i32 %napp, 0
+  %dev = icmp ne i32 %inc_dev, 0
+  %fallback = and i1 %dev, %implicit
+  br i1 %fallback, label %check_src, label %choose
+check_src:
+  %kind = call i32 @cli_path_kind_nofollow(ptr @s_src_dir)
+  %missing = icmp eq i32 %kind, 0
+  %lib = select i1 %missing, ptr %tests, ptr %app
+  br label %choose
+choose:
+  %own = phi ptr [ %app, %collect ], [ %lib, %check_src ]
   %lp = getelementptr %struct.LmlStrList, ptr %own, i32 0, i32 1
   %size = load i32, ptr %lp
   %empty = icmp eq i32 %size, 0
@@ -4569,7 +4618,7 @@ scan:
   %scanned = icmp ne i32 %found, 0
   br i1 %scanned, label %inspect, label %failure
 append:
-  %idx = phi i32 [ 0, %collect ], [ %next, %more ]
+  %idx = phi i32 [ 0, %choose ], [ %next, %more ]
   %name = call ptr @cli_slist_get(ptr %own, i32 %idx)
   %ok = call i32 @cli_slist_push_unique(ptr %rsrcs, ptr %name, i32 0)
   %copied = icmp ne i32 %ok, 0

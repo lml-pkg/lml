@@ -70,6 +70,7 @@ declare i32 @cli_dir_exists(ptr)
 @kw_dso_local = private unnamed_addr constant [10 x i8] c"dso_local\00", align 1
 @kw_dso_pre = private unnamed_addr constant [16 x i8] c"dso_preemptable\00", align 1
 @kw_external = private unnamed_addr constant [9 x i8] c"external\00", align 1
+@kw_extern_weak = private unnamed_addr constant [12 x i8] c"extern_weak\00", align 1
 @kw_weak = private unnamed_addr constant [5 x i8] c"weak\00", align 1
 @kw_weak_odr = private unnamed_addr constant [9 x i8] c"weak_odr\00", align 1
 @kw_linkonce = private unnamed_addr constant [9 x i8] c"linkonce\00", align 1
@@ -1501,6 +1502,66 @@ done:
   ret { i8, ptr } %y
 }
 
+; Assembler file reads bypass the object and link caches. Match even
+; LLVM-escaped directives. False positives (e.g. in comments) cost a rebuild
+; but never require opening or interpreting assembler paths in the CLI.
+@incbin_suffix = private constant [6 x i8] c"incbin"
+@include_suffix = private constant [7 x i8] c"include"
+
+define internal i1 @asm_suffix(ptr %start, ptr %limit, ptr %suffix, i32 %n) nounwind memory(read) {
+entry:
+  br label %loop
+loop:
+  %p = phi ptr [ %start, %entry ], [ %next, %advance ]
+  %i = phi i32 [ 0, %entry ], [ %j, %advance ]
+  %end = icmp uge ptr %p, %limit
+  br i1 %end, label %no, label %compare
+compare:
+  %pair = call { i8, ptr } @decode(ptr %p, ptr %limit)
+  %c = extractvalue { i8, ptr } %pair, 0
+  %next = extractvalue { i8, ptr } %pair, 1
+  %lower = or i8 %c, 32
+  %q = getelementptr i8, ptr %suffix, i32 %i
+  %expected = load i8, ptr %q
+  %match = icmp eq i8 %lower, %expected
+  br i1 %match, label %advance, label %no
+advance:
+  %j = add i32 %i, 1
+  %done = icmp eq i32 %j, %n
+  br i1 %done, label %yes, label %loop
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+
+define hidden i1 @cli_asm_reads_files(ptr %data, i32 %len) nounwind memory(read) {
+entry:
+  %limit = getelementptr i8, ptr %data, i32 %len
+  br label %loop
+loop:
+  %p = phi ptr [ %data, %entry ], [ %next, %advance ]
+  %end = icmp uge ptr %p, %limit
+  br i1 %end, label %no, label %read
+read:
+  %pair = call { i8, ptr } @decode(ptr %p, ptr %limit)
+  %c = extractvalue { i8, ptr } %pair, 0
+  %next = extractvalue { i8, ptr } %pair, 1
+  %dot = icmp eq i8 %c, 46
+  br i1 %dot, label %check, label %advance
+check:
+  %bin = call i1 @asm_suffix(ptr %next, ptr %limit, ptr @incbin_suffix, i32 6)
+  %inc = call i1 @asm_suffix(ptr %next, ptr %limit, ptr @include_suffix, i32 7)
+  %found = or i1 %bin, %inc
+  br i1 %found, label %yes, label %advance
+advance:
+  br label %loop
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+
 ; Recognize the floating-point overload suffix, optionally preceded by a
 ; fixed or scalable vector width. Bound only this suffix, never a symbol.
 define internal i1 @float_overload(ptr %p, ptr %end) nounwind memory(read) {
@@ -2349,32 +2410,143 @@ entry:
 ; functions with only hidden definitions so far). The two
 ; output buffers own the corresponding definitions, so no input pointer
 ; survives a file read. Newer concrete records supersede opaque ones.
-define internal ptr @lookup_name(ptr %seen, %Tok %name) nounwind {
+%NameIndex = type { ptr, i32 }
+%NameSlot = type { ptr, i32, i32 } ; owned record, raw token length, decoded hash
+
+declare ptr @lml_alloc_zero(i64)
+declare void @lml_free(ptr)
+
+; Match same_token: alternate quoted spellings must probe the same bucket.
+; Slots refer to the string list's owned copies, never the input file buffer.
+define internal i32 @name_hash(%Tok %name) nounwind memory(read) {
 entry:
-  %np = getelementptr %struct.LmlStrList, ptr %seen, i32 0, i32 1
-  %count = load i32, ptr %np, align 4
+  %content = call %Tok @name_content(%Tok %name)
+  %start = extractvalue %Tok %content, 0
+  %end = extractvalue %Tok %content, 1
+  %kind = extractvalue %Tok %name, 3
+  %seed = zext i8 %kind to i32
   br label %loop
 loop:
-  %n = phi i32 [ %count, %entry ], [ %i, %read ]
-  %end = icmp eq i32 %n, 0
-  br i1 %end, label %none, label %read
+  %p = phi ptr [ %start, %entry ], [ %next, %step ]
+  %h = phi i32 [ %seed, %entry ], [ %v, %step ]
+  %done = icmp uge ptr %p, %end
+  br i1 %done, label %finish, label %step
+step:
+  %byte = call { i8, ptr } @decode(ptr %p, ptr %end)
+  %c = extractvalue { i8, ptr } %byte, 0
+  %next = extractvalue { i8, ptr } %byte, 1
+  %u = zext i8 %c to i32
+  %mix = xor i32 %h, %u
+  %v = mul i32 %mix, 16777619
+  br label %loop
+finish:
+  ret i32 %h
+}
+
+; Open addressing: return the matching slot or an empty slot for insertion.
+; A hash match alone is never sufficient to merge declarations.
+define internal ptr @name_slot(ptr %slots, i32 %capacity, %Tok %name, i32 %hash) nounwind memory(read) {
+entry:
+  %mask = sub i32 %capacity, 1
+  br label %probe
+probe:
+  %n = phi i32 [ %hash, %entry ], [ %next, %advance ]
+  %i = and i32 %n, %mask
+  %slot = getelementptr %NameSlot, ptr %slots, i32 %i
+  %key = load ptr, ptr %slot
+  %free = icmp eq ptr %key, null
+  br i1 %free, label %found, label %filter
+filter:
+  %hp = getelementptr %NameSlot, ptr %slot, i32 0, i32 2
+  %prior = load i32, ptr %hp
+  %match = icmp eq i32 %hash, %prior
+  br i1 %match, label %compare, label %advance
+compare:
+  %lp = getelementptr %NameSlot, ptr %slot, i32 0, i32 1
+  %len = load i32, ptr %lp
+  %end = getelementptr i8, ptr %key, i32 %len
+  %kind = load i8, ptr %key
+  %x = insertvalue %Tok poison, ptr %key, 0
+  %y = insertvalue %Tok %x, ptr %end, 1
+  %t = insertvalue %Tok %y, i8 %kind, 3
+  %same = call i1 @same_token(%Tok %t, %Tok %name)
+  br i1 %same, label %found, label %advance
+advance:
+  %next = add i32 %n, 1
+  br label %probe
+found:
+  ret ptr %slot
+}
+
+define internal void @set_name_slot(ptr %slot, ptr %record, i32 %n, i32 %hash) nounwind memory(argmem: write) {
+entry:
+  %a = insertvalue %NameSlot poison, ptr %record, 0
+  %b = insertvalue %NameSlot %a, i32 %n, 1
+  %c = insertvalue %NameSlot %b, i32 %hash, 2
+  store %NameSlot %c, ptr %slot
+  ret void
+}
+
+; Rebuild on geometric growth or when the buffer API gets a prefilled list.
+; Replay in insertion order so a concrete record supersedes its opaque one.
+define internal ptr @lookup_name(ptr %index, ptr %seen, %Tok %name, i32 %hash) nounwind {
+entry:
+  %np = getelementptr %struct.LmlStrList, ptr %seen, i32 0, i32 1
+  %count = load i32, ptr %np
+  %cp = getelementptr %NameIndex, ptr %index, i32 0, i32 1
+  %capacity = load i32, ptr %cp
+  %half = lshr i32 %capacity, 1
+  %full = icmp uge i32 %count, %half
+  br i1 %full, label %size, label %lookup
+size:
+  %cap = phi i32 [ 32, %entry ], [ %twice, %grow ]
+  %threshold = lshr i32 %cap, 1
+  %fits = icmp ult i32 %count, %threshold
+  br i1 %fits, label %allocate, label %grow
+grow:
+  %twice = shl i32 %cap, 1
+  %too_big = icmp eq i32 %cap, 1073741824
+  br i1 %too_big, label %fail, label %size
+allocate:
+  %wide = zext i32 %cap to i64
+  %bytes = shl i64 %wide, 4
+  %table = call ptr @lml_alloc_zero(i64 %bytes)
+  %oom = icmp eq ptr %table, null
+  br i1 %oom, label %fail, label %loop
+loop:
+  %i = phi i32 [ 0, %allocate ], [ %next, %advance ]
+  %end = icmp eq i32 %i, %count
+  br i1 %end, label %commit, label %read
 read:
-  %i = sub i32 %n, 1
   %s = call ptr @cli_slist_get(ptr %seen, i32 %i)
   %len = call i32 @lml_str_len(ptr %s)
   %stop = getelementptr i8, ptr %s, i32 %len
   %key = call %Tok @lex(ptr %s, ptr %stop, i32 1)
-  %after_key = extractvalue %Tok %key, 1
-  %remaining = call i32 @distance(ptr %after_key, ptr %stop)
-  %complete = icmp sge i32 %remaining, 2
-  %same = call i1 @same_token(%Tok %key, %Tok %name)
-  %match = and i1 %same, %complete
-  br i1 %match, label %found, label %loop
-found:
   %after = extractvalue %Tok %key, 1
-  %status = getelementptr i8, ptr %after, i32 1
-  ret ptr %status
-none:
+  %remaining = call i32 @distance(ptr %after, ptr %stop)
+  %complete = icmp sge i32 %remaining, 2
+  br i1 %complete, label %place, label %advance
+place:
+  %h = call i32 @name_hash(%Tok %key)
+  %n = call i32 @tok_size(%Tok %key)
+  %dest = call ptr @name_slot(ptr %table, i32 %cap, %Tok %key, i32 %h)
+  call void @set_name_slot(ptr %dest, ptr %s, i32 %n, i32 %h)
+  br label %advance
+advance:
+  %next = add i32 %i, 1
+  br label %loop
+commit:
+  %old = load ptr, ptr %index
+  call void @lml_free(ptr %old)
+  store ptr %table, ptr %index
+  store i32 %cap, ptr %cp
+  br label %lookup
+lookup:
+  %slots = load ptr, ptr %index
+  %size_now = load i32, ptr %cp
+  %result = call ptr @name_slot(ptr %slots, i32 %size_now, %Tok %name, i32 %hash)
+  ret ptr %result
+fail:
   ret ptr null
 }
 
@@ -2462,13 +2634,24 @@ declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
 ; Return 0 on failure, 1 for a duplicate or hidden entry, 2 for a new
 ; visible entry. A compatible public definition can expose a previously
 ; hidden function without appending a second declaration.
-define internal i32 @merge_decl(ptr %seen, ptr %out, ptr %candidate, %Tok %name, i1 %opaque, i1 %hidden, ptr %file) nounwind {
+define internal i32 @merge_decl(ptr %index, ptr %seen, ptr %out, ptr %candidate, %Tok %name, i1 %opaque, i1 %hidden, ptr %file) nounwind {
 entry:
   %key = alloca %struct.LmlByteBuf, align 8
-  %prev = call ptr @lookup_name(ptr %seen, %Tok %name)
-  %new = icmp eq ptr %prev, null
+  %hash = call i32 @name_hash(%Tok %name)
+  %slot = call ptr @lookup_name(ptr %index, ptr %seen, %Tok %name, i32 %hash)
+  %oom = icmp eq ptr %slot, null
+  br i1 %oom, label %no_index, label %inspect
+no_index:
+  ret i32 0
+inspect:
+  %prior = load ptr, ptr %slot
+  %new = icmp eq ptr %prior, null
   br i1 %new, label %insert, label %duplicate
 duplicate:
+  %lp = getelementptr %NameSlot, ptr %slot, i32 0, i32 1
+  %prior_n = load i32, ptr %lp
+  %end_name = getelementptr i8, ptr %prior, i32 %prior_n
+  %prev = getelementptr i8, ptr %end_name, i32 1
   br i1 %opaque, label %skip, label %concrete
 concrete:
   %tag = load i8, ptr %prev, align 1
@@ -2529,10 +2712,15 @@ d_done:
   %intact = icmp eq i32 %bytes_written, %cstring_len
   br i1 %intact, label %add_key, label %fail
 add_key:
-  %push = call i32 @cli_slist_push_unique(ptr %seen, ptr %s, i32 0)
+  %push = call i32 @cli_slist_push(ptr %seen, ptr %s)
   %success = icmp ne i32 %push, 0
   br i1 %success, label %append, label %fail
 append:
+  %length = getelementptr %struct.LmlStrList, ptr %seen, i32 0, i32 1
+  %num = load i32, ptr %length
+  %last_i = sub i32 %num, 1
+  %owned = call ptr @cli_slist_get(ptr %seen, i32 %last_i)
+  call void @set_name_slot(ptr %slot, ptr %owned, i32 %n, i32 %hash)
   %data = load ptr, ptr %candidate, align 8
   %bytes = call i32 @buf_len(ptr %candidate)
   %copy = call i32 @lml_buf_push_bytes(ptr %out, ptr %data, i32 %bytes)
@@ -2581,7 +2769,9 @@ chk_skip:
   %s14 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_unnamed)
   %s15 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_loc_unnamed)
   %a1 = or i32 %s1, %s2
-  %a2 = or i32 %s3, %s4
+  %ew = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_extern_weak)
+  %weak = or i32 %s4, %ew
+  %a2 = or i32 %s3, %weak
   %a3 = or i32 %s5, %s6
   %a4 = or i32 %s7, %s8
   %a5 = or i32 %s9, %s10
@@ -2794,7 +2984,11 @@ invalid:
 ; the source path for diagnostics and cross-file provenance.
 define dso_local i32 @cli_decls_extract_buffer(ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls) nounwind {
 entry:
-  %ok = call i32 @extract_file(ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls, ptr @m_buffer, ptr null, i32 0)
+  %index = alloca %NameIndex, align 8
+  store %NameIndex zeroinitializer, ptr %index
+  %ok = call i32 @extract_file(ptr %index, ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls, ptr @m_buffer, ptr null, i32 0)
+  %slots = load ptr, ptr %index
+  call void @lml_free(ptr %slots)
   ret i32 %ok
 }
 
@@ -2863,20 +3057,24 @@ fail:
 
 define dso_local i32 @cli_doc_extract_buffer(ptr %data, i32 %len, ptr %docs) nounwind {
 entry:
+  %index = alloca %NameIndex, align 8
+  store %NameIndex zeroinitializer, ptr %index
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8
   %decls = alloca %struct.LmlByteBuf, align 8
   call void @cli_slist_init(ptr %seen)
   call void @lml_buf_init(ptr %types)
   call void @lml_buf_init(ptr %decls)
-  %ok = call i32 @extract_file(ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr @m_buffer, ptr %docs, i32 0)
+  %ok = call i32 @extract_file(ptr %index, ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr @m_buffer, ptr %docs, i32 0)
   call void @cli_slist_free(ptr %seen)
   call void @lml_buf_free(ptr %types)
   call void @lml_buf_free(ptr %decls)
+  %slots = load ptr, ptr %index
+  call void @lml_free(ptr %slots)
   ret i32 %ok
 }
 
-define internal i32 @extract_file(ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr %file, ptr %docs, i32 %mode) nounwind {
+define internal i32 @extract_file(ptr %index, ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr %file, ptr %docs, i32 %mode) nounwind {
 entry:
   %type_names = alloca %struct.LmlStrList, align 8
   %buf = alloca %struct.LmlByteBuf, align 8
@@ -2936,7 +3134,7 @@ emit_type:
   br i1 %copy_ok, label %copy_done, label %fail
 copy_done:
   %opaque = call i1 @tok_eq(%Tok %rhs, ptr @kw_opaque)
-  %merged = call i32 @merge_decl(ptr %seen, ptr %types, ptr %buf, %Tok %t, i1 %opaque, i1 false, ptr %file)
+  %merged = call i32 @merge_decl(ptr %index, ptr %seen, ptr %types, ptr %buf, %Tok %t, i1 %opaque, i1 false, ptr %file)
   %ok = icmp ne i32 %merged, 0
   br i1 %ok, label %advance, label %fail
 keyword:
@@ -3000,11 +3198,11 @@ emit_fn:
 check_mode:
   br i1 %abi, label %compare_abi, label %register
 compare_abi:
-  %compatible = call i1 @check_signature(ptr %seen, ptr %types, ptr %decls, ptr %buf, %Tok %name, ptr %file)
+  %compatible = call i1 @check_signature(ptr %index, ptr %seen, ptr %types, ptr %decls, ptr %buf, %Tok %name, ptr %file)
   br i1 %compatible, label %advance, label %fail
 register:
   ; Hidden definitions still participate in cross-file signature checks.
-  %insert = call i32 @merge_decl(ptr %seen, ptr %decls, ptr %buf, %Tok %name, i1 false, i1 %hidden, ptr %file)
+  %insert = call i32 @merge_decl(ptr %index, ptr %seen, ptr %decls, ptr %buf, %Tok %name, i1 false, i1 %hidden, ptr %file)
   %inserted = icmp ne i32 %insert, 0
   br i1 %inserted, label %check_doc, label %fail
 check_doc:
@@ -3051,6 +3249,8 @@ entry:
 ; 0: emit APIs, 1: check external definitions + declarations, 2: duplicate bodies.
 define internal i32 @process_modules(ptr %src_list, ptr %out_file, i1 %doc, i32 %mode) nounwind {
 entry:
+  %index = alloca %NameIndex, align 8
+  store %NameIndex zeroinitializer, ptr %index
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8
   %decls = alloca %struct.LmlByteBuf, align 8
@@ -3090,7 +3290,7 @@ extract:
   %flp = getelementptr %struct.LmlByteBuf, ptr %fbuf, i64 0, i32 1
   %fdata = load ptr, ptr %fdp, align 8
   %flen = load i32, ptr %flp, align 4
-  %extracted = call i32 @extract_file(ptr %fdata, i32 %flen, ptr %seen, ptr %types, ptr %decls, ptr %fp, ptr %docs, i32 %mode)
+  %extracted = call i32 @extract_file(ptr %index, ptr %fdata, i32 %flen, ptr %seen, ptr %types, ptr %decls, ptr %fp, ptr %docs, i32 %mode)
   %valid = icmp ne i32 %extracted, 0
   br i1 %valid, label %next, label %err_extract
 err_extract:
@@ -3182,6 +3382,8 @@ cleanup:
   call void @lml_buf_free(ptr %decls)
   call void @lml_buf_free(ptr %fbuf)
   call void @lml_buf_free(ptr %final)
+  %slots = load ptr, ptr %index
+  call void @lml_free(ptr %slots)
   ret i32 %ret_v
 }
 
@@ -3234,7 +3436,7 @@ unknown:
 
 ; Strip optimizer-only promises, not calling conventions or ABI attributes
 ; such as sret, byval, signext, zeroext or inreg. Keep varargs and address spaces.
-define internal i1 @check_signature(ptr %seen, ptr %types, ptr %decls, ptr %sig, %Tok %name, ptr %file) nounwind {
+define internal i1 @check_signature(ptr %index, ptr %seen, ptr %types, ptr %decls, ptr %sig, %Tok %name, ptr %file) nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %buf)
@@ -3280,7 +3482,7 @@ advance:
   %next = call %Tok @next(%Tok %prev, ptr %limit)
   br label %loop
 merge:
-  %ret = call i32 @merge_decl(ptr %seen, ptr %decls, ptr %buf, %Tok %name, i1 false, i1 false, ptr %file)
+  %ret = call i32 @merge_decl(ptr %index, ptr %seen, ptr %decls, ptr %buf, %Tok %name, i1 false, i1 false, ptr %file)
   %pass = icmp ne i32 %ret, 0
   br label %done
 fail:

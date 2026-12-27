@@ -64,11 +64,19 @@ lml version                                   Print version & host target
 
 `--target`: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`.
 
+`--rebuild` also bypasses the linker’s ThinLTO cache. Since object hashes
+cannot track files read by the assembler, sources containing `.incbin` or
+`.include` are always recompiled and disable ThinLTO cache reuse for that link.
+This conservative check includes LLVM hex escapes and may also match comments.
+For other implicit inputs, use `--rebuild` after changing them.
+
 ### Project analysis
 
 `lint --abi` and `lint --duplicates` read the build sources for **one target**
 (including resolved packages), using the project manifest and lockfile. Use
-`--dev` for development dependencies. Run once per target for platform-specific
+`--dev` for development dependencies. With `--dev`, a library without explicit
+application sources or a `src/` tree uses its target-selected `testSources`.
+Run once per target for platform-specific
 backends. Normal `lint [path]` remains a file-level IR check.
 
 * `--abi` compares external declarations and definitions, including calling
