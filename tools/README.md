@@ -95,3 +95,12 @@ forced. Inline assembly, naked functions, startup and thread stack switches
 may terminate a chain; inlined calls do not have separate physical frames.
 Do not use the relink for timing. Run `python3 tools/test_unwind.py` from
 the compiler checkout after bootstrap to test the diagnostic path.
+
+### Packed math code generation
+
+Run `python3 tools/test_packed_math.py` with LLVM 23, LLD and a sibling
+`lml-std` checkout containing packed binary64 math (or set `LML_STD_DIR`).
+This optional integration test links each FP32/FP64 exp4 and log4 entry as
+an isolated static x86-64-v3 ELF with Full LTO. It checks for packed arithmetic,
+scalar calls and dynamic dependencies, without running target code or measuring
+performance. The independent MPFR oracle lives in `lml-std/tools/check-math.sh`.
