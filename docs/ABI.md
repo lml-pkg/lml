@@ -34,10 +34,12 @@ Generated directories, objects, resources, runners, output paths (including `--o
 
 1. **Exact & valid LLVM 23 `float` literals**: Every `float` constant must be one of:
    - a finite exact dyadic decimal (`0.0`, `1.0`, `5.000000e-01`, `1.250000e+00`, with `|exp10| <= 300`),
-   - an exact 64-bit IEEE-754 double-encoded hex literal (`0x` + 16 hex digits) that is representable in `float` (round-tripping identically via `fptrunc` + `fpext`, or IEEE-754 Inf/NaN with zero lower 29 bits),
+   - a deprecated (accepted for diagnostics; do not emit) exact 64-bit IEEE-754 double-encoded hex literal (`0x` + 16 hex digits) that is representable in `float` (round-tripping identically via `fptrunc` + `fpext`, or IEEE-754 Inf/NaN with zero lower 29 bits),
    - an LLVM 23 raw 32-bit float hex literal (`f0x` + exactly 8 lowercase/uppercase hex digits, e.g. `f0x400CCCCD`),
    - an exact IEEE-754 binary32 C99-style hex float (`[+-]?0x<hex>.<hex>*[pP][+-]?<dec>`, e.g. `0x1.8p+0`, `0x1.fffffep+127`, `0x1.0p-149`), or
    - a valid LLVM 23 signed special float literal (`+inf`, `-inf`, `+qnan`, `-qnan`, `+nan(0x<hex>)`, `-nan(0x<hex>)`, `+snan(0x<hex>)`, `-snan(0x<hex>)`).
+   Use native-width `f0x` for new bit constants: 8 digits for `float`, 16 for `double`. The exactness lint targets `float`; use `opt -passes=verify` for full type checking.
+
    Vector element delimiters (`>`, `,`), tabs after `float`, balanced `(...)` payloads, and multiline function headers are handled natively.
 2. **Entry-block `alloca` only**: All `alloca` instructions must appear in the function's `entry:` basic block (only real `alloca` opcodes are flagged; SSA names like `%alloca` and string constants are ignored).
 3. **No deprecated pre-LLVM-23 attributes**:

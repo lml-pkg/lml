@@ -264,8 +264,8 @@ declare void @test_platform_extra(ptr)
 ; Linter regression test inputs (H9)
 @d_fname = private unnamed_addr constant [8 x i8] c"mem.ll\00\00", align 1
 @d_nofile = private unnamed_addr constant [12 x i8] c"/missing.ll\00"
-@ir_clean = private unnamed_addr constant [136 x i8] c"define dso_local float @ok() {\0Aentry:\0A  %a = alloca i32\0A  %x = fadd float 5.000000e-01, 0x40019999A0000000\0A  ret float %x\0A}\0A\00\00\00\00\00\00\00\00\00\00\00\00", align 1
-@ir_clean_fp = private unnamed_addr constant [158 x i8] c"define dso_local float @ml(\0A  i32 %n\0A) nounwind {\0Aentry:\0A  %a = alloca i32\0A  br label %body\0Abody:\0A  %alloca = add i32 %n, 1\0A  ret float 0x36A0000000000000\0A}\0A\00", align 1
+@ir_clean = private unnamed_addr constant [129 x i8] c"define dso_local float @ok() {\0Aentry:\0A  %a = alloca i32\0A  %x = fadd float 5.000000e-01, f0x400CCCCD\0A  ret float %x\0A}\0A\00\00\00\00\00\00\00\00\00\00\00\00", align 1
+@ir_clean_fp = private unnamed_addr constant [151 x i8] c"define dso_local float @ml(\0A  i32 %n\0A) nounwind {\0Aentry:\0A  %a = alloca i32\0A  br label %body\0Abody:\0A  %alloca = add i32 %n, 1\0A  ret float f0x00000001\0A}\0A\00", align 1
 @ir_bad_dec = private unnamed_addr constant [100 x i8] c"define dso_local float @bad(float %x) {\0Aentry:\0A  %r = fadd float %x, 2.200000e+00\0A  ret float %r\0A}\0A\00", align 1
 @ir_bad_hex = private unnamed_addr constant [84 x i8] c"define dso_local float @badh() {\0Aentry:\0A  ret float 0x400199999999999A\0A}\0A\00\00\00\00\00\00\00\00\00\00\00", align 1
 @ir_bad_oor = private unnamed_addr constant [74 x i8] c"define dso_local float @bado() {\0Aentry:\0A  ret float 0x47F0000000000000\0A}\0A\00", align 1
@@ -275,6 +275,7 @@ declare void @test_platform_extra(ptr)
 @ir_bad_tab = private unnamed_addr constant [68 x i8] c"define dso_local float @badt() {\0Aentry:\0A  ret float\092.200000e+00\0A}\0A\00", align 1
 @ir_bad_alloca = private unnamed_addr constant [96 x i8] c"define dso_local void @bada() {\0Aentry:\0A  br label %loop\0Aloop:\0A  %x = alloca i32\0A  ret void\0A}\0A\00\00\00", align 1
 
+; Keep the invalid legacy hex inputs above to exercise precise diagnostics.
 ; LLVM 23 linter test inputs (modern accepted forms & deprecated/removed rejected forms)
 @ir23_clean_attrs = private unnamed_addr constant [386 x i8] c"declare i32 @ext_ok(ptr writeonly captures(none)) memory(none)\0Aattributes #0 = { nounwind memory(write) }\0A@s_ign = private constant [49 x i8] c\22readonly nocapture x86_mmx @llvm.convert.to.fp16\\00\22\0A; readonly readnone writeonly nocapture x86_mmx @llvm.convert.from.fp16\0Adefine dso_local i32 @readonly(ptr readonly captures(none) %nocapture) nounwind memory(read) {\0Aentry:\0A  ret i32 0\0A}\0A\00", align 1
 @ir23_clean_floats = private unnamed_addr constant [443 x i8] c"declare void @sink(float)\0Adefine dso_local <2 x float> @ok23(float %x) nounwind {\0Aentry:\0A  %a = fadd float %x, f0x400CCCCD\0A  %b = fadd float f0x00000001, 0x1.8p+0\0A  %c = fadd float -0x1.99999ap+1, 0x1.fffffep+127\0A  %d = fadd float 0x1.0p-149, 0x0.0p+500\0A  %e = fadd float +inf, -inf\0A  %f = fadd float +qnan, -qnan\0A  call void @sink(float +nan(0x1))\0A  call void @sink(float -snan(0x3fffff))\0A  ret <2 x float> <float f0x3F800000, float +inf>\0A}\0A\00", align 1
