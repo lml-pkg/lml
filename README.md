@@ -66,8 +66,8 @@ lml version                                   Print version & host target
 
 `build` and `test` compile independent sources concurrently on Linux,
 macOS and Windows. The default job limit is the online CPU count (at most
-16). Use `-j 1` for serial builds or `-j N` to allow up to 64 compiler
-processes. A failed compile stops new work and the driver waits for all
+16), restricted to the current thread's affinity group on Windows. Use `-j 1`
+for serial builds or `-j N` to allow up to 64 compiler processes. A failed compile stops new work and the driver waits for all
 outstanding jobs before returning. Linking runs after compilation succeeds.
 
 `--rebuild` also bypasses the linker’s ThinLTO cache. Since object hashes
@@ -75,6 +75,23 @@ cannot track files read by the assembler, sources containing `.incbin` or
 `.include` are always recompiled and disable ThinLTO cache reuse for that link.
 This conservative check includes LLVM hex escapes and may also match comments.
 For other implicit inputs, use `--rebuild` after changing them.
+
+### Windows builds
+
+Set `LML_WINSDK_DIR` to the absolute SDK root (containing `Lib` and `bin`)
+to override detection. Otherwise the bootstrap and CLI use `WindowsSdkDir`,
+then the installed `KitsRoot10` registry value, then the standard location
+under `ProgramFiles(x86)`. An invalid explicit root is an error.
+
+Cross-building the CLI itself must not overwrite the running host. Use e.g.
+`build\lml.exe build --target windows-arm64 --out build\lml-arm64.exe`.
+When Windows keeps the old image mapped during a same-target rebuild, the
+next CLI invocation removes its marked `.lml-previous` sibling. On filesystems
+without named streams, remove that sibling manually after the process exits.
+
+Long absolute file names are expanded at the Windows API boundary, and large
+COFF links use temporary response files. The working directory still has to
+fit the launching process's Windows limit; CLI path buffers are also bounded.
 
 ### Project analysis
 

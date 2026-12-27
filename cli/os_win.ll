@@ -12,6 +12,7 @@ declare void @lml_free(ptr)
 declare void @lml_buf_init(ptr)
 declare void @lml_buf_free(ptr)
 declare i32 @lml_buf_push_bytes(ptr, ptr, i32)
+declare i32 @lml_path_is_absolute(ptr)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
 declare i32 @lml_str_eq_ascii_icase(ptr, ptr)
@@ -19,10 +20,16 @@ declare i32 @lml_str_cmp(ptr, ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
 declare i32 @lml_str_copy(ptr, i32, ptr)
 declare i32 @lml_str_append(ptr, i32, ptr)
-declare i32 @lml_utf8_to_utf16_buf(ptr, i32, ptr, i32)
 declare ptr @lml_utf8_to_utf16_alloc(ptr, i32)
 declare i32 @lml_utf16_to_utf8_buf(ptr, i32, ptr, i32)
 declare ptr @lml_utf16_to_utf8_alloc(ptr, ptr)
+declare hidden i32 @lml_win_expand_path(ptr, i32, ptr, i32)
+declare hidden i32 @lml_win_write_std(i32, ptr, i32)
+declare hidden i32 @lml_win_cpu_count()
+declare i32 @lml_fs_exe_path(ptr, i32)
+declare i32 @lml_cli_env_read(ptr, ptr, i32)
+declare void @cli_err(ptr)
+declare i32 @lml_buf_push_u32_dec(ptr, i32)
 declare ptr @lml_arch_win_triple()
 declare void @lml_exit(i32)
 
@@ -51,9 +58,9 @@ declare i32 @lml_entry()
 ; Win32 kernel32 imports
 declare dllimport ptr @GetCommandLineW()
 declare dllimport i32 @GetCurrentProcessId()
-declare dllimport i32 @SetConsoleOutputCP(i32)
 declare dllimport i32 @SetSearchPathMode(i32)
 declare dllimport ptr @GetStdHandle(i32)
+declare dllimport i32 @WriteFile(ptr, ptr, i32, ptr, ptr)
 declare dllimport i32 @ReadFile(ptr, ptr, i32, ptr, ptr)
 declare dllimport ptr @CreateFileW(ptr, i32, i32, ptr, i32, i32, ptr)
 declare dllimport i32 @CloseHandle(ptr)
@@ -78,7 +85,6 @@ declare dllimport i32 @GetEnvironmentVariableW(ptr, ptr, i32)
 declare dllimport i32 @CreatePipe(ptr, ptr, ptr, i32)
 declare dllimport i32 @SetHandleInformation(ptr, i32, i32)
 declare dllimport i32 @CreateProcessW(ptr, ptr, ptr, ptr, i32, i32, ptr, ptr, ptr, ptr)
-declare dllimport i32 @GetActiveProcessorCount(i16)
 declare dllimport i32 @WaitForMultipleObjects(i32, ptr, i32, i32)
 declare dllimport i32 @WaitForSingleObject(ptr, i32)
 declare dllimport i32 @GetExitCodeProcess(ptr, ptr)
@@ -109,8 +115,17 @@ declare dllimport i32 @GetExitCodeProcess(ptr, ptr)
 @s_vs_llvm_a3 = private unnamed_addr constant [84 x i8] c"C:\\Program Files\\Microsoft Visual Studio\\2022\\Professional\\VC\\Tools\\Llvm\\ARM64\\bin\\\00", align 1
 @s_vs_llvm_a4 = private unnamed_addr constant [82 x i8] c"C:\\Program Files\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\Llvm\\ARM64\\bin\\\00", align 1
 
-@s_sdk_lib_base = private unnamed_addr constant [44 x i8] c"C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\\00", align 1
-@s_sdk_bin_base = private unnamed_addr constant [44 x i8] c"C:\\Program Files (x86)\\Windows Kits\\10\\bin\\\00", align 1
+@s_sdk_override = private unnamed_addr constant [15 x i8] c"LML_WINSDK_DIR\00"
+@s_sdk_env = private unnamed_addr constant [14 x i8] c"WindowsSdkDir\00"
+@s_pf32 = private unnamed_addr constant [18 x i8] c"ProgramFiles(x86)\00"
+@s_kits = private unnamed_addr constant [17 x i8] c"\5CWindows Kits\5C10\00"
+@s_sdk_lib = private unnamed_addr constant [6 x i8] c"\5CLib\5C\00"
+@s_sdk_bin = private unnamed_addr constant [6 x i8] c"\5Cbin\5C\00"
+@s_sdk_star = private unnamed_addr constant [2 x i8] c"*\00"
+@s_k32_dll = private unnamed_addr constant [13 x i8] c"kernel32.dll\00"
+@s_reg_get = private unnamed_addr constant [13 x i8] c"RegGetValueW\00"
+@s_kits_key = private unnamed_addr constant [48 x i16] [i16 83, i16 79, i16 70, i16 84, i16 87, i16 65, i16 82, i16 69, i16 92, i16 77, i16 105, i16 99, i16 114, i16 111, i16 115, i16 111, i16 102, i16 116, i16 92, i16 87, i16 105, i16 110, i16 100, i16 111, i16 119, i16 115, i16 32, i16 75, i16 105, i16 116, i16 115, i16 92, i16 73, i16 110, i16 115, i16 116, i16 97, i16 108, i16 108, i16 101, i16 100, i16 32, i16 82, i16 111, i16 111, i16 116, i16 115, i16 0]
+@s_kits_root = private unnamed_addr constant [11 x i16] [i16 75, i16 105, i16 116, i16 115, i16 82, i16 111, i16 111, i16 116, i16 49, i16 48, i16 0]
 @s_sdk_um_x64 = private unnamed_addr constant [8 x i8] c"\\um\\x64\00", align 1
 @s_sdk_um_arm64 = private unnamed_addr constant [10 x i8] c"\\um\\arm64\00", align 1
 @s_sdk_k32 = private unnamed_addr constant [14 x i8] c"\\kernel32.lib\00", align 1
@@ -126,7 +141,7 @@ define dso_local void @mainCRTStartup() nounwind {
 entry:
   ; BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE (1) | BASE_SEARCH_PATH_PERMANENT (0x8000) = 32769
   %spm = call i32 @SetSearchPathMode(i32 32769)
-  %cp = call i32 @SetConsoleOutputCP(i32 65001)
+  call void @win_drop_previous()
   %rc = call i32 @lml_entry()
   call void @lml_exit(i32 %rc)
   unreachable
@@ -186,27 +201,12 @@ entry:
 
 define dso_local i32 @cli_get_env(ptr %name_u8, ptr %out_u8, i32 %cap) nounwind {
 entry:
-  %nw = alloca [128 x i16], align 2
-  %vw = alloca [32768 x i16], align 2
-  %wc = call i32 @MultiByteToWideChar(i32 65001, i32 8, ptr %name_u8, i32 -1, ptr %nw, i32 128)
-  %valid = icmp sgt i32 %wc, 0
-  br i1 %valid, label %lookup, label %fail
-lookup:
-  %r = call i32 @GetEnvironmentVariableW(ptr %nw, ptr %vw, i32 32768)
-  %ok1 = icmp ugt i32 %r, 0
-  %ok2 = icmp ult i32 %r, 32768
-  %ok = and i1 %ok1, %ok2
-  br i1 %ok, label %conv, label %fail
-conv:
-  %room = icmp sgt i32 %cap, 0
-  br i1 %room, label %convert, label %fail
-convert:
-  ; Include the terminator in the conversion. Insufficient space is an error.
-  %bytes = call i32 @WideCharToMultiByte(i32 65001, i32 128, ptr %vw, i32 -1, ptr %out_u8, i32 %cap, ptr null, ptr null)
-  %converted = icmp sgt i32 %bytes, 0
-  br i1 %converted, label %done, label %fail
+  %n = call i32 @lml_cli_env_read(ptr %name_u8, ptr %out_u8, i32 %cap)
+  %fits = icmp slt i32 %n, %cap
+  %nonempty = icmp sgt i32 %n, 0
+  %ok = and i1 %fits, %nonempty
+  br i1 %ok, label %done, label %fail
 done:
-  %n = sub i32 %bytes, 1
   ret i32 %n
 fail:
   %has_c = icmp sgt i32 %cap, 0
@@ -232,11 +232,29 @@ entry:
 ; File & Directory Operations
 ; ============================================================================
 
+; Preserve short Win32 paths and UTF-8 validation. Only long paths need the
+; absolute extended namespace; the original path remains the diagnostic name.
+define internal i32 @win_path(ptr %path, ptr %out, i32 %cap) nounwind {
+entry:
+  %buf = alloca [1056 x i16], align 2
+  %n = call i32 @MultiByteToWideChar(i32 65001, i32 8, ptr %path, i32 -1, ptr %out, i32 %cap)
+  %long = icmp ugt i32 %n, 240
+  br i1 %long, label %expand, label %short
+short:
+  ret i32 %n
+expand:
+  %size = zext i32 %n to i64
+  %bytes = shl i64 %size, 1
+  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 %bytes)
+  %converted = call i32 @lml_win_expand_path(ptr %buf, i32 %n, ptr %out, i32 %cap)
+  ret i32 %converted
+}
+
 ; Open the final component itself unless the caller requests target metadata.
 define internal ptr @win_open(ptr %path, i32 %access, i32 %flags) nounwind {
 entry:
   %wide = alloca [1024 x i16], align 2
-  %n = call i32 @MultiByteToWideChar(i32 65001, i32 8, ptr %path, i32 -1, ptr %wide, i32 1024)
+  %n = call i32 @win_path(ptr %path, ptr %wide, i32 1024)
   %ok = icmp sgt i32 %n, 0
   br i1 %ok, label %open, label %fail
 open:
@@ -244,6 +262,148 @@ open:
   ret ptr %h
 fail:
   ret ptr inttoptr (i64 -1 to ptr)
+}
+
+; Identify the application by volume serial + file index, not spelling or case.
+define internal i1 @win_file_info(ptr %path, ptr %info) nounwind {
+entry:
+  %h = call ptr @win_open(ptr %path, i32 0, i32 0)
+  %bad = icmp eq ptr %h, inttoptr (i64 -1 to ptr)
+  br i1 %bad, label %fail, label %query
+query:
+  %r = call i32 @GetFileInformationByHandle(ptr %h, ptr %info)
+  %closed = call i32 @CloseHandle(ptr %h)
+  %ok = icmp ne i32 %r, 0
+  ret i1 %ok
+fail:
+  ret i1 false
+}
+
+define hidden i1 @cli_running_file(ptr %path) nounwind {
+entry:
+  %exe = alloca [1024 x i8], align 1
+  %a = alloca [52 x i8], align 4
+  %b = alloca [52 x i8], align 4
+  %exists = call i1 @win_file_info(ptr %path, ptr %a)
+  br i1 %exists, label %self, label %fail
+self:
+  %read = call i32 @lml_fs_exe_path(ptr %exe, i32 1024)
+  %ok = icmp sgt i32 %read, 0
+  br i1 %ok, label %open, label %fail
+open:
+  %current = call i1 @win_file_info(ptr %exe, ptr %b)
+  br i1 %current, label %compare, label %fail
+compare:
+  %vol_a = getelementptr i8, ptr %a, i64 28
+  %vol_b = getelementptr i8, ptr %b, i64 28
+  %va = load i32, ptr %vol_a, align 4
+  %vb = load i32, ptr %vol_b, align 4
+  %volume = icmp eq i32 %va, %vb
+  %id_a = getelementptr i8, ptr %a, i64 44
+  %id_b = getelementptr i8, ptr %b, i64 44
+  %ia = load i64, ptr %id_a, align 4
+  %ib = load i64, ptr %id_b, align 4
+  %index = icmp eq i64 %ia, %ib
+  %same = and i1 %volume, %index
+  ret i1 %same
+fail:
+  ret i1 false
+}
+
+@s_previous = private unnamed_addr constant [14 x i8] c".lml-previous\00"
+@s_marker = private unnamed_addr constant [13 x i8] c":lml-rebuild\00"
+
+; A running Windows image cannot be unlinked. Only a self-rebuild may
+; mark the exact, exclusively reserved sibling. Store its identity on the
+; file itself so replacing/renaming an unrelated file cannot inherit it.
+define hidden i1 @cli_mark_previous(ptr %old) nounwind {
+entry:
+  %path = alloca [1056 x i8], align 1
+  %info = alloca [52 x i8], align 4
+  %written = alloca i32, align 4
+  %w = alloca [1056 x i16], align 2
+  %ok = call i1 @win_file_info(ptr %old, ptr %info)
+  br i1 %ok, label %open, label %fail
+open:
+  %copy = call i32 @lml_str_copy(ptr %path, i32 1056, ptr %old)
+  %suffix = call i32 @lml_str_append(ptr %path, i32 1056, ptr @s_marker)
+  %n = call i32 @win_path(ptr %path, ptr %w, i32 1056)
+  %valid = icmp ne i32 %n, 0
+  br i1 %valid, label %create, label %fail
+create:
+  ; CREATE_NEW on the stream. Never replace a user file or another marker.
+  %h = call ptr @CreateFileW(ptr %w, i32 1073741824, i32 7, ptr null, i32 1, i32 2097152, ptr null)
+  %bad = icmp eq ptr %h, inttoptr (i64 -1 to ptr)
+  br i1 %bad, label %fail, label %save
+save:
+  %index = getelementptr i8, ptr %info, i64 44
+  %r = call i32 @WriteFile(ptr %h, ptr %index, i32 8, ptr %written, ptr null)
+  %closed = call i32 @CloseHandle(ptr %h)
+  %bytes = load i32, ptr %written, align 4
+  %all = icmp eq i32 %bytes, 8
+  %saved = icmp ne i32 %r, 0
+  %done = and i1 %all, %saved
+  ret i1 %done
+fail:
+  ret i1 false
+}
+
+; An unsupported stream, failed swap, missing marker, foreign identity or
+; still-running image is left untouched. No globbing or paths from disk.
+define internal void @win_drop_previous() nounwind {
+entry:
+  %path = alloca [1056 x i8], align 1
+  %info = alloca [52 x i8], align 4
+  %n = alloca i32, align 4
+  %id = alloca i64, align 8
+  %got = call i32 @lml_fs_exe_path(ptr %path, i32 1024)
+  %found = icmp eq i32 %got, 1
+  br i1 %found, label %open, label %done
+open:
+  %prev = call i32 @lml_str_append(ptr %path, i32 1056, ptr @s_previous)
+  %fits = icmp ult i32 %prev, 1024
+  br i1 %fits, label %pin, label %done
+pin:
+  %h = call ptr @win_open(ptr %path, i32 65664, i32 2097152) ; DELETE | READ_ATTRIBUTES, OPEN_REPARSE_POINT
+  %absent = icmp eq ptr %h, inttoptr (i64 -1 to ptr)
+  br i1 %absent, label %done, label %check
+check:
+  %r = call i32 @GetFileInformationByHandle(ptr %h, ptr %info)
+  %queried = icmp ne i32 %r, 0
+  br i1 %queried, label %kind, label %close
+kind:
+  %attr = load i32, ptr %info, align 4
+  %bits = and i32 %attr, 1040
+  %plain = icmp eq i32 %bits, 0
+  br i1 %plain, label %stream, label %close
+stream:
+  %suffix = call i32 @lml_str_append(ptr %path, i32 1056, ptr @s_marker)
+  %in = call ptr @win_open(ptr %path, i32 -2147483648, i32 2097152)
+  %invalid = icmp eq ptr %in, inttoptr (i64 -1 to ptr)
+  br i1 %invalid, label %close, label %read
+read:
+  %read_ok = call i32 @ReadFile(ptr %in, ptr %id, i32 8, ptr %n, ptr null)
+  %c = call i32 @CloseHandle(ptr %in)
+  %bytes = load i32, ptr %n, align 4
+  %all = icmp eq i32 %bytes, 8
+  %success = icmp ne i32 %read_ok, 0
+  %good = and i1 %all, %success
+  br i1 %good, label %compare, label %close
+compare:
+  %index = getelementptr i8, ptr %info, i64 44
+  %actual = load i64, ptr %index, align 4
+  %saved = load i64, ptr %id, align 8
+  %match = icmp eq i64 %actual, %saved
+  br i1 %match, label %dispose, label %close
+dispose:
+  store i32 1, ptr %n, align 4
+  %delete = call i32 @SetFileInformationByHandle(ptr %h, i32 4, ptr %n, i32 4)
+  br label %close
+close:
+  %closed = call i32 @CloseHandle(ptr %h)
+  br label %done
+done:
+  ret void
 }
 
 define dso_local i32 @cli_dir_is_case_insensitive(ptr %dir) nounwind {
@@ -370,9 +530,7 @@ ret0:
 
 define dso_local i32 @cli_out_n_checked(ptr %buf, i32 %len) nounwind {
 entry:
-  %h = call ptr @GetStdHandle(i32 -11)
-  %write_fd = ptrtoint ptr %h to i64
-  %ok = call i32 @cli_write_all(i64 %write_fd, ptr %buf, i32 %len)
+  %ok = call i32 @lml_win_write_std(i32 -11, ptr %buf, i32 %len)
   ret i32 %ok
 }
 
@@ -432,7 +590,7 @@ parent:
   %prefix_len = zext i32 %i to i64
   %cp = call ptr @memcpy(ptr %tmp, ptr %path, i64 %prefix_len)
   %suffix = getelementptr i8, ptr %tmp, i64 %prefix_len
-  %wc = call i32 @MultiByteToWideChar(i32 65001, i32 8, ptr %path, i32 -1, ptr %dest, i32 1024)
+  %wc = call i32 @win_path(ptr %path, ptr %dest, i32 1024)
   %ready = icmp sgt i32 %wc, 0
   br i1 %ready, label %choose, label %fail
 choose:
@@ -446,7 +604,7 @@ temporary:
 create:
   %tries = phi i32 [ 0, %choose ], [ %attempt, %temporary ]
   %name = phi ptr [ %path, %choose ], [ %tmp, %temporary ]
-  %w = call i32 @MultiByteToWideChar(i32 65001, i32 8, ptr %name, i32 -1, ptr %pw, i32 1056)
+  %w = call i32 @win_path(ptr %name, ptr %pw, i32 1056)
   %converted = icmp sgt i32 %w, 0
   br i1 %converted, label %open, label %failed
 open:
@@ -459,7 +617,12 @@ error:
   %collision = icmp eq i32 %errno, 80
   %staging = xor i1 %exclusive, true
   %again = and i1 %collision, %staging
-  br i1 %again, label %retry, label %failed
+  br i1 %again, label %retry, label %diagnose
+diagnose:
+  br i1 %collision, label %failed, label %report
+report:
+  call void @win_report(ptr @m_file, ptr %name, i32 %errno)
+  br label %failed
 retry:
   %count = phi i32 [ %attempt, %temporary ], [ %tries, %error ]
   %next = add i32 %count, 1
@@ -499,14 +662,20 @@ entry:
   ret i32 %r
 }
 
+; No replacement: used for both directories and staged executable files.
 define dso_local i32 @cli_move_dir_atomic(ptr %src_u8, ptr %dst_u8) nounwind {
 entry:
   %sw = alloca [1024 x i16], align 2
   %dw = alloca [1024 x i16], align 2
-  %sl = call i32 @lml_str_len(ptr %src_u8)
-  %dl = call i32 @lml_str_len(ptr %dst_u8)
-  %w1 = call i32 @lml_utf8_to_utf16_buf(ptr %src_u8, i32 %sl, ptr %sw, i32 1024)
-  %w2 = call i32 @lml_utf8_to_utf16_buf(ptr %dst_u8, i32 %dl, ptr %dw, i32 1024)
+  %sw_len = call i32 @win_path(ptr %src_u8, ptr %sw, i32 1024)
+  %dw_len = call i32 @win_path(ptr %dst_u8, ptr %dw, i32 1024)
+  %from = icmp ne i32 %sw_len, 0
+  %to = icmp ne i32 %dw_len, 0
+  %valid = and i1 %from, %to
+  br i1 %valid, label %move, label %fail
+fail:
+  ret i32 0
+move:
   %r = call i32 @MoveFileExW(ptr %sw, ptr %dw, i32 0)
   %ok = icmp ne i32 %r, 0
   %res = zext i1 %ok to i32
@@ -750,7 +919,7 @@ start:
 pattern:
   %c1 = call i32 @lml_str_copy(ptr %pat, i32 1024, ptr %dir_u8)
   %c2 = call i32 @lml_str_append(ptr %pat, i32 1024, ptr @s_star)
-  %w1 = call i32 @MultiByteToWideChar(i32 65001, i32 8, ptr %pat, i32 -1, ptr %pw, i32 1024)
+  %w1 = call i32 @win_path(ptr %pat, ptr %pw, i32 1024)
   %converted = icmp sgt i32 %w1, 0
   br i1 %converted, label %find, label %fail
 find:
@@ -944,6 +1113,7 @@ fail:
 define internal i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 %stdout_only, ptr %async_handle) nounwind {
 entry:
   %exe_path = alloca [1024 x i8], align 1
+  %exe_w = alloca [1056 x i16], align 2
   %cmd_buf = alloca %struct.LmlByteBuf, align 8
   %sa = alloca [24 x i8], align 8
   %si = alloca [112 x i8], align 8
@@ -982,15 +1152,14 @@ quote_cmd:
   %qbad = icmp eq i32 %qok, 0
   br i1 %qbad, label %fail_cbuf, label %alloc_wide
 alloc_wide:
-  %elen = call i32 @lml_str_len(ptr %exe_path)
-  %exe_w = call ptr @lml_utf8_to_utf16_alloc(ptr %exe_path, i32 %elen)
+  %elen = call i32 @win_path(ptr %exe_path, ptr %exe_w, i32 1056)
   %cdp = getelementptr %struct.LmlByteBuf, ptr %cmd_buf, i64 0, i32 0
   %clp = getelementptr %struct.LmlByteBuf, ptr %cmd_buf, i64 0, i32 1
   %cs = load ptr, ptr %cdp, align 8
   %clen = load i32, ptr %clp, align 4
   %cmd_w = call ptr @lml_utf8_to_utf16_alloc(ptr %cs, i32 %clen)
   call void @lml_buf_free(ptr %cmd_buf)
-  %e_ok = icmp ne ptr %exe_w, null
+  %e_ok = icmp ne i32 %elen, 0
   %c_ok = icmp ne ptr %cmd_w, null
   %both_w = and i1 %e_ok, %c_ok
   br i1 %both_w, label %chk_cwd, label %fail_wide
@@ -1028,7 +1197,12 @@ capture:
   br label %spawn_result
 spawn:
   %plain = call i32 @CreateProcessW(ptr %exe_w, ptr %cmd_w, ptr null, ptr null, i32 0, i32 0, ptr null, ptr %cwd_w, ptr %si, ptr %pi)
-  br label %spawn_result
+  %created = icmp ne i32 %plain, 0
+  br i1 %created, label %spawn_result, label %spawn_error
+spawn_error:
+  %err = call i32 @GetLastError()
+  call void @win_report(ptr @m_create, ptr %exe_path, i32 %err)
+  br label %fail_free
 spawn_result:
   %ok = phi i32 [ 0, %cfg_pipe ], [ %captured, %capture ], [ %plain, %spawn ]
   %wr_close = load ptr, ptr %h_wr, align 8
@@ -1108,7 +1282,6 @@ st_ec:
   store i32 %ecv, ptr %out_exit_code, align 4
   br label %ok_free
 ok_free:
-  call void @lml_free(ptr %exe_w)
   call void @lml_free(ptr %cmd_w)
   call void @lml_free(ptr %cwd_w)
   %co_fin = load i32, ptr %cap_ok, align 4
@@ -1124,12 +1297,10 @@ cl_rdf:
   %crdf = call i32 @CloseHandle(ptr %rd_f)
   br label %fail_free
 fail_free:
-  call void @lml_free(ptr %exe_w)
   call void @lml_free(ptr %cmd_w)
   call void @lml_free(ptr %cwd_w)
   br label %ret0
 fail_wide:
-  call void @lml_free(ptr %exe_w)
   call void @lml_free(ptr %cmd_w)
   br label %ret0
 fail_cbuf:
@@ -1152,9 +1323,7 @@ entry:
 
 define dso_local i32 @cli_cpu_count() nounwind {
 entry:
-  %n = call i32 @GetActiveProcessorCount(i16 -1) ; ALL_PROCESSOR_GROUPS
-  %ok = icmp ugt i32 %n, 0
-  %cpus = select i1 %ok, i32 %n, i32 1
+  %cpus = call i32 @lml_win_cpu_count()
   ret i32 %cpus
 }
 
@@ -1514,11 +1683,67 @@ ret0:
   ret i32 0
 }
 
+; Same order as bootstrap.ps1. Do not silently switch SDKs when an explicit
+; configuration is invalid. Keep the CLI import table kernel32-only.
+define internal i1 @sdk_root(ptr %root) nounwind {
+entry:
+  %value = alloca [512 x i16], align 2
+  %bytes = alloca i32, align 4
+  %override = call i32 @lml_cli_env_read(ptr @s_sdk_override, ptr %root, i32 512)
+  %custom = icmp sgt i32 %override, 0
+  br i1 %custom, label %check, label %env
+env:
+  %sdk = call i32 @lml_cli_env_read(ptr @s_sdk_env, ptr %root, i32 512)
+  %preset = icmp sgt i32 %sdk, 0
+  br i1 %preset, label %check, label %registry
+registry:
+  %kernel = call ptr @GetModuleHandleA(ptr @s_k32_dll)
+  %module = icmp ne ptr %kernel, null
+  br i1 %module, label %query_proc, label %fallback
+query_proc:
+  %read = call ptr @GetProcAddress(ptr %kernel, ptr @s_reg_get)
+  %known = icmp ne ptr %read, null
+  br i1 %known, label %get, label %fallback
+get:
+  store i32 1024, ptr %bytes, align 4
+  ; HKLM, RRF_RT_REG_SZ, 64-bit registry view on either supported host.
+  %err = call i32 %read(ptr inttoptr (i64 -2147483646 to ptr), ptr @s_kits_key, ptr @s_kits_root, i32 2, ptr null, ptr %value, ptr %bytes)
+  %ok = icmp eq i32 %err, 0
+  br i1 %ok, label %convert, label %fallback
+convert:
+  %len = call i32 @WideCharToMultiByte(i32 65001, i32 128, ptr %value, i32 -1, ptr %root, i32 512, ptr null, ptr null)
+  %valid = icmp sgt i32 %len, 1
+  br i1 %valid, label %check, label %fail
+fallback:
+  %pf = call i32 @lml_cli_env_read(ptr @s_pf32, ptr %root, i32 512)
+  %limit = sub i32 %pf, 1
+  %fits = icmp ult i32 %limit, 320
+  br i1 %fits, label %append, label %fail
+append:
+  %kits = call i32 @lml_str_append(ptr %root, i32 512, ptr @s_kits)
+  br label %check
+check:
+  %size = phi i32 [ %override, %entry ], [ %sdk, %env ], [ %len, %convert ], [ %kits, %append ]
+  ; Allow for separator, Lib, version, architecture and kernel32.lib.
+  %room = icmp ult i32 %size, 350
+  br i1 %room, label %normalize, label %fail
+normalize:
+  call void @cli_path_norm_slashes(ptr %root)
+  %absolute = call i32 @lml_path_is_absolute(ptr %root)
+  %full = icmp ne i32 %absolute, 0
+  ret i1 %full
+fail:
+  ret i1 false
+}
+
 ; Finds latest Windows 10/11 SDK um\<arch> lib dir (x64 or arm64) and rc.exe.
 define dso_local i32 @cli_find_winsdk(ptr %target_arch, ptr %out_lib_dir, i32 %lib_cap, ptr %out_rc_exe, i32 %rc_cap) nounwind {
 entry:
-  %pat = alloca [256 x i8], align 1
-  %pw = alloca [256 x i16], align 2
+  %root = alloca [512 x i8], align 1
+  %lib = alloca [512 x i8], align 1
+  %bin = alloca [512 x i8], align 1
+  %pat = alloca [512 x i8], align 1
+  %pw = alloca [1024 x i16], align 2
   %fd = alloca [592 x i8], align 4
   %name = alloca [128 x i8], align 1
   %best = alloca [128 x i8], align 1
@@ -1539,17 +1764,19 @@ z_rc:
   store i8 0, ptr %out_rc_exe, align 1
   br label %scan_start
 scan_start:
-  %c1 = call i32 @lml_str_copy(ptr %pat, i32 256, ptr @s_sdk_lib_base)
-  %c2 = call i32 @lml_str_append(ptr %pat, i32 256, ptr @s_star)
-  ; Remove double backslash from "...Lib\\" + "\\*" -> overwrite last 2 chars
-  %pl0 = call i32 @lml_str_len(ptr %pat)
-  %pl1 = sub i32 %pl0, 2
-  %p_st = getelementptr i8, ptr %pat, i32 %pl1
-  store i8 42, ptr %p_st, align 1 ; '*'
-  %p_z = getelementptr i8, ptr %p_st, i64 1
-  store i8 0, ptr %p_z, align 1
-  %pl = call i32 @lml_str_len(ptr %pat)
-  %w = call i32 @lml_utf8_to_utf16_buf(ptr %pat, i32 %pl, ptr %pw, i32 256)
+  %configured = call i1 @sdk_root(ptr %root)
+  br i1 %configured, label %paths, label %ret0
+paths:
+  %lib0 = call i32 @lml_str_copy(ptr %lib, i32 512, ptr %root)
+  %lib1 = call i32 @lml_str_append(ptr %lib, i32 512, ptr @s_sdk_lib)
+  %bin0 = call i32 @lml_str_copy(ptr %bin, i32 512, ptr %root)
+  %bin1 = call i32 @lml_str_append(ptr %bin, i32 512, ptr @s_sdk_bin)
+  %c1 = call i32 @lml_str_copy(ptr %pat, i32 512, ptr %lib)
+  %c2 = call i32 @lml_str_append(ptr %pat, i32 512, ptr @s_sdk_star)
+  %w = call i32 @win_path(ptr %pat, ptr %pw, i32 1024)
+  %pattern = icmp ne i32 %w, 0
+  br i1 %pattern, label %scan, label %ret0
+scan:
   %hf = call ptr @FindFirstFileW(ptr %pw, ptr %fd)
   %bad = icmp eq ptr %hf, inttoptr (i64 -1 to ptr)
   br i1 %bad, label %ret0, label %loop
@@ -1561,13 +1788,16 @@ loop:
 chk_name:
   %fn_w = getelementptr i8, ptr %fd, i64 44
   %u = call i32 @lml_utf16_to_utf8_buf(ptr %fn_w, i32 -1, ptr %name, i32 128)
+  %converted = icmp sgt i32 %u, 0
+  br i1 %converted, label %numeric, label %next
+numeric:
   %c0 = load i8, ptr %name, align 1
   %d1 = icmp uge i8 %c0, 48
   %d2 = icmp ule i8 %c0, 57
   %is_num = and i1 %d1, %d2
   br i1 %is_num, label %chk_k32, label %next
 chk_k32:
-  %p1 = call i32 @lml_str_copy(ptr %probe, i32 512, ptr @s_sdk_lib_base)
+  %p1 = call i32 @lml_str_copy(ptr %probe, i32 512, ptr %lib)
   %p2 = call i32 @lml_str_append(ptr %probe, i32 512, ptr %name)
   %p3 = call i32 @lml_str_append(ptr %probe, i32 512, ptr %um_sfx)
   %p4 = call i32 @lml_str_append(ptr %probe, i32 512, ptr @s_sdk_k32)
@@ -1591,7 +1821,7 @@ close_f:
   %found = icmp ne i8 %b0, 0
   br i1 %found, label %emit, label %ret0
 emit:
-  %e1 = call i32 @lml_str_copy(ptr %out_lib_dir, i32 %lib_cap, ptr @s_sdk_lib_base)
+  %e1 = call i32 @lml_str_copy(ptr %out_lib_dir, i32 %lib_cap, ptr %lib)
   %e2 = call i32 @lml_str_append(ptr %out_lib_dir, i32 %lib_cap, ptr %best)
   %e3 = call i32 @lml_str_append(ptr %out_lib_dir, i32 %lib_cap, ptr %um_sfx)
   br i1 %has_rc, label %find_rc, label %ret1
@@ -1600,14 +1830,14 @@ find_rc:
   %ha_arm = call i32 @lml_str_eq(ptr %ha, ptr @s_arch_arm64)
   %use_arm_rc = icmp ne i32 %ha_arm, 0
   %rc_sfx = select i1 %use_arm_rc, ptr @s_sdk_rc_arm64, ptr @s_sdk_rc_x64
-  %r1 = call i32 @lml_str_copy(ptr %out_rc_exe, i32 %rc_cap, ptr @s_sdk_bin_base)
+  %r1 = call i32 @lml_str_copy(ptr %out_rc_exe, i32 %rc_cap, ptr %bin)
   %r2 = call i32 @lml_str_append(ptr %out_rc_exe, i32 %rc_cap, ptr %best)
   %r3 = call i32 @lml_str_append(ptr %out_rc_exe, i32 %rc_cap, ptr %rc_sfx)
   %rc_ex = call i32 @cli_file_exists(ptr %out_rc_exe)
   %rc_ok = icmp ne i32 %rc_ex, 0
   br i1 %rc_ok, label %ret1, label %fallback_rc_x64
 fallback_rc_x64:
-  %rx1 = call i32 @lml_str_copy(ptr %out_rc_exe, i32 %rc_cap, ptr @s_sdk_bin_base)
+  %rx1 = call i32 @lml_str_copy(ptr %out_rc_exe, i32 %rc_cap, ptr %bin)
   %rx2 = call i32 @lml_str_append(ptr %out_rc_exe, i32 %rc_cap, ptr %best)
   %rx3 = call i32 @lml_str_append(ptr %out_rc_exe, i32 %rc_cap, ptr @s_sdk_rc_x64)
   %rcx_ex = call i32 @cli_file_exists(ptr %out_rc_exe)
@@ -1621,4 +1851,29 @@ ret1:
   ret i32 1
 ret0:
   ret i32 0
+}
+
+@m_create = private unnamed_addr constant [35 x i8] c"lml: CreateProcessW failed (Win32 \00"
+@m_file = private unnamed_addr constant [35 x i8] c"lml: could not create file (Win32 \00"
+@m_path = private unnamed_addr constant [4 x i8] c"): \00"
+@m_eol = private unnamed_addr constant [2 x i8] c"\0A\00"
+
+define internal void @win_report(ptr %prefix, ptr %path, i32 %error) nounwind {
+entry:
+  %buf = alloca %struct.LmlByteBuf, align 8
+  call void @cli_err(ptr %prefix)
+  call void @lml_buf_init(ptr %buf)
+  %printed = call i32 @lml_buf_push_u32_dec(ptr %buf, i32 %error)
+  %ok = icmp ne i32 %printed, 0
+  br i1 %ok, label %show, label %done
+show:
+  %digits = load ptr, ptr %buf, align 8
+  call void @cli_err(ptr %digits)
+  br label %done
+done:
+  call void @lml_buf_free(ptr %buf)
+  call void @cli_err(ptr @m_path)
+  call void @cli_err(ptr %path)
+  call void @cli_err(ptr @m_eol)
+  ret void
 }

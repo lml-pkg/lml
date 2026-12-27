@@ -276,3 +276,14 @@ define dso_local i32 @cli_find_winsdk(ptr %target_arch, ptr %out_lib_dir, i32 %l
 entry:
   ret i32 0
 }
+
+; POSIX rename replaces mapped executables directly; Windows handles these.
+define hidden i1 @cli_running_file(ptr %path) nounwind memory(none) {
+entry:
+  ret i1 false
+}
+
+define hidden i1 @cli_mark_previous(ptr %old) nounwind memory(none) {
+entry:
+  ret i1 false
+}

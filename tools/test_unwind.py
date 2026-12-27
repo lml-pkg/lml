@@ -1,6 +1,7 @@
 """End-to-end regression: real LML link order, not a glob of the cache."""
 import json
 from pathlib import Path
+import platform
 import subprocess as sp
 import sys
 import tempfile
@@ -9,6 +10,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@unittest.skipUnless(sys.platform == 'linux' and platform.machine() == 'x86_64',
+                     'executes Linux x64 binaries')
 class Unwind(unittest.TestCase):
     def test_link(self):
         with tempfile.TemporaryDirectory() as tmp:

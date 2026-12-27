@@ -1,0 +1,106 @@
+"""Windows driver regressions, using disposable projects without network access."""
+import ctypes
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+CLI = Path(__file__).resolve().parents[1] / 'build' / 'lml.exe'
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'requires Windows and the SDK')
+class WindowsDriver(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='lml 한글 ')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.project = self.root / 'demo'
+        self.cli('init', 'demo', cwd=self.root)
+
+    def cli(self, *args, exe=CLI, cwd=None, status=0, env=None):
+        p = subprocess.run([exe, *args], cwd=cwd or self.project, env=env,
+                           capture_output=True, timeout=120)
+        self.assertEqual(p.returncode, status, (p.stdout[-500:], p.stderr[-800:]))
+        return p
+
+    def test_console_and_sdk(self):
+        cp = ctypes.windll.kernel32.GetConsoleOutputCP
+        before = cp()
+        self.cli('version')
+        self.assertEqual(cp(), before)
+        env = dict(os.environ, LML_WINSDK_DIR=str(self.root / 'missing'))
+        bad = self.cli('build', status=1, env=env)
+        self.assertIn(b'SDK', bad.stderr)
+        relative = dict(os.environ, LML_WINSDK_DIR='.')
+        self.assertIn(b'SDK', self.cli('build', status=1, env=relative).stderr)
+        self.cli('build')
+
+    def test_deep_project(self):
+        # The working directory fits CreateProcessW; object names, the test
+        # runner and temporary sibling names exceed the old MAX_PATH limit.
+        nested = self.root / ('a' * max(1, 233 - len(str(self.root))))
+        nested.mkdir()
+        self.cli('init', 'deep', cwd=nested)
+        self.project = nested / 'deep'
+        self.cli('build')
+        self.cli('test')
+        self.cli('clean')
+        self.assertFalse((self.project / 'build').exists())
+
+    def test_response_file(self):
+        path = self.project / 'lml.json'
+        manifest = json.loads(path.read_text(encoding='utf-8'))
+        for i in range(380):
+            rel = f'src/extra_linker_input_file_{i}.ll'
+            (self.project / rel).write_text(
+                f'define i32 @extra_{i}() nounwind {{ ret i32 {i} }}\n', encoding='ascii')
+            manifest['sources'].append(rel)
+        path.write_text(json.dumps(manifest), encoding='utf-8')
+        self.cli('build', '-j', '4')
+        objects = list((self.project / 'build').rglob('*.bc'))
+        self.assertGreater(sum(len(str(p)) + 1 for p in objects), 32767)
+        self.assertTrue((self.project / 'build/demo.exe').is_file())
+        self.assertFalse(list(self.project.rglob('*.rsp')))
+        manifest['winLibs'].append('intentionally-missing.lib')
+        path.write_text(json.dumps(manifest), encoding='utf-8')
+        self.cli('build', status=1)
+        self.assertFalse(list(self.project.rglob('*.rsp')))
+
+    def test_self_rebuild(self):
+        host = self.project / 'build' / 'demo.exe'
+        host.parent.mkdir()
+        shutil.copyfile(CLI, host)
+        version = self.cli('version', exe=host).stdout
+        cross = 'windows-x64' if b'aarch64' in version else 'windows-arm64'
+        refused = self.cli('build', '--target', cross, exe=host, status=1)
+        self.assertIn(b'--out', refused.stderr)
+        self.assertEqual(host.read_bytes(), CLI.read_bytes())
+        self.cli('build', '--target', cross, '--out', 'build/other.exe', exe=host)
+        self.assertEqual(self.cli('version', exe=host).stdout, version)
+        previous = host.with_name('demo.exe.lml-previous')
+        previous.write_bytes(b'unrelated')
+        # A marker copied from a different image is not proof of ownership.
+        with open(str(previous) + ':lml-rebuild', 'wb') as marker:
+            marker.write(b'\xff' * 8)
+        self.cli('version', exe=host)
+        self.assertEqual(previous.read_bytes(), b'unrelated')
+        self.cli('build', exe=host, status=1)
+        self.assertEqual(previous.read_bytes(), b'unrelated')
+        self.assertEqual(host.read_bytes(), CLI.read_bytes())
+        previous.unlink()
+        self.cli('build', exe=host)
+        self.assertNotEqual(host.read_bytes(), CLI.read_bytes())
+        # The template is not a CLI. Restore one to exercise the next startup.
+        shutil.copyfile(CLI, host)
+        self.cli('version', exe=host)
+        self.assertFalse(previous.exists())
+        self.assertFalse(list(host.parent.glob('*.old.*')))
+
+
+if __name__ == '__main__':
+    unittest.main()

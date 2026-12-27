@@ -64,6 +64,10 @@ declare i32 @cli_dir_is_case_insensitive(ptr)
 declare i32 @cli_slist_contains(ptr, ptr, i32)
 declare i32 @cli_get_env(ptr, ptr, i32)
 declare i32 @cli_get_cwd(ptr, i32)
+declare hidden i1 @cli_running_file(ptr)
+declare hidden i1 @cli_mark_previous(ptr)
+declare i32 @cli_move_dir_atomic(ptr, ptr)
+declare i32 @lml_cli_quote_windows(i32, ptr, ptr)
 declare i32 @cli_get_pid()
 declare i32 @cli_path_join(ptr, ptr, ptr, i32)
 declare void @cli_path_dirname(ptr, ptr, i32)
@@ -232,6 +236,7 @@ declare hidden i32 @cli_shared(ptr, i1)
 @s_ext_exe = private unnamed_addr constant [5 x i8] c".exe\00", align 1
 @s_dot = private unnamed_addr constant [2 x i8] c".\00", align 1
 @s_tmp_dot = private unnamed_addr constant [6 x i8] c".tmp.\00", align 1
+@s_previous_image = private unnamed_addr constant [14 x i8] c".lml-previous\00"
 @s_old_dot = private unnamed_addr constant [6 x i8] c".old.\00", align 1
 @s_comb_bc = private unnamed_addr constant [13 x i8] c".combined.bc\00", align 1
 @s_comb_o = private unnamed_addr constant [12 x i8] c".combined.o\00", align 1
@@ -360,6 +365,10 @@ declare hidden i32 @cli_shared(ptr, i1)
 @m_err_man = private unnamed_addr constant [38 x i8] c"lml: lml.json not found in directory\0A\00", align 1
 @m_err_exists = private unnamed_addr constant [57 x i8] c"lml: init destination already exists or is inaccessible\0A\00", align 1
 @m_err_pname = private unnamed_addr constant [28 x i8] c"lml: invalid project name: \00", align 1
+@m_self_target = private unnamed_addr constant [85 x i8] c"lml: cannot replace the running CLI with a different target; use --out <other-path>\0A\00"
+@m_response = private unnamed_addr constant [54 x i8] c"lml: could not create or remove linker response file\0A\00"
+@s_response = private unnamed_addr constant [5 x i8] c".rsp\00"
+@s_at_sign = private unnamed_addr constant [2 x i8] c"@\00"
 @m_err_bad_out = private unnamed_addr constant [26 x i8] c"lml: unsafe output path: \00", align 1
 @m_err_bad_rc = private unnamed_addr constant [31 x i8] c"lml: unsafe manifest rc path: \00", align 1
 @m_err_write = private unnamed_addr constant [27 x i8] c"lml: failed to write file\0A\00", align 1
@@ -2480,6 +2489,68 @@ fail:
   ret i32 0
 }
 
+; Keep the normal path for small builds. UTF-8 byte length bounds the UTF-16
+; word count. The reserved margin covers argv[0], quotes and the terminator.
+; Use the same escaping as CreateProcess, without putting argv[0] in the file.
+define internal i32 @run_coff_link(ptr %argv, ptr %staged, ptr %ec) nounwind {
+entry:
+  %buf = alloca %struct.LmlByteBuf, align 8
+  %path = alloca [1024 x i8], align 1
+  %short = alloca %struct.LmlStrList, align 8
+  call void @lml_buf_init(ptr %buf)
+  %items = load ptr, ptr %argv, align 8
+  %lp = getelementptr %struct.LmlStrList, ptr %argv, i64 0, i32 1
+  %n = load i32, ptr %lp, align 4
+  %args = getelementptr ptr, ptr %items, i64 1
+  %count = sub i32 %n, 1
+  %ok = call i32 @lml_cli_quote_windows(i32 %count, ptr %args, ptr %buf)
+  %valid = icmp ne i32 %ok, 0
+  br i1 %valid, label %measure, label %error
+measure:
+  %sizep = getelementptr %struct.LmlByteBuf, ptr %buf, i64 0, i32 1
+  %size = load i32, ptr %sizep, align 4
+  %fits = icmp ult i32 %size, 30000
+  br i1 %fits, label %direct, label %name
+direct:
+  call void @lml_buf_free(ptr %buf)
+  %rc = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
+  ret i32 %rc
+name:
+  ; The output is a unique staged sibling, never a manifest-controlled .rsp.
+  %safe = call i32 @confined_sibling(ptr %staged, ptr @s_response, ptr %path, i1 true)
+  %unused = icmp ne i32 %safe, 0
+  br i1 %unused, label %create, label %error
+create:
+  %data = load ptr, ptr %buf, align 8
+  %written = call i32 @cli_write_file_excl(ptr %path, ptr %data, i32 %size)
+  %created = icmp ne i32 %written, 0
+  br i1 %created, label %prepare, label %error
+prepare:
+  call void @cli_slist_init(ptr %short)
+  %exe = load ptr, ptr %items, align 8
+  %prog = call i32 @cli_slist_push(ptr %short, ptr %exe)
+  %rsp = call i32 @push_prefixed_arg(ptr %short, ptr @s_at_sign, ptr %path)
+  %both = and i32 %prog, %rsp
+  %ready = icmp ne i32 %both, 0
+  br i1 %ready, label %run, label %remove
+run:
+  %result = call i32 @cli_run_argv(ptr %short, ptr null, ptr null, ptr %ec)
+  br label %remove
+remove:
+  %launched = phi i32 [ %result, %run ], [ 0, %prepare ]
+  call void @cli_slist_free(ptr %short)
+  %deleted = call i32 @cli_delete_file(ptr %path)
+  %clean = icmp ne i32 %deleted, 0
+  br i1 %clean, label %done, label %error
+done:
+  call void @lml_buf_free(ptr %buf)
+  ret i32 %launched
+error:
+  call void @lml_buf_free(ptr %buf)
+  call void @cli_err(ptr @m_response)
+  ret i32 0
+}
+
 ; Links bcs via lld-link (Windows x64/arm64), ld.lld / clang (Linux), or
 ; llvm-link -> clang -c -<opt> -> clang -nostdlib (macOS Full LTO, LML-H4) / clang -flto=thin (macOS ThinLTO).
 ; opt_mode: 0=Oz, 1=O0, 2=O1, 3=O2, 4=O3.
@@ -3019,7 +3090,17 @@ lloop_ok50:
   br i1 %lmore, label %lloop, label %chk_k32_def
 
 run_lld:
-  %rp = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
+  store i32 -1, ptr %ec, align 4
+  %windows = icmp eq i32 %os_kind, 0
+  br i1 %windows, label %coff, label %direct
+coff:
+  %win_link = call i32 @run_coff_link(ptr %argv, ptr %out_path, ptr %ec)
+  br label %linked
+direct:
+  %posix_link = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
+  br label %linked
+linked:
+  %rp = phi i32 [ %win_link, %coff ], [ %posix_link, %direct ]
   call void @cli_slist_free(ptr %argv)
   %used_cb_d = load i32, ptr %mac_used_comb, align 4
   %do_del_co = icmp ne i32 %used_cb_d, 0
@@ -3222,6 +3303,76 @@ done:
   ret i1 %ok
 }
 
+; Install only after validation and hashing. If a locked Windows image must
+; move aside, every subsequent rename is no-replace: a second builder can
+; claim the output in the meantime. Keep the original on rollback failure.
+define internal i1 @install_binary(ptr %tmp_out, ptr %out_path, i32 %bpid, i32 %bseq1, i1 %is_win_t, i1 %self) nounwind {
+entry:
+  %old_out = alloca [1024 x i8], align 1
+  %mv1 = call i32 @cli_move_file_replace(ptr %tmp_out, ptr %out_path)
+  %mv1_ok = icmp ne i32 %mv1, 0
+  br i1 %mv1_ok, label %done_built, label %try_self_swap
+try_self_swap:
+  ; Only a Windows host can have a locked running .exe. Never move a
+  ; directory, a reparse point, or an existing recovery copy out of the way.
+  %host = call ptr @cli_host_os()
+  %host_kind = call i32 @os_kind_from_name(ptr %host)
+  %on_windows = icmp eq i32 %host_kind, 0
+  %can_swap = and i1 %on_windows, %is_win_t
+  br i1 %can_swap, label %reserve, label %fail_mv
+reserve:
+  br i1 %self, label %previous, label %backup
+previous:
+  %prev = call i32 @confined_sibling(ptr %out_path, ptr @s_previous_image, ptr %old_out, i1 true)
+  br label %check_old
+backup:
+  %bak = call i32 @make_build_temp_path(ptr %out_path, ptr @s_old_dot, i32 %bpid, i32 %bseq1, i32 0, ptr %old_out, i32 1024)
+  br label %check_old
+check_old:
+  %mk_old = phi i32 [ %prev, %previous ], [ %bak, %backup ]
+  %old_free = icmp ne i32 %mk_old, 0
+  %old_kind = call i32 @cli_path_kind_nofollow(ptr %out_path)
+  %regular = icmp eq i32 %old_kind, 1
+  %safe_swap = and i1 %old_free, %regular
+  br i1 %safe_swap, label %move_old, label %fail_mv
+move_old:
+  %mv_old = call i32 @cli_move_dir_atomic(ptr %out_path, ptr %old_out)
+  %moved_old = icmp ne i32 %mv_old, 0
+  br i1 %moved_old, label %swap, label %fail_mv
+swap:
+  %mv2 = call i32 @cli_move_dir_atomic(ptr %tmp_out, ptr %out_path)
+  %mv2_ok = icmp ne i32 %mv2, 0
+  br i1 %mv2_ok, label %drop_old, label %do_rollback
+drop_old:
+  %del_old = call i32 @cli_delete_file(ptr %old_out)
+  %removed = icmp ne i32 %del_old, 0
+  br i1 %removed, label %done_built, label %retry_later
+retry_later:
+  br i1 %self, label %remember, label %old_kept
+remember:
+  %marked = call i1 @cli_mark_previous(ptr %old_out)
+  br i1 %marked, label %done_built, label %old_kept
+old_kept:
+  call void @cli_err(ptr @m_old_kept)
+  call void @cli_err(ptr %old_out)
+  call void @cli_err(ptr @m_nl)
+  br label %done_built
+do_rollback:
+  %rb_mv = call i32 @cli_move_dir_atomic(ptr %old_out, ptr %out_path)
+  %restored = icmp ne i32 %rb_mv, 0
+  br i1 %restored, label %fail_mv, label %rollback_error
+rollback_error:
+  call void @cli_err(ptr @m_rollback)
+  call void @cli_err(ptr %old_out)
+  call void @cli_err(ptr @m_nl)
+  br label %fail_mv
+fail_mv:
+  call void @cli_err(ptr @m_err_mv)
+  ret i1 false
+done_built:
+  ret i1 true
+}
+
 define internal i32 @cmd_build(ptr %args) nounwind {
 entry:
   %options = alloca %struct.CliOptions, align 8
@@ -3250,7 +3401,6 @@ entry:
   %out_path = alloca [1024 x i8], align 1
   %staging = alloca i1
   %tmp_out = alloca [1024 x i8], align 1
-  %old_out = alloca [1024 x i8], align 1
   %out_dir = alloca [1024 x i8], align 1
   %src_full = alloca [1024 x i8], align 1
   %res_full = alloca [1024 x i8], align 1
@@ -3613,6 +3763,18 @@ canon_out:
   %co_good = icmp ne i32 %co_ok, 0
   br i1 %co_good, label %check_stamp, label %err_bad_def
 check_stamp:
+  %self = call i1 @cli_running_file(ptr %out_path)
+  br i1 %self, label %self_target, label %output_ready
+self_target:
+  %arch = call ptr @cli_host_arch()
+  %equal = call i32 @lml_str_eq_ascii_icase(ptr %tgt_arch, ptr %arch)
+  %matches = icmp ne i32 %equal, 0
+  %compatible = and i1 %matches, %is_win_t
+  br i1 %compatible, label %output_ready, label %foreign_image
+foreign_image:
+  call void @cli_err(ptr @m_self_target)
+  br label %fail_all
+output_ready:
   %stamp_safe = call i32 @confined_sibling(ptr %out_path, ptr @s_link_stamp, ptr %stamp_path, i1 false)
   %stamp_valid = icmp ne i32 %stamp_safe, 0
   br i1 %stamp_valid, label %startup, label %path_error
@@ -3816,53 +3978,8 @@ digest_stage:
   %hashed = icmp ne i32 %hash, 0
   br i1 %hashed, label %install_bin, label %fail_all
 install_bin:
-  %mv1 = call i32 @cli_move_file_replace(ptr %tmp_out, ptr %out_path)
-  %mv1_ok = icmp ne i32 %mv1, 0
-  br i1 %mv1_ok, label %done_built, label %try_self_swap
-try_self_swap:
-  ; Only a Windows host can have a locked running .exe. Never move a
-  ; directory, a reparse point, or an existing recovery copy out of the way.
-  %host = call ptr @cli_host_os()
-  %host_kind = call i32 @os_kind_from_name(ptr %host)
-  %on_windows = icmp eq i32 %host_kind, 0
-  %can_swap = and i1 %on_windows, %is_win_t
-  br i1 %can_swap, label %check_old, label %fail_mv
-check_old:
-  %mk_old = call i32 @make_build_temp_path(ptr %out_path, ptr @s_old_dot, i32 %bpid, i32 %bseq1, i32 0, ptr %old_out, i32 1024)
-  %old_free = icmp ne i32 %mk_old, 0
-  %old_kind = call i32 @cli_path_kind_nofollow(ptr %out_path)
-  %regular = icmp eq i32 %old_kind, 1
-  %safe_swap = and i1 %old_free, %regular
-  br i1 %safe_swap, label %move_old, label %fail_mv
-move_old:
-  %mv_old = call i32 @cli_move_file_replace(ptr %out_path, ptr %old_out)
-  %moved_old = icmp ne i32 %mv_old, 0
-  br i1 %moved_old, label %swap, label %fail_mv
-swap:
-  %mv2 = call i32 @cli_move_file_replace(ptr %tmp_out, ptr %out_path)
-  %mv2_ok = icmp ne i32 %mv2, 0
-  br i1 %mv2_ok, label %drop_old, label %do_rollback
-drop_old:
-  %del_old = call i32 @cli_delete_file(ptr %old_out)
-  %removed = icmp ne i32 %del_old, 0
-  br i1 %removed, label %done_built, label %old_kept
-old_kept:
-  call void @cli_err(ptr @m_old_kept)
-  call void @cli_err(ptr %old_out)
-  call void @cli_err(ptr @m_nl)
-  br label %done_built
-do_rollback:
-  %rb_mv = call i32 @cli_move_file_replace(ptr %old_out, ptr %out_path)
-  %restored = icmp ne i32 %rb_mv, 0
-  br i1 %restored, label %fail_mv, label %rollback_error
-rollback_error:
-  call void @cli_err(ptr @m_rollback)
-  call void @cli_err(ptr %old_out)
-  call void @cli_err(ptr @m_nl)
-  br label %fail_mv
-fail_mv:
-  call void @cli_err(ptr @m_err_mv)
-  br label %fail_all
+  %installed = call i1 @install_binary(ptr %tmp_out, ptr %out_path, i32 %bpid, i32 %bseq1, i1 %is_win_t, i1 %self)
+  br i1 %installed, label %done_built, label %fail_all
 
 done_built:
   store i1 false, ptr %staging

@@ -34,12 +34,24 @@ function Find-Tool([string]$Name) {
 }
 
 function Find-WinSdkLibDir([string]$ArchSubdir) {
-    $base = "C:\Program Files (x86)\Windows Kits\10\Lib"
-    if (-not (Test-Path $base)) { throw "Windows 10/11 SDK not found at $base" }
-    $dirs = Get-ChildItem -Directory $base | Sort-Object Name -Descending
+    # Keep the search order in sync with cli/os_win.ll. A configured root
+    # must not silently fall back to a different SDK when it is incomplete.
+    $sdk = $env:LML_WINSDK_DIR
+    if (-not $sdk) { $sdk = $env:WindowsSdkDir }
+    if (-not $sdk) {
+        $sdk = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10 -ErrorAction SilentlyContinue
+    }
+    if (-not $sdk) { $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10' }
+    if ($sdk -notmatch '^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)') {
+        throw 'Windows SDK root must be an absolute path'
+    }
+    $base = Join-Path $sdk 'Lib'
+    if (-not (Test-Path -LiteralPath $base)) { throw "Windows 10/11 SDK not found at $base" }
+    $dirs = Get-ChildItem -Directory -LiteralPath $base |
+        Where-Object { $_.Name -match '^[0-9]' } | Sort-Object Name -Descending
     foreach ($d in $dirs) {
         $um = Join-Path $d.FullName "um\$ArchSubdir"
-        if (Test-Path (Join-Path $um "kernel32.lib")) { return $um }
+        if (Test-Path -LiteralPath (Join-Path $um "kernel32.lib")) { return $um }
     }
     throw "Windows SDK um\$ArchSubdir\kernel32.lib not found under $base"
 }
@@ -135,6 +147,7 @@ $sources += @(
     (Join-Path $stdRoot "fs\path_win.ll"),
     (Join-Path $stdRoot "cli\cli.ll"),
     (Join-Path $stdRoot "cli\argv.ll"),
+    (Join-Path $stdRoot "cli\input_win.ll"),
     (Join-Path $root "cli\os_common.ll"),
     (Join-Path $root "cli\options.ll"),
     (Join-Path $root "cli\manifest_lock.ll"),

@@ -76,6 +76,9 @@ jobs:
       - name: Check implicit memory libcalls (full and thin LTO)
         run: python tools/test_libcalls.py
 
+      - name: Check Windows SDK, long paths, linker responses and self-rebuilds
+        run: python tools/test_windows.py
+
       - name: Run zero-CRT CLI unit tests (Oz & O2)
         shell: pwsh
         run: |
