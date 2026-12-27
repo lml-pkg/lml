@@ -57,7 +57,7 @@ declare i32 @lml_buf_push_cstr(ptr, ptr)
 declare i32 @lml_buf_push_u32_dec(ptr, i32)
 declare i32 @lml_buf_push_u64_hex16(ptr, i64)
 declare i32 @lml_str_len(ptr)
-declare i32 @lml_str_eq(ptr, ptr)
+declare i32 @lml_str_eq(ptr captures(address_is_null), ptr captures(address_is_null)) nounwind memory(read)
 declare i32 @lml_str_eq_ascii_icase(ptr, ptr)
 declare i32 @lml_str_starts_with(ptr, ptr)
 declare i32 @lml_str_copy(ptr, i32, ptr)
@@ -80,7 +80,7 @@ declare i32 @cli_slist_push(ptr, ptr)
 declare ptr @cli_slist_get(ptr, i32)
 declare i32 @cli_slist_contains(ptr, ptr, i32)
 declare i32 @cli_slist_push_unique(ptr, ptr, i32)
-declare i64 @cli_hash_cstr(ptr)
+declare i64 @cli_hash_cstr(ptr captures(address_is_null)) nounwind memory(read)
 declare void @cli_out(ptr)
 declare void @cli_err(ptr)
 declare i32 @cli_dir_is_case_insensitive(ptr)
@@ -2345,6 +2345,14 @@ done:
 
 define dso_local i32 @cli_lock_upsert(ptr %lf, ptr %name, ptr %spec, ptr %commit, ptr %path) nounwind {
 entry:
+  %ok = call i32 @lock_put(ptr %lf, ptr %name, ptr %spec, ptr %commit, ptr %path, i1 false)
+  ret i32 %ok
+}
+
+; The reader checks uniqueness in batches. All paths share the same field
+; validation, growth, copying and SHA normalization.
+define internal i32 @lock_put(ptr %lf, ptr %name, ptr %spec, ptr %commit, ptr %path, i1 %append_only) nounwind {
+entry:
   %fits = call i1 @dep_fits(ptr %name, ptr %spec)
   %plen = call i32 @lml_str_len(ptr %path)
   %path_ok = icmp ult i32 %plen, 512
@@ -2364,6 +2372,8 @@ require_sha:
   %hex_ok = icmp ne i32 %hex, 0
   br i1 %hex_ok, label %find, label %fail
 find:
+  br i1 %append_only, label %append, label %lookup
+lookup:
   %ex = call ptr @lock_find_name_spec(ptr %lf, ptr %name, ptr %spec)
   %has = icmp ne ptr %ex, null
   br i1 %has, label %fill, label %append
@@ -2400,7 +2410,7 @@ alloc_slot:
   store i32 %len1, ptr %p1, align 4
   br label %fill
 fill:
-  %slot = phi ptr [ %ex, %find ], [ %dst, %alloc_slot ]
+  %slot = phi ptr [ %ex, %lookup ], [ %dst, %alloc_slot ]
   %f0 = getelementptr %struct.LmlLockEntry, ptr %slot, i64 0, i32 0
   %f1 = getelementptr %struct.LmlLockEntry, ptr %slot, i64 0, i32 1
   %commit_field = getelementptr %struct.LmlLockEntry, ptr %slot, i64 0, i32 3
@@ -2413,6 +2423,79 @@ fill:
   ret i32 1
 fail:
   ret i32 0
+}
+
+; Reader and writer use half-full tables of one-based indices. Probe by
+; name across packages, or by spec within a single variant array.
+define internal ptr @lock_slot(ptr captures(address_is_null) %arr, ptr %slots, i64 %cap, i32 %i, i1 %by_spec) nounwind memory(read) alwaysinline {
+entry:
+  %el = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %i
+  %spec = getelementptr %struct.LmlLockEntry, ptr %el, i32 0, i32 1
+  %key = select i1 %by_spec, ptr %spec, ptr %el
+  %hash = call i64 @cli_hash_cstr(ptr %key)
+  %first = urem i64 %hash, %cap
+  br label %probe
+probe:
+  %pos = phi i64 [ %first, %entry ], [ %next, %collision ]
+  %slot = getelementptr i32, ptr %slots, i64 %pos
+  %old = load i32, ptr %slot, align 4
+  %empty = icmp eq i32 %old, 0
+  br i1 %empty, label %done, label %compare
+compare:
+  %prior = sub i32 %old, 1
+  %other = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %prior
+  %other_spec = getelementptr %struct.LmlLockEntry, ptr %other, i32 0, i32 1
+  %candidate = select i1 %by_spec, ptr %other_spec, ptr %other
+  %eq = call i32 @lml_str_eq(ptr %candidate, ptr %key)
+  %hit = icmp ne i32 %eq, 0
+  br i1 %hit, label %done, label %collision
+collision:
+  %inc = add i64 %pos, 1
+  %wrap = icmp eq i64 %inc, %cap
+  %next = select i1 %wrap, i64 0, i64 %inc
+  br label %probe
+done:
+  ret ptr %slot
+}
+
+; Count distinct keys in [begin, len) without moving any entries. An
+; allocation failure returns -1, never a valid count.
+define internal i32 @lock_distinct(ptr captures(none) %lf, i32 %begin, i1 %by_spec) nounwind {
+entry:
+  %lp = getelementptr %struct.LmlLockFile, ptr %lf, i64 0, i32 1
+  %len = load i32, ptr %lp, align 4
+  %n = sub i32 %len, %begin
+  %small = icmp ult i32 %n, 2
+  br i1 %small, label %trivial, label %alloc
+trivial:
+  ret i32 %n
+alloc:
+  %count = zext i32 %n to i64
+  %cap = mul i64 %count, 2
+  %bytes = mul i64 %cap, 4
+  %slots = call ptr @lml_alloc_zero(i64 %bytes)
+  %failed = icmp eq ptr %slots, null
+  br i1 %failed, label %fail, label %init
+init:
+  %arr = load ptr, ptr %lf, align 8
+  br label %loop
+loop:
+  %i = phi i32 [ %begin, %init ], [ %next, %loop ]
+  %total = phi i32 [ 0, %init ], [ %sum, %loop ]
+  %slot = call ptr @lock_slot(ptr %arr, ptr %slots, i64 %cap, i32 %i, i1 %by_spec)
+  %old = load i32, ptr %slot, align 4
+  %empty = icmp eq i32 %old, 0
+  %delta = zext i1 %empty to i32
+  %sum = add i32 %total, %delta
+  %next = add i32 %i, 1
+  store i32 %next, ptr %slot, align 4
+  %more = icmp ult i32 %next, %len
+  br i1 %more, label %loop, label %done
+done:
+  call void @lml_free(ptr %slots)
+  ret i32 %sum
+fail:
+  ret i32 -1
 }
 
 define internal i32 @parse_lock_entry(ptr %jc, ptr %name, ptr %lf) nounwind {
@@ -2499,14 +2582,10 @@ eat_cm:
 close:
   %ok_e = call i32 @lml_json_consume_if_byte(ptr %jc, i32 125)
   %e_bad = icmp eq i32 %ok_e, 0
-  br i1 %e_bad, label %fail, label %do_up
-do_up:
-  %dup = call ptr @lock_find_name_spec(ptr %lf, ptr %name, ptr %spec)
-  %unique = icmp eq ptr %dup, null
-  br i1 %unique, label %insert, label %fail
+  br i1 %e_bad, label %fail, label %insert
 insert:
-  %up = call i32 @cli_lock_upsert(ptr %lf, ptr %name, ptr %spec, ptr %commit, ptr %path)
-  ret i32 %up
+  %ok = call i32 @lock_put(ptr %lf, ptr %name, ptr %spec, ptr %commit, ptr %path, i1 true)
+  ret i32 %ok
 fail:
   ret i32 0
 }
@@ -2578,6 +2657,8 @@ pk_chk:
   %pe = icmp eq i32 %ppk, 125
   br i1 %pe, label %pk_close, label %pk_loop
 pk_loop:
+  %previous = phi i32 [ 0, %pk_chk ], [ %keys, %pk_eat ]
+  %keys = add i32 %previous, 1
   %ok_pn = call i32 @lml_json_parse_string_cstr(ptr %jc, ptr %pk_name, i32 128)
   %cpn = icmp eq i32 %ok_pn, 0
   br i1 %cpn, label %fail_free, label %pk_col
@@ -2586,14 +2667,13 @@ pk_col:
   %cpc = icmp eq i32 %ok_pc, 0
   br i1 %cpc, label %fail_free, label %pk_val
 pk_val:
-  %prior = call ptr @cli_lock_find(ptr %lf, ptr %pk_name)
-  %new_name = icmp eq ptr %prior, null
-  br i1 %new_name, label %pk_type, label %fail_free
-pk_type:
   ; v1 uses a single object. Multiple specs share one key with an array of objects.
   call void @lml_json_skip_ws(ptr %jc)
   %lead = call i32 @lml_json_peek_byte(ptr %jc)
   %variants = icmp eq i32 %lead, 91
+  ; Keep an index across appends, since the underlying array may move.
+  %len_ptr = getelementptr %struct.LmlLockFile, ptr %lf, i64 0, i32 1
+  %begin = load i32, ptr %len_ptr, align 4
   br i1 %variants, label %open_array, label %variant
 open_array:
   %open = call i32 @lml_json_consume_if_byte(ptr %jc, i32 91)
@@ -2614,7 +2694,11 @@ more_variants:
   br label %variant
 close_array:
   %close = call i32 @lml_json_consume_if_byte(ptr %jc, i32 93)
-  br label %pk_cm
+  %end = load i32, ptr %len_ptr, align 4
+  %num_specs = sub i32 %end, %begin
+  %specs = call i32 @lock_distinct(ptr %lf, i32 %begin, i1 true)
+  %unique = icmp eq i32 %specs, %num_specs
+  br i1 %unique, label %pk_cm, label %fail_free
 pk_cm:
   call void @lml_json_skip_ws(ptr %jc)
   %ppk2 = call i32 @lml_json_peek_byte(ptr %jc)
@@ -2624,8 +2708,13 @@ pk_eat:
   %pec = call i32 @lml_json_consume_if_byte(ptr %jc, i32 44)
   br label %pk_loop
 pk_close:
+  ; Each key contributes at least one entry. A repeated key reduces the
+  ; distinct name count even when its variants have disjoint specs.
+  %num_keys = phi i32 [ 0, %pk_chk ], [ %keys, %pk_cm ]
   %pce = call i32 @lml_json_consume_if_byte(ptr %jc, i32 125)
-  br label %after_top
+  %names = call i32 @lock_distinct(ptr %lf, i32 0, i1 false)
+  %distinct = icmp eq i32 %names, %num_keys
+  br i1 %distinct, label %after_top, label %fail_free
 do_sk:
   %rsk = call i32 @lml_json_skip_value(ptr %jc, i32 0)
   br label %after_top
@@ -2760,33 +2849,17 @@ init:
 loop:
   %head = phi i32 [ %len, %init ], [ %i, %insert ]
   %i = sub i32 %head, 1
-  %name = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %i
-  %hash = call i64 @cli_hash_cstr(ptr %name)
-  %first = urem i64 %hash, %cap
-  br label %probe
-probe:
-  %pos = phi i64 [ %first, %loop ], [ %next, %collision ]
-  %slot = getelementptr i32, ptr %slots, i64 %pos
+  %slot = call ptr @lock_slot(ptr %arr, ptr %slots, i64 %cap, i32 %i, i1 false)
   %old = load i32, ptr %slot, align 4
   %empty = icmp eq i32 %old, 0
-  br i1 %empty, label %insert, label %compare
-compare:
-  %prior = sub i32 %old, 1
-  %other = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %prior
-  %eq = call i32 @lml_str_eq(ptr %other, ptr %name)
-  %hit = icmp ne i32 %eq, 0
-  br i1 %hit, label %variant, label %collision
-collision:
-  %inc = add i64 %pos, 1
-  %wrap = icmp eq i64 %inc, %cap
-  %next = select i1 %wrap, i64 0, i64 %inc
-  br label %probe
+  br i1 %empty, label %insert, label %variant
 variant:
+  %prior = sub i32 %old, 1
   %flag = getelementptr %LockLink, ptr %links, i32 %prior, i32 1
   store i1 true, ptr %flag
   br label %insert
 insert:
-  %successor = phi i32 [ %len, %probe ], [ %prior, %variant ]
+  %successor = phi i32 [ %len, %loop ], [ %prior, %variant ]
   %link = getelementptr %LockLink, ptr %links, i32 %i
   store i32 %successor, ptr %link, align 4
   store i32 %head, ptr %slot, align 4

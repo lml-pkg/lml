@@ -1148,6 +1148,7 @@ entry:
   call void @cli_lock_free(ptr %lf)
   call void @test_hash_roundtrip(ptr %d_lk_f)
   call void @test_lock_variants()
+  call void @test_lock_reader(ptr %d_lk_f)
 
   %b1 = icmp ne i32 %mw, 0
   %b2 = icmp ne i32 %ml1, 0
@@ -1717,6 +1718,64 @@ entry:
   call void @cli_lock_free(ptr %lock)
   %ok = and i32 %initial, %mixed
   call void @lml_test_record(ptr @t_variants, i32 %ok)
+  ret void
+}
+
+@t_lock_read = private unnamed_addr constant [23 x i8] c"cli/lock_read_variants\00"
+@dup_keys = private unnamed_addr constant [88 x i8] c"{\22version\22:1,\22packages\22:{\22core\22:{\22spec\22:\22a\22},\22img\22:{\22spec\22:\22a\22},\22core\22:[{\22spec\22:\22b\22}]}}\00"
+@dup_specs = private unnamed_addr constant [153 x i8] c"{\22version\22:1,\22packages\22:{\22core\22:[{\22spec\22:\22a\22},{\22spec\22:\22b\22},{\22spec\22:\22c\22},{\22spec\22:\22d\22},{\22spec\22:\22e\22},{\22spec\22:\22f\22},{\22spec\22:\22g\22},{\22spec\22:\22h\22},{\22spec\22:\22a\22}]}}\00"
+
+; A rejected load must discard both its temporary index and partial entries.
+define internal i32 @reject_lock(ptr %path, ptr %json) nounwind {
+entry:
+  %lock = alloca %struct.LmlLockFile, align 8
+  %size = call i32 @lml_str_len(ptr %json)
+  %written = call i32 @cli_write_file(ptr %path, ptr %json, i32 %size)
+  %loaded = call i32 @cli_lock_load(ptr %path, ptr %lock)
+  %failed = icmp eq i32 %loaded, 0
+  %data = load ptr, ptr %lock, align 8
+  %clear = icmp eq ptr %data, null
+  %lp = getelementptr %struct.LmlLockFile, ptr %lock, i32 0, i32 1
+  %cp = getelementptr %struct.LmlLockFile, ptr %lock, i32 0, i32 2
+  %len = load i32, ptr %lp, align 4
+  %cap = load i32, ptr %cp, align 4
+  %counts = or i32 %len, %cap
+  %empty = icmp eq i32 %counts, 0
+  call void @cli_lock_free(ptr %lock)
+  %a = and i1 %failed, %clear
+  %b = and i1 %a, %empty
+  %ok = zext i1 %b to i32
+  %result = and i32 %written, %ok
+  ret i32 %result
+}
+
+define internal void @test_lock_reader(ptr %path) nounwind {
+entry:
+  %lock = alloca %struct.LmlLockFile, align 8
+  ; Reject a repeated key even with disjoint specs, and a repeated spec
+  ; after growing past eight entries. Different packages may share specs.
+  %keys = call i32 @reject_lock(ptr %path, ptr @dup_keys)
+  %specs = call i32 @reject_lock(ptr %path, ptr @dup_specs)
+  %size = call i32 @lml_str_len(ptr @lock_variants)
+  %written = call i32 @cli_write_file(ptr %path, ptr @lock_variants, i32 %size)
+  %loaded = call i32 @cli_lock_load(ptr %path, ptr %lock)
+  %same = call i32 @check_lock_bytes(ptr %lock, ptr @lock_variants)
+  %pin = call ptr @cli_lock_find(ptr %lock, ptr @d_sp_core)
+  %found = icmp ne ptr %pin, null
+  br i1 %found, label %check, label %done
+check:
+  %spec = getelementptr %struct.LmlLockEntry, ptr %pin, i32 0, i32 1
+  %first = call i32 @lml_str_eq(ptr %spec, ptr @spec_a)
+  br label %done
+done:
+  %active = phi i32 [ 0, %entry ], [ %first, %check ]
+  call void @cli_lock_free(ptr %lock)
+  %dups = and i32 %keys, %specs
+  %io = and i32 %written, %loaded
+  %order = and i32 %same, %active
+  %valid = and i32 %io, %order
+  %ok = and i32 %valid, %dups
+  call void @lml_test_record(ptr @t_lock_read, i32 %ok)
   ret void
 }
 
