@@ -1,0 +1,145 @@
+"""Exercise LLVM-generated calls, not explicit references to C memory functions."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+LML = ROOT / 'build' / ('lml.exe' if os.name == 'nt' else 'lml')
+# Match the standard library candidates used by bootstrap.
+CANDIDATES = [ROOT.parent / 'lml-std', ROOT.parent / 'std', ROOT / 'build/std']
+if os.getenv('LML_STD_DIR'):
+    CANDIDATES.insert(0, Path(os.environ['LML_STD_DIR']))
+STD = next(path for path in CANDIDATES if (path / 'core/core.ll').is_file())
+
+TRANSFER = '''
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1 immarg)
+declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)
+
+define dso_local void @transfer(ptr %dst, ptr %src, i64 %n) noinline nounwind {
+entry:
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %src, i64 %n, i1 false)
+  %p = getelementptr i8, ptr %dst, i64 1
+  call void @llvm.memmove.p0.p0.i64(ptr %p, ptr %dst, i64 %n, i1 false)
+  call void @llvm.memset.p0.i64(ptr %src, i8 7, i64 %n, i1 false)
+  ret void
+}
+'''
+
+APP = '''
+@length = internal global i64 257
+@a = internal global [259 x i8] zeroinitializer
+@b = internal global [257 x i8] zeroinitializer
+
+define dso_local i32 @main() nounwind {
+entry:
+  %n = load volatile i64, ptr @length
+  store i8 42, ptr getelementptr (i8, ptr @b, i64 256)
+  call void @transfer(ptr @a, ptr @b, i64 %n)
+  %last = load i8, ptr getelementptr (i8, ptr @a, i64 257)
+  %guard = load i8, ptr getelementptr (i8, ptr @a, i64 258)
+  %ok = icmp eq i8 %last, 42
+  %safe = icmp eq i8 %guard, 0
+  %both = and i1 %ok, %safe
+  %source = load i8, ptr @b
+  %filled = icmp eq i8 %source, 7
+  %all = and i1 %both, %filled
+  %rc = select i1 %all, i32 0, i32 1
+  ret i32 %rc
+}
+'''
+
+
+def run(*args, **kwargs):
+    return subprocess.check_output(args, timeout=90, text=True, **kwargs)
+
+
+class Libcalls(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+
+    def test_native(self):
+        # Use the actual CLI, including its separate Mach-O linker path.
+        host, entry = {'linux': ('linux', '_start'), 'win32': ('windows', 'mainCRTStartup'),
+                       'darwin': ('macos', 'main')}[sys.platform]
+        exe = self.path / ('probe.exe' if os.name == 'nt' else 'probe')
+        app = TRANSFER + APP
+        if host != 'macos':
+            app += f'''
+declare void @lml_exit(i32)
+define dso_local void @{entry}() nounwind alignstack(16) {{
+entry:
+  %rc = call i32 @main()
+  call void @lml_exit(i32 %rc)
+  unreachable
+}}
+'''
+        shutil.copytree(STD / 'core', self.path / 'core')
+        (self.path / 'app.ll').write_text(app)
+        manifest = {'name': 'probe', 'version': '0.0.1', 'platforms': [host],
+                    'sources': ['app.ll'], 'dependencies': {'lml/core': 'path:core'},
+                    'targets': {host: {'entry': entry, 'out': exe.name}}}
+        (self.path / 'lml.json').write_text(json.dumps(manifest))
+        for mode in ('full', 'thin'):
+            with self.subTest(mode=mode):
+                run(LML, 'build', '--opt', 'O3', '--lto', mode, '--rebuild', cwd=self.path)
+                run(exe, cwd=self.path)
+                if host == 'macos':
+                    libs = run('otool', '-L', exe).splitlines()[1:]
+                    self.assertEqual([line.split()[0] for line in libs], ['/usr/lib/libSystem.B.dylib'])
+                    self.assertNotRegex(run('nm', '-u', exe), r'\b_mem(?:cpy|move|set)\b')
+                elif host == 'windows':
+                    imports = run('llvm-readobj', '--coff-imports', exe)
+                    self.assertEqual(set(re.findall(r'^\s*name: (\S+)', imports.lower(), re.M)),
+                                     {'kernel32.dll'})
+                else:
+                    self.assertRegex(run('llvm-readobj', '--needed-libs', exe), r'NeededLibraries \[\s*\]')
+                    self.assertNotIn('PT_INTERP', run('llvm-readobj', '--program-headers', exe))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires both ELF and COFF LLD drivers')
+    def test_archive(self):
+        # Isolate the runtime leaves. No explicit reference, whole-archive or
+        # --undefined option may force their extraction before LTO.
+        p = self.path
+        (p / 'probe.ll').write_text(TRANSFER)
+        run('llvm-extract', '--func=memset', '--func=memcpy', '--func=memmove',
+            STD / 'core/core.ll', '-o', p / 'runtime.bc')
+        for abi in ('unknown-linux-gnu', 'pc-windows-msvc'):
+            for arch in ('x86_64', 'aarch64'):
+                for mode in ('full', 'thin'):
+                    with self.subTest(abi=abi, arch=arch, mode=mode):
+                        self.archive(f'{arch}-{abi}', mode)
+
+    def archive(self, target, mode):
+        p = self.path
+        for src, out in [('probe.ll', 'probe.o'), ('runtime.bc', 'runtime.o')]:
+            run('clang', '-target', target, '-Wno-override-module', '-O3', f'-flto={mode}',
+                '-c', src, '-o', out, cwd=p)
+        self.assertNotRegex(run('llvm-nm', '--undefined-only', 'probe.o', cwd=p),
+                            r'\bmem(?:cpy|move|set)\b')
+        run('llvm-ar', 'rcs', 'runtime.a', 'runtime.o', cwd=p)
+        if 'windows' in target:
+            link = ['lld-link', '/nodefaultlib', '/entry:transfer', '/subsystem:console',
+                    '/out:probe.exe', '/map:probe.map', 'probe.o']
+        else:
+            link = ['ld.lld', '-static', '-e', 'transfer', '-Map=probe.map', '-o', 'probe', 'probe.o']
+        missing = subprocess.run(link, cwd=p, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(missing.returncode, 0)
+        for symbol in ('memcpy', 'memmove', 'memset'):
+            self.assertIn(symbol, missing.stderr)
+        run(*link, 'runtime.a', cwd=p)
+        symbols = (p / 'probe.map').read_text()
+        for symbol in ('memcpy', 'memmove', 'memset'):
+            self.assertRegex(symbols, rf'\s{symbol}(?:\s|$)')
+
+
+if __name__ == '__main__':
+    unittest.main()

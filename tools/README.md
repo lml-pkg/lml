@@ -50,3 +50,22 @@ latency. No I/O, pinning or worker creation is timed. Kernel loop/input generati
 ordinary ABI calls and checksum accumulation are timed; no cross-module LTO or
 fast math. Use identical conditions, report the median and spread, and keep the
 machine free of competing work. CI never runs timing trials.
+
+### Implicit LLVM memory libcalls
+
+After bootstrap, run `python3 tools/test_libcalls.py` with LLVM 23 on `PATH`.
+The native test builds and runs a temporary CLI project with both full and
+local thin LTO. It uses a volatile length, copies nonuniform bytes, moves an
+overlapping range and only then fills the source: a fill *before* copying
+can fold the copy into another fill. It checks output bytes and the platform
+import policy (static Linux, kernel32 on Windows, libSystem on macOS).
+On macOS it also rejects unresolved memory primitives: the standalone runtime,
+not libSystem, must supply those. This exercises the CLI's Mach-O path, not
+an assumption that ELF's LTO behavior applies there.
+
+On Linux, the archive test uses `llvm-extract` on the bootstrap standard
+library and `llvm-ar` to build a bitcode archive. The same caller must fail
+without all three symbols, then link without an explicit reference to any
+of them. Maps are checked for x64 and arm64 ELF and COFF, full and local thin
+LTO. This part is a link test, not execution on foreign hosts. No distributed
+ThinLTO or Mach-O archive support is assumed.

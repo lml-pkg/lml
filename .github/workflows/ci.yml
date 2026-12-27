@@ -73,6 +73,9 @@ jobs:
           .\build\lml.exe lint
           if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe lint failed" }
 
+      - name: Check implicit memory libcalls (full and thin LTO)
+        run: python tools/test_libcalls.py
+
       - name: Run zero-CRT CLI unit tests (Oz & O2)
         shell: pwsh
         run: |
@@ -214,6 +217,9 @@ jobs:
 
       - name: Check project analysis and shared declarations
         run: python3 tools/test_analysis.py
+
+      - name: Check implicit memory libcalls (full and thin LTO)
+        run: python3 tools/test_libcalls.py
 
       - name: Run zero-libc CLI unit tests (Oz & O2)
         run: |
@@ -425,6 +431,9 @@ jobs:
 
       - name: Check project analysis and shared declarations
         run: python3 tools/test_analysis.py
+
+      - name: Check implicit memory libcalls (full and thin LTO)
+        run: python3 tools/test_libcalls.py
 
       - name: Run CLI unit tests (Oz & O2)
         run: |
