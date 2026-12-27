@@ -13,6 +13,50 @@ import unittest
 CLI = Path(__file__).resolve().parents[1] / 'build' / 'lml.exe'
 
 
+def probe_console():
+    # Only run in the disposable console created by WindowsConsole. No init
+    # or other CLI command may precede the first code-page measurement.
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    original = kernel.GetConsoleOutputCP()
+    if not original:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not kernel.SetConsoleOutputCP(437):
+            raise ctypes.WinError(ctypes.get_last_error())
+        for command, expected in [('version', 0), ('build', 1)]:
+            before = kernel.GetConsoleOutputCP()
+            if before != 437:
+                raise AssertionError(f'unexpected console baseline: {before}')
+            # The probe itself is captured for diagnostics. Connect the CLI
+            # to the new console, not those pipes, to exercise console writes.
+            with open('CONOUT$', 'wb', buffering=0) as output:
+                result = subprocess.run([CLI, command], stdout=output, stderr=output,
+                                        stdin=subprocess.DEVNULL, timeout=30)
+            after = kernel.GetConsoleOutputCP()
+            if after != before or result.returncode != expected:
+                raise AssertionError(
+                    f'{command}: CP {before} -> {after}, exit {result.returncode}')
+    finally:
+        if not kernel.SetConsoleOutputCP(original):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'requires Windows')
+class WindowsConsole(unittest.TestCase):
+    def test_console_code_page(self):
+        # Do not change the developer's console or depend on CI having one.
+        with tempfile.TemporaryDirectory() as root:
+            result = subprocess.run(
+                [sys.executable, Path(__file__).resolve(), '--probe-console'],
+                cwd=root, creationflags=subprocess.CREATE_NEW_CONSOLE,
+                capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_no_console_setter_import(self):
+        imports = subprocess.check_output(['llvm-readobj', '--coff-imports', CLI])
+        self.assertNotIn(b'SetConsoleOutputCP', imports)
+
+
 @unittest.skipUnless(sys.platform == 'win32', 'requires Windows and the SDK')
 class WindowsDriver(unittest.TestCase):
     def setUp(self):
@@ -28,11 +72,7 @@ class WindowsDriver(unittest.TestCase):
         self.assertEqual(p.returncode, status, (p.stdout[-500:], p.stderr[-800:]))
         return p
 
-    def test_console_and_sdk(self):
-        cp = ctypes.windll.kernel32.GetConsoleOutputCP
-        before = cp()
-        self.cli('version')
-        self.assertEqual(cp(), before)
+    def test_sdk(self):
         env = dict(os.environ, LML_WINSDK_DIR=str(self.root / 'missing'))
         bad = self.cli('build', status=1, env=env)
         self.assertIn(b'SDK', bad.stderr)
@@ -103,4 +143,7 @@ class WindowsDriver(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    if sys.argv[1:] == ['--probe-console']:
+        probe_console()
+    else:
+        unittest.main()
