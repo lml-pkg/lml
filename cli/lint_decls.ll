@@ -3410,7 +3410,8 @@ cleanup:
 @dups_ok = private unnamed_addr constant [35 x i8] c"lml lint: duplicate scan complete\0A\00", align 1
 @abi_ignore = private unnamed_addr constant [90 x i8] c"ccc\00nocapture\00noalias\00noundef\00nonnull\00readonly\00readnone\00writeonly\00returned\00nofree\00immarg\00\00", align 1
 @abi_param = private unnamed_addr constant [78 x i8] c"captures\00dereferenceable\00dereferenceable_or_null\00range\00initializes\00nofpclass\00\00", align 1
-@abi_align = private unnamed_addr constant [6 x i8] c"align\00", align 1
+@abi_zero = private unnamed_addr constant [2 x i8] c"0\00", align 1
+@abi_padded_int = private unnamed_addr constant [3 x i8] c"i0\00", align 1
 @abi_cc = private unnamed_addr constant [3 x i8] c"cc\00", align 1
 @abi_byval = private unnamed_addr constant [6 x i8] c"byval\00", align 1
 @abi_flags = private unnamed_addr constant [66 x i8] c"signext\00zeroext\00inreg\00nest\00swiftself\00swifterror\00swiftasync\00noext\00\00", align 1
@@ -3494,6 +3495,30 @@ unknown:
   ret %Tok %name
 }
 
+; Drop leading zeroes without parsing a potentially wide decimal into a host
+; integer. Keep one digit for zero and the original end for the lexer cursor.
+define internal %Tok @abi_decimal(%Tok %digits) nounwind memory(read) {
+entry:
+  %begin = extractvalue %Tok %digits, 0
+  %end = extractvalue %Tok %digits, 1
+  %empty = icmp eq ptr %begin, %end
+  br i1 %empty, label %unchanged, label %scan
+scan:
+  %p = phi ptr [ %begin, %entry ], [ %next, %scan ]
+  %c = load i8, ptr %p
+  %zero = icmp eq i8 %c, 48
+  %next = getelementptr i8, ptr %p, i32 1
+  %more = icmp ne ptr %next, %end
+  %skip = and i1 %zero, %more
+  br i1 %skip, label %scan, label %done
+done:
+  %x = insertvalue %Tok %digits, ptr %p, 0
+  %result = insertvalue %Tok %x, i8 %c, 3
+  ret %Tok %result
+unchanged:
+  ret %Tok %digits
+}
+
 ; Numeric conventions are the uncommon case. Keep unassigned IDs distinct.
 define internal %Tok @abi_convention(%Tok %digits) nounwind memory(read) {
 entry:
@@ -3558,7 +3583,7 @@ alignment:
   br i1 %keep, label %write, label %ok
 write:
   %n = call i32 @tok_size(%Tok %align)
-  %c = call i32 @lml_buf_push_cstr(ptr %out, ptr @abi_align)
+  %c = call i32 @lml_buf_push_cstr(ptr %out, ptr @kw_align)
   %d = call i32 @lml_buf_push_bytes(ptr %out, ptr %p, i32 %n)
   %e = call i32 @lml_buf_push_u8(ptr %out, i8 32)
   %cd = and i32 %c, %d
@@ -3572,7 +3597,7 @@ fail:
 }
 
 ; Strip optimizer-only promises, not calling conventions or ABI attributes.
-; Keep typed attributes, varargs and address spaces in the token stream.
+; Keep typed attributes, varargs and non-default address spaces.
 define internal i1 @check_signature(ptr %index, ptr %seen, ptr %types, ptr %decls, ptr %sig, %Tok %name, ptr %file) nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
@@ -3597,6 +3622,7 @@ loop:
     i8 44, label %separator
     i8 41, label %separator
     i8 99, label %cc_test
+    i8 48, label %decimal
   ]
 separator:
   %outer = icmp eq i32 %depth, 1
@@ -3625,7 +3651,8 @@ spaced:
   br label %map_cc
 map_cc:
   %digits = phi %Tok [ %id, %joined ], [ %number, %spaced ]
-  %convention = call %Tok @abi_convention(%Tok %digits)
+  %cc_id = call %Tok @abi_decimal(%Tok %digits)
+  %convention = call %Tok @abi_convention(%Tok %cc_id)
   %default = call i1 @tok_eq(%Tok %convention, ptr @abi_ignore)
   br i1 %default, label %advance, label %copy
 classify:
@@ -3637,13 +3664,33 @@ attr:
   br i1 %ignored, label %advance, label %check_arg
 check_arg:
   %group = call i1 @tok_in(%Tok %t, ptr @abi_param)
-  %align = call i1 @tok_eq(%Tok %t, ptr @abi_align)
-  %skip = or i1 %group, %align
-  br i1 %skip, label %argument, label %flag
-argument:
+  %align = call i1 @tok_eq(%Tok %t, ptr @kw_align)
+  %space = call i1 @tok_eq(%Tok %t, ptr @kw_addrspace)
+  %numbered = or i1 %align, %space
+  %has_arg = or i1 %group, %numbered
+  br i1 %has_arg, label %read_arg, label %flag
+read_arg:
   %arg = call %Tok @next(%Tok %t, ptr %limit)
+  br i1 %group, label %argument, label %read_number
+read_number:
+  ; LLVM accepts both align N and align(N). Keep the group end separate
+  ; from its numeric value so an alignment never compares as just '('.
+  %kind = extractvalue %Tok %arg, 3
+  %paren = icmp eq i8 %kind, 40
+  br i1 %paren, label %unwrap, label %normalize
+unwrap:
+  %inner = call %Tok @next(%Tok %arg, ptr %limit)
+  br label %normalize
+normalize:
+  %raw = phi %Tok [ %arg, %read_number ], [ %inner, %unwrap ]
+  %value = call %Tok @abi_decimal(%Tok %raw)
+  %zero = call i1 @tok_eq(%Tok %value, ptr @abi_zero)
+  %consume = or i1 %align, %zero
+  %updated = select i1 %align, %Tok %value, %Tok %alignment
+  br i1 %consume, label %argument, label %plain
+argument:
+  %pending = phi %Tok [ %alignment, %read_arg ], [ %updated, %normalize ]
   %last = call %Tok @group_end(%Tok %arg, ptr %limit)
-  %pending = select i1 %align, %Tok %arg, %Tok %alignment
   br label %advance
 flag:
   %pos = call i32 @token_position(%Tok %t, ptr @abi_flags)
@@ -3655,10 +3702,27 @@ resolve:
   %layout = call %Tok @known_layout(ptr %index, ptr %types, %Tok %t)
   br label %copy
 plain:
+  %starts_i = icmp eq i8 %k, 105
+  br i1 %starts_i, label %int_type, label %copy
+int_type:
+  %tp = extractvalue %Tok %t, 0
+  %tn = call i32 @tok_size(%Tok %t)
+  %padded = call i32 @slice_starts_with(ptr %tp, i32 %tn, ptr @abi_padded_int)
+  %trim = icmp ne i32 %padded, 0
+  br i1 %trim, label %width, label %copy
+width:
+  %ip = call i32 @lml_buf_push_u8(ptr %buf, i8 105)
+  %ip_ok = icmp ne i32 %ip, 0
+  %w = getelementptr i8, ptr %tp, i32 1
+  %width_digits = insertvalue %Tok %t, ptr %w, 0
+  br i1 %ip_ok, label %decimal, label %fail
+decimal:
+  %decimal_tok = phi %Tok [ %t, %loop ], [ %width_digits, %width ]
+  %canonical = call %Tok @abi_decimal(%Tok %decimal_tok)
   br label %copy
 copy:
-  %piece = phi %Tok [ %layout, %resolve ], [ %t, %plain ], [ %convention, %map_cc ]
-  %consumed = phi %Tok [ %t, %resolve ], [ %t, %plain ], [ %digits, %map_cc ]
+  %piece = phi %Tok [ %layout, %resolve ], [ %t, %plain ], [ %t, %int_type ], [ %canonical, %decimal ], [ %convention, %map_cc ]
+  %consumed = phi %Tok [ %t, %resolve ], [ %t, %plain ], [ %t, %int_type ], [ %t, %decimal ], [ %digits, %map_cc ]
   %ptr = extractvalue %Tok %piece, 0
   %size = call i32 @tok_size(%Tok %piece)
   %a = call i32 @lml_buf_push_bytes(ptr %buf, ptr %ptr, i32 %size)

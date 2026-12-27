@@ -98,6 +98,7 @@ declare void @cli_manifest_free(ptr)
 declare void @cli_lock_init(ptr)
 declare i32 @cli_lock_upsert(ptr, ptr, ptr, ptr, ptr)
 declare i32 @cli_lock_save(ptr, ptr)
+declare i32 @cli_lock_serialize(ptr, ptr)
 declare i32 @cli_lock_load(ptr, ptr)
 declare ptr @cli_lock_find(ptr, ptr)
 declare void @cli_lock_free(ptr)
@@ -1146,6 +1147,7 @@ entry:
   %ll = call i32 @cli_lock_load(ptr %d_lk_f, ptr %lf)
   call void @cli_lock_free(ptr %lf)
   call void @test_hash_roundtrip(ptr %d_lk_f)
+  call void @test_lock_variants()
 
   %b1 = icmp ne i32 %mw, 0
   %b2 = icmp ne i32 %ml1, 0
@@ -1674,6 +1676,49 @@ entry:
 @sha256 = private unnamed_addr constant [65 x i8] c"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\00"
 @spec1 = private unnamed_addr constant [15 x i8] c"github:org/one\00"
 @spec2 = private unnamed_addr constant [15 x i8] c"github:org/two\00"
+
+@t_variants = private unnamed_addr constant [23 x i8] c"cli/lock_variant_order\00"
+@img_name = private unnamed_addr constant [4 x i8] c"img\00"
+@spec_a = private unnamed_addr constant [7 x i8] c"path:a\00"
+@spec_b = private unnamed_addr constant [7 x i8] c"path:b\00"
+@spec_c = private unnamed_addr constant [7 x i8] c"path:c\00"
+@lock_empty = private unnamed_addr constant [41 x i8] c"{\0A  \22version\22: 1,\0A  \22packages\22: {\0A  }\0A}\0A\00"
+@lock_variants = private unnamed_addr constant [267 x i8] c"{\0A  \22version\22: 1,\0A  \22packages\22: {\0A    \22core\22: [{\0A      \22spec\22: \22path:a\22\0A    },{\0A      \22spec\22: \22path:b\22\0A    },{\0A      \22spec\22: \22path:c\22\0A    }],\0A    \22img\22: [{\0A      \22spec\22: \22path:a\22\0A    },{\0A      \22spec\22: \22path:c\22\0A    }],\0A    \22sub\22: {\0A      \22spec\22: \22path:b\22\0A    }\0A  }\0A}\0A\00"
+
+define internal i32 @check_lock_bytes(ptr %lock, ptr %expected) nounwind {
+entry:
+  %buf = alloca %struct.LmlByteBuf, align 8
+  %rc = call i32 @cli_lock_serialize(ptr %lock, ptr %buf)
+  %ok = icmp ne i32 %rc, 0
+  br i1 %ok, label %check, label %failed
+check:
+  %text = load ptr, ptr %buf, align 8
+  %equal = call i32 @lml_str_eq(ptr %text, ptr %expected)
+  call void @lml_buf_free(ptr %buf)
+  ret i32 %equal
+failed:
+  ret i32 0
+}
+
+define internal void @test_lock_variants() nounwind {
+entry:
+  %lock = alloca %struct.LmlLockFile, align 8
+  call void @cli_lock_init(ptr %lock)
+  %initial = call i32 @check_lock_bytes(ptr %lock, ptr @lock_empty)
+  ; core and img collide in a 12-slot table. Interleave their variants
+  ; around a singleton and keep each name's first spec active.
+  call i32 @cli_lock_upsert(ptr %lock, ptr @d_sp_core, ptr @spec_a, ptr @empty, ptr @empty)
+  call i32 @cli_lock_upsert(ptr %lock, ptr @img_name, ptr @spec_a, ptr @empty, ptr @empty)
+  call i32 @cli_lock_upsert(ptr %lock, ptr @d_sp_core, ptr @spec_b, ptr @empty, ptr @empty)
+  call i32 @cli_lock_upsert(ptr %lock, ptr @d_sp_sub, ptr @spec_b, ptr @empty, ptr @empty)
+  call i32 @cli_lock_upsert(ptr %lock, ptr @img_name, ptr @spec_c, ptr @empty, ptr @empty)
+  call i32 @cli_lock_upsert(ptr %lock, ptr @d_sp_core, ptr @spec_c, ptr @empty, ptr @empty)
+  %mixed = call i32 @check_lock_bytes(ptr %lock, ptr @lock_variants)
+  call void @cli_lock_free(ptr %lock)
+  %ok = and i32 %initial, %mixed
+  call void @lml_test_record(ptr @t_variants, i32 %ok)
+  ret void
+}
 
 define internal i32 @check_pin(ptr %lock, ptr %name, ptr %expected) nounwind {
 entry:

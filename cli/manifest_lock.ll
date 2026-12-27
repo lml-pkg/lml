@@ -2737,22 +2737,63 @@ close_el:
   ret i32 %acc_n
 }
 
-; Find the next variant without rearranging the active entries.
-define internal i32 @next_variant(ptr %arr, i32 %len, ptr %name, i32 %start) nounwind {
+; Each entry links to the next variant (len if last). Only the first
+; occurrence of each name has its "is variant" flag clear.
+%LockLink = type { i32, i1 }
+
+; Walk backwards so prepending each entry preserves the active spec and
+; original variant order. A half-full table of one-based head indices
+; follows the links in the same allocation. Zero denotes an empty slot.
+define internal ptr @lock_links(ptr %arr, i32 %len) nounwind {
 entry:
-  br label %scan
-scan:
-  %i = phi i32 [ %start, %entry ], [ %next, %compare ]
-  %next = add i32 %i, 1
-  %end = icmp eq i32 %next, %len
-  br i1 %end, label %done, label %compare
+  %count = zext i32 %len to i64
+  %cap = mul i64 %count, 2
+  %link_bytes = mul i64 %count, ptrtoint (ptr getelementptr (%LockLink, ptr null, i64 1) to i64)
+  %slot_bytes = mul i64 %cap, 4
+  %bytes = add i64 %link_bytes, %slot_bytes
+  %links = call ptr @lml_alloc_zero(i64 %bytes)
+  %failed = icmp eq ptr %links, null
+  br i1 %failed, label %done, label %init
+init:
+  %slots = getelementptr %LockLink, ptr %links, i64 %count
+  br label %loop
+loop:
+  %head = phi i32 [ %len, %init ], [ %i, %insert ]
+  %i = sub i32 %head, 1
+  %name = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %i
+  %hash = call i64 @cli_hash_cstr(ptr %name)
+  %first = urem i64 %hash, %cap
+  br label %probe
+probe:
+  %pos = phi i64 [ %first, %loop ], [ %next, %collision ]
+  %slot = getelementptr i32, ptr %slots, i64 %pos
+  %old = load i32, ptr %slot, align 4
+  %empty = icmp eq i32 %old, 0
+  br i1 %empty, label %insert, label %compare
 compare:
-  %other = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %next
+  %prior = sub i32 %old, 1
+  %other = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %prior
   %eq = call i32 @lml_str_eq(ptr %other, ptr %name)
   %hit = icmp ne i32 %eq, 0
-  br i1 %hit, label %done, label %scan
+  br i1 %hit, label %variant, label %collision
+collision:
+  %inc = add i64 %pos, 1
+  %wrap = icmp eq i64 %inc, %cap
+  %next = select i1 %wrap, i64 0, i64 %inc
+  br label %probe
+variant:
+  %flag = getelementptr %LockLink, ptr %links, i32 %prior, i32 1
+  store i1 true, ptr %flag
+  br label %insert
+insert:
+  %successor = phi i32 [ %len, %probe ], [ %prior, %variant ]
+  %link = getelementptr %LockLink, ptr %links, i32 %i
+  store i32 %successor, ptr %link, align 4
+  store i32 %head, ptr %slot, align 4
+  %end = icmp eq i32 %i, 0
+  br i1 %end, label %done, label %loop
 done:
-  ret i32 %next
+  ret ptr %links
 }
 
 ; Transfers a newly initialized buffer to the caller on success.
@@ -2765,14 +2806,17 @@ entry:
   %arr = load ptr, ptr %p0, align 8
   %len = load i32, ptr %p1, align 4
   %any = icmp sgt i32 %len, 0
-  br i1 %any, label %loop, label %finish
+  br i1 %any, label %index, label %finish
+index:
+  %links = call ptr @lock_links(ptr %arr, i32 %len)
+  %failed = icmp eq ptr %links, null
+  br i1 %failed, label %oom_fail, label %loop
 loop:
-  %i = phi i32 [ 0, %entry ], [ %i1, %next ]
-  %acc = phi i32 [ %h, %entry ], [ %acc_n, %next ]
-  %el = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %i
-  %first = call ptr @cli_lock_find(ptr %lf, ptr %el)
-  %emit = icmp eq ptr %first, %el
-  br i1 %emit, label %check_sep, label %next
+  %i = phi i32 [ 0, %index ], [ %i1, %next ]
+  %acc = phi i32 [ %h, %index ], [ %acc_n, %next ]
+  %flag = getelementptr %LockLink, ptr %links, i32 %i, i32 1
+  %variant = load i1, ptr %flag
+  br i1 %variant, label %next, label %check_sep
 check_sep:
   %gt0 = icmp sgt i32 %i, 0
   br i1 %gt0, label %sep, label %item
@@ -2781,6 +2825,7 @@ sep:
   br label %item
 item:
   %sep_ok = phi i32 [ 1, %check_sep ], [ %sc, %sep ]
+  %el = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %i
   %a1 = call i32 @lml_buf_push_cstr(ptr %out_buf, ptr @j_ind4)
   %s0 = call i32 @emit_j_str(ptr %out_buf, ptr %el)
   %a2 = call i32 @lml_buf_push_cstr(ptr %out_buf, ptr @j_colon)
@@ -2788,7 +2833,8 @@ item:
   %b = and i32 %a1, %s0
   %c = and i32 %a, %b
   %prefix = and i32 %c, %a2
-  %second = call i32 @next_variant(ptr %arr, i32 %len, ptr %el, i32 %i)
+  %link = getelementptr %LockLink, ptr %links, i32 %i
+  %second = load i32, ptr %link, align 4
   %single = icmp eq i32 %second, %len
   br i1 %single, label %object, label %array
 object:
@@ -2806,7 +2852,8 @@ variants:
   %sofar = and i32 %prior, %comma
   %record = getelementptr %struct.LmlLockEntry, ptr %arr, i32 %v
   %wrote = call i32 @emit_lock_entry(ptr %out_buf, ptr %record, i32 %sofar)
-  %vn = call i32 @next_variant(ptr %arr, i32 %len, ptr %el, i32 %v)
+  %following = getelementptr %LockLink, ptr %links, i32 %v
+  %vn = load i32, ptr %following, align 4
   %last = icmp eq i32 %vn, %len
   br i1 %last, label %close_array, label %variants
 close_array:
@@ -2819,6 +2866,7 @@ next:
   %more = icmp slt i32 %i1, %len
   br i1 %more, label %loop, label %end_nl
 end_nl:
+  call void @lml_free(ptr %links)
   %en1 = call i32 @lml_buf_push_cstr(ptr %out_buf, ptr @j_nl)
   %en_ok = and i32 %acc_n, %en1
   br label %finish
