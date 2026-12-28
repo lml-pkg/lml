@@ -16,15 +16,17 @@ declare ptr @lml_str_list_get(ptr, i32)
 declare i32 @lml_fs_stat(ptr, i32, ptr, ptr)
 declare i32 @lml_fs_read_regular_append_to_buf(ptr, ptr, i32)
 declare i32 @lml_fs_write_all(i64, ptr, i64, ptr)
+declare i32 @lml_fs_write_file_atomic(ptr, ptr, i32, i32, ptr)
+declare i32 @lml_fs_write_file_exclusive(ptr, ptr, i32, i32, ptr)
 declare i32 @lml_process_run(ptr, i32, ptr, ptr, ptr, i32, i32, i32, ptr)
 declare i64 @lml_process_spawn(ptr, i32, ptr, ptr, ptr)
 declare i64 @lml_process_wait_any(ptr, i32, ptr)
 declare i32 @cli_find_tool(ptr, ptr, i32)
-declare hidden void @cli_report_launch_error(ptr, i32)
+declare hidden void @cli_report_os_error(ptr, i32, i1)
+declare hidden i1 @cli_output_path_ok(ptr)
 
 ; lml/core imports
 declare ptr @lml_arch_name()
-declare ptr @memcpy(ptr, ptr, i64)
 declare void @lml_buf_init(ptr)
 declare void @lml_buf_free(ptr)
 declare i32 @lml_buf_push_u32_dec(ptr, i32)
@@ -58,7 +60,6 @@ declare i32 @cli_get_args_checked(ptr)
 declare i8 @cli_path_sep()
 declare i1 @cli_native_path_ok(ptr)
 declare i32 @cli_scan_files_ext_checked(ptr, ptr, i32, ptr)
-declare i32 @cli_get_pid()
 
 ; Directory skip list for recursive `.ll` scanning
 @s_skip_git = private unnamed_addr constant [5 x i8] c".git\00", align 1
@@ -71,9 +72,6 @@ declare i32 @cli_get_pid()
 ; ============================================================================
 ; Host and filesystem helpers
 ; ============================================================================
-
-@oc_serial = internal global i32 0, align 4
-@oc_tmp = private constant [6 x i8] c".lml-\00"
 
 define dso_local ptr @cli_host_arch() nounwind {
 entry:
@@ -254,36 +252,58 @@ entry:
   ret i32 %ok
 }
 
-; Caller provides 22 bytes. Exclusive creation arbitrates collisions with
-; stale files and concurrent writers, even across PID reuse.
-define hidden void @cli_temp_name(ptr %out) nounwind {
+define dso_local i32 @cli_write_file_excl(ptr %path, ptr %data, i32 %len) nounwind {
 entry:
-  %prefix = call ptr @memcpy(ptr %out, ptr @oc_tmp, i64 5)
-  %pid = call i32 @cli_get_pid()
-  %serial = atomicrmw add ptr @oc_serial, i32 1 monotonic
-  %hi = zext i32 %pid to i64
-  %shift = shl i64 %hi, 32
-  %lo = zext i32 %serial to i64
-  %id = or i64 %shift, %lo
-  br label %loop
-loop:
-  %v = phi i64 [ %id, %entry ], [ %rest, %loop ]
-  %i = phi i64 [ 20, %entry ], [ %prev, %loop ]
-  %byte = trunc i64 %v to i8
-  %n = and i8 %byte, 15
-  %digit = icmp ult i8 %n, 10
-  %offset = select i1 %digit, i8 48, i8 87
-  %ch = add i8 %n, %offset
-  %p = getelementptr i8, ptr %out, i64 %i
-  store i8 %ch, ptr %p
-  %rest = lshr i64 %v, 4
-  %prev = sub i64 %i, 1
-  %more = icmp uge i64 %prev, 5
-  br i1 %more, label %loop, label %done
-done:
-  %z = getelementptr i8, ptr %out, i64 21
-  store i8 0, ptr %z
-  ret void
+  %r = call i32 @write_path(ptr %path, ptr %data, i32 %len, i1 true)
+  ret i32 %r
+}
+
+define dso_local i32 @cli_write_file(ptr %path_u8, ptr %data, i32 %len) nounwind {
+entry:
+  %r = call i32 @write_path(ptr %path_u8, ptr %data, i32 %len, i1 false)
+  ret i32 %r
+}
+
+; The driver owns path limits, parent creation and diagnostics. The library
+; owns exclusive creation, complete writes, staging and failure cleanup.
+define internal i32 @write_path(ptr %path, ptr %data, i32 %len, i1 %exclusive) nounwind {
+entry:
+  %dir = alloca [1024 x i8], align 1
+  %err = alloca i32, align 4
+  %n = call i32 @lml_str_len(ptr %path)
+  %bound = add i32 %n, -1
+  %fits = icmp ult i32 %bound, 1023
+  %positive = icmp sge i32 %len, 0
+  %valid = and i1 %fits, %positive
+  br i1 %valid, label %native, label %fail
+native:
+  %allowed = call i1 @cli_output_path_ok(ptr %path)
+  br i1 %allowed, label %prepare, label %fail
+prepare:
+  call void @cli_path_dirname(ptr %path, ptr %dir, i32 1024)
+  %mk = call i32 @cli_mkdir_p(ptr %dir)
+  %exists = icmp ne i32 %mk, 0
+  br i1 %exists, label %choose, label %fail
+choose:
+  br i1 %exclusive, label %create, label %replace
+create:
+  %new = call i32 @lml_fs_write_file_exclusive(ptr %path, ptr %data, i32 %len, i32 0, ptr %err)
+  br label %check
+replace:
+  %saved = call i32 @lml_fs_write_file_atomic(ptr %path, ptr %data, i32 %len, i32 0, ptr %err)
+  br label %check
+check:
+  %status = phi i32 [ %new, %create ], [ %saved, %replace ]
+  %ok = icmp ne i32 %status, 0
+  br i1 %ok, label %success, label %report
+report:
+  %error = load i32, ptr %err, align 4
+  call void @cli_report_os_error(ptr %path, i32 %error, i1 true)
+  br label %fail
+success:
+  ret i32 1
+fail:
+  ret i32 0
 }
 
 define hidden i1 @cli_child_fits(ptr %dir, ptr %name) nounwind {
@@ -343,7 +363,7 @@ entry:
   %known = icmp ne i32 %err, 0
   br i1 %known, label %show, label %done
 show:
-  call void @cli_report_launch_error(ptr %exe, i32 %err)
+  call void @cli_report_os_error(ptr %exe, i32 %err, i1 false)
   br label %done
 done:
   ret void

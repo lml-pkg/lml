@@ -25,14 +25,6 @@ entry:
   ret i64 %r
 }
 
-define dso_local i32 @cli_linux_getpid() nounwind {
-entry:
-  ; __NR_getpid = 39 on x86_64
-  %r = call i64 asm sideeffect "syscall", "={rax},{rax},~{rcx},~{r11},~{memory}"(i64 39)
-  %p = trunc i64 %r to i32
-  ret i32 %p
-}
-
 ; Signal syscalls use the kernel's 8-byte sigset on both architectures.
 define hidden i64 @cli_linux_sigmask(i64 %how, ptr %set, ptr %old) nounwind {
 entry:

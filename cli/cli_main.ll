@@ -69,7 +69,7 @@ declare hidden i1 @cli_running_file(ptr)
 declare hidden i1 @cli_mark_previous(ptr)
 declare i32 @cli_move_dir_atomic(ptr, ptr)
 declare i32 @lml_cli_quote_windows(i32, ptr, ptr)
-declare i32 @cli_get_pid()
+declare i32 @lml_os_pid()
 declare i32 @cli_path_join(ptr, ptr, ptr, i32)
 declare void @cli_path_dirname(ptr, ptr, i32)
 declare void @cli_path_basename(ptr, ptr, i32)
@@ -1709,7 +1709,7 @@ prep:
   call void @lml_str_list_init(ptr %todo_bcs)
   call void @lml_str_list_init(ptr %temps)
   call void @lml_buf_init(ptr %profile_hash)
-  %pid = call i32 @cli_get_pid()
+  %pid = call i32 @lml_os_pid()
   %mk_ok = icmp ne i32 %mk, 0
   br i1 %mk_ok, label %options, label %fail_setup
 fail_setup:
@@ -3120,7 +3120,7 @@ join_res_out:
   %jr_good = icmp ne i32 %jr, 0
   br i1 %jr_good, label %temp_res, label %err_rc
 temp_res:
-  %pid = call i32 @cli_get_pid()
+  %pid = call i32 @lml_os_pid()
   %made = call i32 @make_build_temp_path(ptr %res_base, ptr @s_tmp_dot, i32 %pid, i32 0, i32 0, ptr %out_res_full, i32 1024)
   %valid = icmp ne i32 %made, 0
   br i1 %valid, label %do_rc_exec, label %err_rc
@@ -3905,7 +3905,7 @@ up_to_date:
 
 prep_stage:
   ; LML-L3: Use unique pid.seq staging filenames to prevent concurrent build races
-  %bpid = call i32 @cli_get_pid()
+  %bpid = call i32 @lml_os_pid()
   %bseq0 = load i32, ptr @g_build_seq, align 4
   %bseq1 = add i32 %bseq0, 1
   store i32 %bseq1, ptr @g_build_seq, align 4
@@ -4461,7 +4461,7 @@ run_cc:
   %valid = icmp ne i32 %paths, 0
   br i1 %valid, label %runner_path, label %path_error
 runner_path:
-  %pid = call i32 @cli_get_pid()
+  %pid = call i32 @lml_os_pid()
   %win_ext = zext i1 %is_win to i32
   %jtd_e = call i32 @make_build_temp_path(ptr %runner_base, ptr @m_us, i32 %eff_mode, i32 %pid, i32 %win_ext, ptr %texe, i32 1024)
   %jtd_ok = icmp ne i32 %jtd_e, 0

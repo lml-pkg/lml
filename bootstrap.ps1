@@ -150,6 +150,8 @@ $sources = @(
     (Join-Path $stdRoot "fs\path.ll"),
     (Join-Path $stdRoot "fs\metadata.ll"),
     (Join-Path $stdRoot "fs\stream.ll"),
+    (Join-Path $stdRoot "fs\atomic.ll"),
+    (Join-Path $stdRoot "fs\atomic_win.ll"),
     (Join-Path $stdRoot "fs\fs_win.ll"),
     (Join-Path $stdRoot "fs\path_win.ll"),
     (Join-Path $stdRoot "cli\cli.ll"),

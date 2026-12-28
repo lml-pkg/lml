@@ -12,7 +12,6 @@ declare void @lml_buf_free(ptr)
 declare i32 @lml_path_is_absolute(ptr)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
-declare i32 @lml_str_eq_ascii_icase(ptr, ptr)
 declare i32 @lml_str_cmp(ptr, ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
 declare i32 @lml_str_copy(ptr, i32, ptr)
@@ -34,15 +33,12 @@ declare void @cli_path_norm_slashes(ptr)
 declare i32 @cli_path_is_abs(ptr)
 declare void @cli_path_dirname(ptr, ptr, i32)
 declare i32 @cli_file_exists(ptr)
-declare i32 @cli_mkdir_p(ptr)
-declare i32 @cli_write_all(i64, ptr, i32)
 declare void @cli_path_basename(ptr, ptr, i32)
 declare void @lml_str_list_init(ptr)
 declare i32 @lml_str_list_push_dup(ptr, ptr)
 declare i32 @cli_should_skip_dir(ptr)
 declare i32 @cli_split_cmdline_checked(ptr, ptr)
 declare void @lml_str_list_truncate(ptr, i32)
-declare void @cli_temp_name(ptr)
 declare i1 @cli_child_fits(ptr, ptr)
 
 ; Entry point implemented by cli/cli_main.ll or tests/test_all.ll
@@ -50,7 +46,6 @@ declare i32 @lml_entry()
 
 ; Win32 kernel32 imports
 declare dllimport ptr @GetCommandLineW()
-declare dllimport i32 @GetCurrentProcessId()
 declare dllimport i32 @SetSearchPathMode(i32)
 declare dllimport i32 @WriteFile(ptr, ptr, i32, ptr, ptr)
 declare dllimport i32 @ReadFile(ptr, ptr, i32, ptr, ptr)
@@ -64,7 +59,6 @@ declare dllimport i32 @GetFileInformationByHandleEx(ptr, i32, ptr, i32)
 declare dllimport i32 @SetFileInformationByHandle(ptr, i32, ptr, i32)
 declare dllimport ptr @GetModuleHandleA(ptr)
 declare dllimport ptr @GetProcAddress(ptr, ptr)
-declare dllimport i32 @DeleteFileW(ptr)
 declare dllimport i32 @MoveFileExW(ptr, ptr, i32)
 declare dllimport ptr @FindFirstFileW(ptr, ptr)
 declare dllimport i32 @FindNextFileW(ptr, ptr)
@@ -167,12 +161,6 @@ split:
   %ok = call i32 @cli_split_cmdline_checked(ptr %u8, ptr %out_list)
   call void @lml_free(ptr %u8)
   ret i32 %ok
-}
-
-define dso_local i32 @cli_get_pid() nounwind {
-entry:
-  %p = call i32 @GetCurrentProcessId()
-  ret i32 %p
 }
 
 define dso_local i32 @cli_get_home(ptr %out_u8, i32 %cap) nounwind {
@@ -415,126 +403,13 @@ entry:
   ret i32 %ok
 }
 
-define dso_local i32 @cli_write_file_excl(ptr %path, ptr %data, i32 %len) nounwind {
+define hidden i1 @cli_output_path_ok(ptr %path) nounwind {
 entry:
-  %r = call i32 @write_path(ptr %path, ptr %data, i32 %len, i1 true)
-  ret i32 %r
-}
-
-define dso_local i32 @cli_write_file(ptr %path_u8, ptr %data, i32 %len) nounwind {
-entry:
-  %r = call i32 @write_path(ptr %path_u8, ptr %data, i32 %len, i1 false)
-  ret i32 %r
-}
-
-define internal i32 @write_path(ptr %path, ptr %data, i32 %len, i1 %exclusive) nounwind {
-entry:
-  %dir = alloca [1024 x i8], align 1
-  %tmp = alloca [1056 x i8], align 1
-  %pw = alloca [1056 x i16], align 2
-  %dest = alloca [1024 x i16], align 2
-  %n = call i32 @lml_str_len(ptr %path)
-  %bound = add i32 %n, -1
-  %fits = icmp ult i32 %bound, 1023
-  %positive = icmp sge i32 %len, 0
-  %valid = and i1 %fits, %positive
-  br i1 %valid, label %prepare, label %fail
-prepare:
-  call void @cli_path_dirname(ptr %path, ptr %dir, i32 1024)
-  %mk = call i32 @cli_mkdir_p(ptr %dir)
-  %exists = icmp ne i32 %mk, 0
-  br i1 %exists, label %split, label %fail
-split:
-  ; Keep the basename verbatim. Reject a trailing separator.
-  br label %scan
-scan:
-  %i = phi i32 [ %n, %split ], [ %prev, %check ]
-  %start = icmp eq i32 %i, 0
-  br i1 %start, label %leaf, label %check
-check:
-  %prev = sub i32 %i, 1
-  %p = getelementptr i8, ptr %path, i32 %prev
-  %c = load i8, ptr %p
-  %slash = icmp eq i8 %c, 47
-  %bs = icmp eq i8 %c, 92
-  %colon = icmp eq i8 %c, 58
-  %drive = icmp eq i32 %i, 2
-  %prefix = and i1 %drive, %colon
-  %sep = or i1 %slash, %bs
-  %boundary = or i1 %prefix, %sep
-  br i1 %boundary, label %leaf, label %scan
-leaf:
-  %empty = icmp eq i32 %i, %n
-  %base = getelementptr i8, ptr %path, i32 %i
-  br i1 %empty, label %fail, label %parent
-parent:
-  %prefix_len = zext i32 %i to i64
-  %cp = call ptr @memcpy(ptr %tmp, ptr %path, i64 %prefix_len)
-  %suffix = getelementptr i8, ptr %tmp, i64 %prefix_len
-  %wc = call i32 @win_path(ptr %path, ptr %dest, i32 1024)
-  %ready = icmp sgt i32 %wc, 0
-  br i1 %ready, label %choose, label %fail
-choose:
-  br i1 %exclusive, label %create, label %temporary
-temporary:
-  %attempt = phi i32 [ 0, %choose ], [ %next, %retry ]
-  call void @cli_temp_name(ptr %suffix)
-  %same = call i32 @lml_str_eq_ascii_icase(ptr %base, ptr %suffix)
-  %conflict = icmp ne i32 %same, 0
-  br i1 %conflict, label %retry, label %create
-create:
-  %tries = phi i32 [ 0, %choose ], [ %attempt, %temporary ]
-  %name = phi ptr [ %path, %choose ], [ %tmp, %temporary ]
-  %w = call i32 @win_path(ptr %name, ptr %pw, i32 1056)
-  %converted = icmp sgt i32 %w, 0
-  br i1 %converted, label %open, label %failed
-open:
-  ; CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT
-  %h = call ptr @CreateFileW(ptr %pw, i32 1073741824, i32 0, ptr null, i32 1, i32 2097280, ptr null)
-  %bad = icmp eq ptr %h, inttoptr (i64 -1 to ptr)
-  br i1 %bad, label %error, label %write
-error:
-  %errno = call i32 @GetLastError()
-  %collision = icmp eq i32 %errno, 80
-  %staging = xor i1 %exclusive, true
-  %again = and i1 %collision, %staging
-  br i1 %again, label %retry, label %diagnose
-diagnose:
-  br i1 %collision, label %failed, label %report
-report:
-  call void @win_report(ptr @m_file, ptr %name, i32 %errno)
-  br label %failed
-retry:
-  %count = phi i32 [ %attempt, %temporary ], [ %tries, %error ]
-  %next = add i32 %count, 1
-  %more = icmp ult i32 %next, 64
-  br i1 %more, label %temporary, label %failed
-write:
-  %write_fd = ptrtoint ptr %h to i64
-  %written = call i32 @cli_write_all(i64 %write_fd, ptr %data, i32 %len)
-  %rc = call i32 @CloseHandle(ptr %h)
-  %closed = icmp ne i32 %rc, 0
-  %full = icmp ne i32 %written, 0
-  %ok = and i1 %full, %closed
-  br i1 %ok, label %publish, label %cleanup
-publish:
-  br i1 %exclusive, label %success, label %rename
-rename:
-  %mv = call i32 @MoveFileExW(ptr %pw, ptr %dest, i32 1)
-  %moved = icmp ne i32 %mv, 0
-  br i1 %moved, label %success, label %cleanup
-cleanup:
-  %removed = call i32 @DeleteFileW(ptr %pw)
-  br label %failed
-failed:
-  br label %finish
-success:
-  br label %finish
-finish:
-  %result = phi i32 [ 0, %failed ], [ 1, %success ]
-  ret i32 %result
-fail:
-  ret i32 0
+  ; Preserve the driver's limit after long relative names expand.
+  %wide = alloca [1024 x i16], align 2
+  %wc = call i32 @win_path(ptr %path, ptr %wide, i32 1024)
+  %ok = icmp sgt i32 %wc, 0
+  ret i1 %ok
 }
 
 define dso_local i32 @cli_delete_file(ptr %path_u8) nounwind {
@@ -1364,8 +1239,18 @@ done:
   ret void
 }
 
-define hidden void @cli_report_launch_error(ptr %exe, i32 %err) nounwind {
+define hidden void @cli_report_os_error(ptr %path, i32 %err, i1 %file) nounwind {
 entry:
-  call void @win_report(ptr @m_create, ptr %exe, i32 %err)
+  ; Collisions during exclusive file creation are expected.
+  %exists = icmp eq i32 %err, 80
+  %already = icmp eq i32 %err, 183
+  %collision = or i1 %exists, %already
+  %quiet = and i1 %file, %collision
+  br i1 %quiet, label %done, label %show
+show:
+  %prefix = select i1 %file, ptr @m_file, ptr @m_create
+  call void @win_report(ptr %prefix, ptr %path, i32 %err)
+  br label %done
+done:
   ret void
 }

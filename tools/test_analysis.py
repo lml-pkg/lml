@@ -36,6 +36,21 @@ class Analysis(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stdout)
         return result.stdout
 
+    def test_decls_full_length_component(self):
+        # A staging suffix would exceed the maximum 255-byte component.
+        name = 'd' * 252 + '.ll'
+        target = self.root / 'generated' / name
+        self.cli('decls', '-o', 'generated/' + name)
+        self.assertIn('@make(', target.read_text())
+        self.dep.write_text('define i32 @updated() { ret i32 1 }\n')
+        self.cli('decls', '-o', 'generated/' + name)
+        self.assertIn('@updated(', target.read_text())
+        self.assertNotIn('@make(', target.read_text())
+        # A failed rename must clean up the temporary sibling too.
+        (target.parent / 'folder').mkdir()
+        self.cli('decls', '-o', 'generated/folder', status=1)
+        self.assertEqual({p.name for p in target.parent.iterdir()}, {name, 'folder'})
+
     def test_signatures(self):
         self.cli('lint', '--abi')
         for signature in ('i32 @make(ptr)', 'i32 @make(ptr, i64)', 'i64 @make(ptr, i32)',

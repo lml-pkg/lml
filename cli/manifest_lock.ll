@@ -88,7 +88,7 @@ declare i32 @cli_path_kind_nofollow(ptr)
 declare i32 @cli_run_argv_stdout(ptr, ptr, ptr, ptr)
 declare i32 @cli_validate_lib_entries(ptr, i32)
 declare i32 @cli_get_home(ptr, i32)
-declare i32 @cli_get_pid()
+declare i32 @lml_os_pid()
 declare void @cli_path_dirname(ptr, ptr, i32)
 declare i32 @cli_path_join(ptr, ptr, ptr, i32)
 declare void @cli_path_sanitize_id(ptr, ptr, i32)
@@ -3270,7 +3270,7 @@ entry:
   br i1 %cap_ok, label %build, label %ret0
 build:
   call void @lml_buf_init(ptr %buf)
-  %pid = call i32 @cli_get_pid()
+  %pid = call i32 @lml_os_pid()
   %seq0 = load i32, ptr @g_stage_seq, align 4
   %seq1 = add i32 %seq0, 1
   store i32 %seq1, ptr @g_stage_seq, align 4

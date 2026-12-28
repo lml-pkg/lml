@@ -77,7 +77,7 @@ declare i128 @cli_file_time_key(ptr)
 declare i64 @cli_file_size(ptr)
 declare i32 @cli_path_kind_nofollow(ptr)
 declare void @cli_path_dirname(ptr, ptr, i32)
-declare i32 @cli_get_pid()
+declare i32 @lml_os_pid()
 declare i32 @cli_mkdir_p(ptr)
 declare i32 @cli_write_file(ptr, ptr, i32)
 declare i32 @cli_read_file(ptr, ptr)
@@ -433,7 +433,7 @@ define internal void @with_tmp(ptr %prefix, ptr %test) nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %buf)
-  %pid = call i32 @cli_get_pid()
+  %pid = call i32 @lml_os_pid()
   %a = call i32 @lml_buf_push_cstr(ptr %buf, ptr %prefix)
   %b = call i32 @lml_buf_push_u32_dec(ptr %buf, i32 %pid)
   %name = and i32 %a, %b

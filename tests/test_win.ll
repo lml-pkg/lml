@@ -21,7 +21,7 @@ declare void @lml_test_record(ptr, i32)
 declare i32 @lml_str_eq(ptr, ptr)
 
 declare ptr @cli_host_os()
-declare i32 @cli_get_pid()
+declare i32 @lml_os_pid()
 declare i32 @cli_get_cwd(ptr, i32)
 declare i32 @cli_path_join(ptr, ptr, ptr, i32)
 declare void @cli_path_dirname(ptr, ptr, i32)
@@ -76,7 +76,7 @@ entry:
 
   %hos = call ptr @cli_host_os()
   %os_eq = call i32 @lml_str_eq(ptr %hos, ptr @d_windows)
-  %pid = call i32 @cli_get_pid()
+  %pid = call i32 @lml_os_pid()
   %clen = call i32 @cli_get_cwd(ptr %cwd, i32 512)
   %pj = call i32 @cli_path_join(ptr @d_p_base, ptr @d_p_rel, ptr %joined, i32 128)
   %p_eq = call i32 @lml_str_eq(ptr %joined, ptr @d_p_exp)

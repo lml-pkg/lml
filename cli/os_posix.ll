@@ -288,8 +288,14 @@ entry:
   ret i1 false
 }
 
-; The driver reports tool failures at the calling build step on POSIX.
-define hidden void @cli_report_launch_error(ptr captures(none) %exe, i32 %err) nounwind memory(none) {
+; The generic byte-length check already enforces the POSIX output limit.
+define hidden i1 @cli_output_path_ok(ptr captures(none) %path) nounwind memory(none) {
+entry:
+  ret i1 true
+}
+
+; The driver reports failures at the calling build step on POSIX.
+define hidden void @cli_report_os_error(ptr captures(none) %path, i32 %err, i1 %file) nounwind memory(none) {
 entry:
   ret void
 }

@@ -20,24 +20,19 @@ declare void @lml_linux_save_startup(i64, ptr, ptr)
 declare i64 @lml_linux_syscall1_by_id(i32, i64)
 declare i64 @lml_linux_syscall3_by_id(i32, i64, i64, i64)
 declare i64 @lml_linux_syscall4_by_id(i32, i64, i64, i64, i64)
-declare i64 @lml_linux_syscall5_by_id(i32, i64, i64, i64, i64, i64)
 
 ; cli/os_linux_x64/arm64 arch imports
 declare i32 @cli_linux_o_nofollow()
 declare i64 @cli_linux_faccessat(i64, ptr, i64)
-declare i32 @cli_linux_getpid()
 
 ; Shared CLI imports
 declare void @cli_path_norm_slashes(ptr)
-declare void @cli_path_dirname(ptr, ptr, i32)
 declare i32 @cli_file_exists(ptr)
-declare i32 @cli_mkdir_p(ptr)
 declare i32 @cli_write_all(i64, ptr, i32)
 declare i1 @cli_posix_valid_child(ptr)
 declare i32 @lml_str_list_push_dup(ptr, ptr)
 declare i32 @cli_should_skip_dir(ptr)
 declare void @lml_str_list_truncate(ptr, i32)
-declare void @cli_temp_name(ptr)
 declare i1 @cli_child_fits(ptr, ptr)
 
 ; Entry point implemented by cli/cli_main.ll or tests/test_all.ll
@@ -75,16 +70,6 @@ entry:
 define dso_local i32 @cli_is_case_insensitive_fs() nounwind memory(none) {
 entry:
   ret i32 0
-}
-
-; ============================================================================
-; Process ID
-; ============================================================================
-
-define dso_local i32 @cli_get_pid() nounwind {
-entry:
-  %p = call i32 @cli_linux_getpid()
-  ret i32 %p
 }
 
 ; ============================================================================
@@ -127,114 +112,6 @@ restore:
   %rc2 = call i64 @cli_linux_sigmask(i64 2, ptr %old, ptr null)
   %restored = icmp eq i64 %rc2, 0
   %result = select i1 %restored, i32 %ok, i32 0
-  ret i32 %result
-fail:
-  ret i32 0
-}
-
-define dso_local i32 @cli_write_file_excl(ptr %path, ptr %data, i32 %len) nounwind {
-entry:
-  %r = call i32 @write_path(ptr %path, ptr %data, i32 %len, i1 true)
-  ret i32 %r
-}
-
-define dso_local i32 @cli_write_file(ptr %path_u8, ptr %data, i32 %len) nounwind {
-entry:
-  %r = call i32 @write_path(ptr %path_u8, ptr %data, i32 %len, i1 false)
-  ret i32 %r
-}
-
-define internal i32 @write_path(ptr %path, ptr %data, i32 %len, i1 %exclusive) nounwind {
-entry:
-  %dir = alloca [1024 x i8], align 1
-  %tmp = alloca [22 x i8], align 1
-  %n = call i32 @lml_str_len(ptr %path)
-  %bound = add i32 %n, -1
-  %fits = icmp ult i32 %bound, 1023
-  %positive = icmp sge i32 %len, 0
-  %valid = and i1 %fits, %positive
-  br i1 %valid, label %prepare, label %fail
-prepare:
-  call void @cli_path_dirname(ptr %path, ptr %dir, i32 1024)
-  %mk = call i32 @cli_mkdir_p(ptr %dir)
-  %exists = icmp ne i32 %mk, 0
-  br i1 %exists, label %split, label %fail
-split:
-  ; Keep the basename verbatim. Reject a trailing separator.
-  br label %scan
-scan:
-  %i = phi i32 [ %n, %split ], [ %prev, %check ]
-  %start = icmp eq i32 %i, 0
-  br i1 %start, label %leaf, label %check
-check:
-  %prev = sub i32 %i, 1
-  %p = getelementptr i8, ptr %path, i32 %prev
-  %c = load i8, ptr %p
-  %boundary = icmp eq i8 %c, 47
-  br i1 %boundary, label %leaf, label %scan
-leaf:
-  %empty = icmp eq i32 %i, %n
-  %base = getelementptr i8, ptr %path, i32 %i
-  br i1 %empty, label %fail, label %parent
-parent:
-  ; Pin the same parent across creation, cleanup and rename.
-  %dfd = call i32 @open_dir_at(i32 -100, ptr %dir, i1 false)
-  %ready = icmp sge i32 %dfd, 0
-  br i1 %ready, label %choose, label %fail
-choose:
-  br i1 %exclusive, label %create, label %temporary
-temporary:
-  %attempt = phi i32 [ 0, %choose ], [ %next, %retry ]
-  call void @cli_temp_name(ptr %tmp)
-  %same = call i32 @lml_str_eq(ptr %base, ptr %tmp)
-  %conflict = icmp ne i32 %same, 0
-  br i1 %conflict, label %retry, label %create
-create:
-  %tries = phi i32 [ 0, %choose ], [ %attempt, %temporary ]
-  %name = phi ptr [ %base, %choose ], [ %tmp, %temporary ]
-  ; O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW
-  %nf = call i32 @cli_linux_o_nofollow()
-  %flags = or i32 %nf, 524481
-  %fl = zext i32 %flags to i64
-  %di = sext i32 %dfd to i64
-  %pi = ptrtoint ptr %name to i64
-  %fd = call i64 @lml_linux_syscall4_by_id(i32 13, i64 %di, i64 %pi, i64 %fl, i64 420)
-  %bad = icmp slt i64 %fd, 0
-  br i1 %bad, label %error, label %write
-error:
-  %collision = icmp eq i64 %fd, -17
-  %staging = xor i1 %exclusive, true
-  %again = and i1 %collision, %staging
-  br i1 %again, label %retry, label %failed
-retry:
-  %count = phi i32 [ %attempt, %temporary ], [ %tries, %error ]
-  %next = add i32 %count, 1
-  %more = icmp ult i32 %next, 64
-  br i1 %more, label %temporary, label %failed
-write:
-  %written = call i32 @cli_write_all(i64 %fd, ptr %data, i32 %len)
-  %rc = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %fd)
-  %closed = icmp eq i64 %rc, 0
-  %full = icmp ne i32 %written, 0
-  %ok = and i1 %full, %closed
-  br i1 %ok, label %publish, label %cleanup
-publish:
-  br i1 %exclusive, label %success, label %rename
-rename:
-  %dest = ptrtoint ptr %base to i64
-  %mv = call i64 @lml_linux_syscall5_by_id(i32 18, i64 %di, i64 %pi, i64 %di, i64 %dest, i64 0)
-  %moved = icmp eq i64 %mv, 0
-  br i1 %moved, label %success, label %cleanup
-cleanup:
-  %removed = call i1 @unlink_at(i32 %dfd, ptr %name, i1 false)
-  br label %failed
-failed:
-  br label %finish
-success:
-  br label %finish
-finish:
-  %result = phi i32 [ 0, %failed ], [ 1, %success ]
-  %dc = call i1 @close_fd(i32 %dfd)
   ret i32 %result
 fail:
   ret i32 0
