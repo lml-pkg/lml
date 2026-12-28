@@ -167,6 +167,8 @@ declare hidden i32 @cli_shared(ptr, i1)
 @m_oom = private unnamed_addr constant [55 x i8] c"lml: failed to allocate buffer or construct arguments\0A\00", align 1
 @m_err_wait = private unnamed_addr constant [54 x i8] c"lml: wait failed, draining outstanding compiler jobs\0A\00", align 1
 @m_err_scan = private unnamed_addr constant [28 x i8] c"lml: directory scan failed\0A\00", align 1
+@m_lint_dev = private unnamed_addr constant [77 x i8] c"lml: no application sources for this target. Use --dev to lint testSources.\0A\00", align 1
+@m_lint_copy = private unnamed_addr constant [44 x i8] c"lml: failed to copy a source path for lint\0A\00", align 1
 @m_err_path = private unnamed_addr constant [40 x i8] c"lml: unsafe or inaccessible build path\0A\00", align 1
 @av_dash = private unnamed_addr constant [2 x i8] c"-\00", align 1
 @av_dry = private unnamed_addr constant [5 x i8] c"-###\00", align 1
@@ -4666,27 +4668,30 @@ publish:
   br label %release
 collect:
   ; Resolver owns rsrcs. Append copies of the project's target-selected sources.
-  ; A library with no application tree can still have a complete set of
-  ; target-specific test sources. Do not mask a real src/ in an app.
   %app = getelementptr %struct.LmlManifest, ptr %m, i32 0, i32 8
-  %tests = getelementptr %struct.LmlManifest, ptr %m, i32 0, i32 9
   %app_len = getelementptr %struct.LmlStrList, ptr %app, i32 0, i32 1
   %napp = load i32, ptr %app_len
   %implicit = icmp eq i32 %napp, 0
-  %dev = icmp ne i32 %inc_dev, 0
-  %fallback = and i1 %dev, %implicit
-  br i1 %fallback, label %check_src, label %choose
+  br i1 %implicit, label %check_src, label %choose
 check_src:
+  ; An existing src/ takes precedence even with --dev. A scan error
+  ; must not silently switch analysis to the test files.
   %kind = call i32 @cli_path_kind_nofollow(ptr @s_src_dir)
   %missing = icmp eq i32 %kind, 0
-  %lib = select i1 %missing, ptr %tests, ptr %app
-  br label %choose
+  br i1 %missing, label %check_tests, label %scan
+check_tests:
+  %tests = getelementptr %struct.LmlManifest, ptr %m, i32 0, i32 9
+  %tests_len = getelementptr %struct.LmlStrList, ptr %tests, i32 0, i32 1
+  %ntests = load i32, ptr %tests_len
+  %has_tests = icmp ne i32 %ntests, 0
+  %dev = icmp ne i32 %inc_dev, 0
+  %use_tests = and i1 %has_tests, %dev
+  %missing_msg = select i1 %has_tests, ptr @m_lint_dev, ptr @m_err_nosrc
+  br i1 %use_tests, label %choose, label %failure
 choose:
-  %own = phi ptr [ %app, %collect ], [ %lib, %check_src ]
-  %lp = getelementptr %struct.LmlStrList, ptr %own, i32 0, i32 1
-  %size = load i32, ptr %lp
-  %empty = icmp eq i32 %size, 0
-  br i1 %empty, label %scan, label %append
+  %own = phi ptr [ %app, %collect ], [ %tests, %check_tests ]
+  %size = phi i32 [ %napp, %collect ], [ %ntests, %check_tests ]
+  br label %append
 scan:
   %found = call i32 @cli_scan_files_ext_checked(ptr @s_src_dir, ptr @s_ext_ll, i32 1, ptr %rsrcs)
   %scanned = icmp ne i32 %found, 0
@@ -4702,7 +4707,8 @@ more:
   %done = icmp eq i32 %next, %size
   br i1 %done, label %inspect, label %append
 failure:
-  call void @cli_err(ptr @m_input)
+  %error = phi ptr [ %missing_msg, %check_tests ], [ @m_err_scan, %scan ], [ @m_lint_copy, %append ]
+  call void @cli_err(ptr %error)
   br label %release
 inspect:
   %result = call i32 @cli_analyze(ptr %rsrcs, i32 %mode)

@@ -325,6 +325,37 @@ class Analysis(unittest.TestCase):
         self.dep.write_text(prefix + more + alias.replace('[4 x float]', '[3 x float]'))
         self.assertIn('conflicting type definitions', self.cli('lint', '--abi', status=1))
 
+    def test_analysis_without_application_sources(self):
+        self.manifest.pop('sources')
+        self.manifest['devDependencies'] = self.manifest.pop('dependencies')
+        self.manifest['targets'] = {'windows': {'testSources': ['app.ll']}}
+        (self.root / 'lml.json').write_text(json.dumps(self.manifest))
+        for mode in ('--abi', '--duplicates'):
+            with self.subTest(mode=mode):
+                windows = ('lint', mode, '--target', 'windows-x64')
+                hint = self.cli(*windows, status=1)
+                self.assertIn('--dev', hint)
+                self.assertIn('testSources', hint)
+                self.assertNotIn('working directory', hint)
+                self.cli(*windows, '--dev')
+                # The selected Linux target has no test sources to enable.
+                for extra in ((), ('--dev',)):
+                    error = self.cli('lint', mode, '--target', 'linux-x64', *extra, status=1)
+                    self.assertIn('no .ll source files', error)
+                    self.assertNotIn('--dev', error)
+
+    def test_analysis_src_scan_failure(self):
+        self.manifest['testSources'] = self.manifest.pop('sources')
+        (self.root / 'lml.json').write_text(json.dumps(self.manifest))
+        (self.root / 'src').write_text('not a directory')
+        for mode in ('--abi', '--duplicates'):
+            for extra in ((), ('--dev',)):
+                with self.subTest(mode=mode, extra=extra):
+                    error = self.cli('lint', mode, *extra, status=1)
+                    self.assertIn('directory scan failed', error)
+                    self.assertNotIn('working directory', error)
+                    self.assertNotIn('--dev', error)
+
     def test_library_analysis(self):
         self.manifest['testSources'] = self.manifest.pop('sources')
         self.manifest['devDependencies'] = self.manifest.pop('dependencies')
