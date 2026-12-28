@@ -65,6 +65,12 @@ lml version                                   Print version & host target
 
 `--target`: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`.
 
+Projects sharing a home directory can install dependencies concurrently.
+For each Git repository, lml waits for other cache writers before fetching or
+restoring a revision. Installed pins remain available offline without waiting.
+The OS releases the lock when the process exits. Leave the files under
+`.lml/locks/` in place so that all installers use the same lock.
+
 `build` and `test` compile independent sources concurrently on Linux,
 macOS and Windows. The default job limit is the online CPU count (at most
 16), restricted to the current thread's affinity group on Windows. Use `-j 1`

@@ -96,6 +96,9 @@ declare i32 @cli_file_exists(ptr)
 declare i32 @cli_mkdir_p(ptr)
 declare i32 @cli_read_file(ptr, ptr)
 declare i32 @cli_write_file(ptr, ptr, i32)
+declare hidden i1 @cli_mkdir_exclusive(ptr)
+declare hidden i64 @cli_lock_cache(ptr)
+declare hidden void @cli_unlock_cache(i64)
 declare i32 @cli_move_dir_atomic(ptr, ptr)
 declare i32 @cli_remove_dir_recursive(ptr)
 declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
@@ -143,6 +146,7 @@ declare i32 @cli_find_tool(ptr, ptr, i32)
 @s_pkg_json = private unnamed_addr constant [13 x i8] c"lml-pkg.json\00", align 1
 @s_lock_json = private unnamed_addr constant [9 x i8] c"lml.lock\00", align 1
 @s_lml_cache_rel = private unnamed_addr constant [11 x i8] c".lml/cache\00", align 1
+@s_lml_locks_rel = private unnamed_addr constant [11 x i8] c".lml/locks\00", align 1
 @s_lml_store_rel = private unnamed_addr constant [11 x i8] c".lml/store\00", align 1
 @s_git_tool = private unnamed_addr constant [4 x i8] c"git\00", align 1
 @s_win_os = private unnamed_addr constant [8 x i8] c"windows\00", align 1
@@ -204,6 +208,9 @@ declare i32 @cli_find_tool(ptr, ptr, i32)
 @e_depth = private unnamed_addr constant [35 x i8] c"lml: dependency depth exceeds 64: \00", align 1
 @e_lib = private unnamed_addr constant [26 x i8] c"lml: invalid library list\00", align 1
 @e_oom = private unnamed_addr constant [20 x i8] c"lml: out of memory\0A\00", align 1
+@e_stage = private unnamed_addr constant [46 x i8] c"lml: cannot create Git staging directory for \00", align 1
+@e_cache_lock = private unnamed_addr constant [32 x i8] c"lml: cannot lock Git cache for \00", align 1
+@e_home = private unnamed_addr constant [45 x i8] c"lml: home directory missing or too long for \00", align 1
 @e_bad_path = private unnamed_addr constant [31 x i8] c"lml: path traversal rejected: \00", align 1
 @e_conflict = private unnamed_addr constant [35 x i8] c"lml: dependency spec conflict for \00", align 1
 @e_no_git = private unnamed_addr constant [41 x i8] c"lml: git not found in PATH for git dep: \00", align 1
@@ -3262,13 +3269,15 @@ fail:
   ret i32 0
 }
 
-; Builds unique staging dir path: "<target_dir>.tmp.<pid>.<seq>". Returns 1 on success, 0 on OOM/truncation.
+; Reserve <target_dir>.tmp.<pid>.<seq> before writing or cleaning it.
+; PIDs are reusable. Leave occupied paths intact and try a bounded set of names.
 define internal i32 @make_stage_dir(ptr %target_dir, ptr %out_stage, i32 %cap) nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   %cap_ok = icmp sgt i32 %cap, 1
   br i1 %cap_ok, label %build, label %ret0
 build:
+  %attempt = phi i32 [ 1, %entry ], [ %next, %retry ]
   call void @lml_buf_init(ptr %buf)
   %pid = call i32 @lml_os_pid()
   %seq0 = load i32, ptr @g_stage_seq, align 4
@@ -3297,6 +3306,16 @@ chk_fit:
 do_copy:
   %cp = call i32 @lml_str_copy(ptr %out_stage, i32 %cap, ptr %ds)
   call void @lml_buf_free(ptr %buf)
+  %created = call i1 @cli_mkdir_exclusive(ptr %out_stage)
+  br i1 %created, label %done, label %retry
+retry:
+  %kind = call i32 @cli_path_kind_nofollow(ptr %out_stage)
+  %occupied = icmp sgt i32 %kind, 0
+  %more = icmp ult i32 %attempt, 64
+  %again = and i1 %occupied, %more
+  %next = add nuw nsw i32 %attempt, 1
+  br i1 %again, label %build, label %ret0
+done:
   ret i32 1
 fail_free:
   call void @lml_buf_free(ptr %buf)
@@ -3391,6 +3410,9 @@ entry:
   %prof = alloca [512 x i8], align 1
   %san = alloca [64 x i8], align 1
   %cache_key_buf = alloca %struct.LmlByteBuf, align 8
+  %lock_base = alloca [768 x i8], align 1
+  %lock_path = alloca [1024 x i8], align 1
+  %guard = alloca i64, align 8
   %cache_base = alloca [768 x i8], align 1
   %store_base = alloca [768 x i8], align 1
   %cache_dir = alloca [1024 x i8], align 1
@@ -3403,6 +3425,7 @@ entry:
   %argv = alloca %struct.LmlStrList, align 8
   %ec = alloca i32, align 4
 
+  store i64 -1, ptr %guard, align 8
   %commit_fits = icmp sge i32 %commit_cap, 65
   br i1 %commit_fits, label %init, label %fail
 init:
@@ -3418,19 +3441,26 @@ err_bad_url:
   call void @cli_err(ptr @e_bad_url)
   call void @cli_err(ptr %name)
   call void @cli_err(ptr @j_nl)
-  ret i32 0
+  br label %fail
 
 get_home:
   %pn = call i32 @cli_get_home(ptr %prof, i32 512)
   %pn1 = sub i32 %pn, 1
   %has_p = icmp ult i32 %pn1, 511
-  br i1 %has_p, label %init_bases, label %fail
+  br i1 %has_p, label %init_bases, label %err_home
+err_home:
+  call void @cli_err(ptr @e_home)
+  call void @cli_err(ptr %name)
+  call void @cli_err(ptr @j_nl)
+  br label %fail
 init_bases:
   %jb1 = call i32 @cli_path_join(ptr %prof, ptr @s_lml_cache_rel, ptr %cache_base, i32 768)
   %jb2 = call i32 @cli_path_join(ptr %prof, ptr @s_lml_store_rel, ptr %store_base, i32 768)
-  %jb_ok = and i32 %jb1, %jb2
+  %jb3 = call i32 @cli_path_join(ptr %prof, ptr @s_lml_locks_rel, ptr %lock_base, i32 768)
+  %jb12 = and i32 %jb1, %jb2
+  %jb_ok = and i32 %jb12, %jb3
   %has_jb = icmp ne i32 %jb_ok, 0
-  br i1 %has_jb, label %chk_lock, label %fail
+  br i1 %has_jb, label %chk_lock, label %err_home
 
 chk_lock:
   %use_lk = icmp eq i32 %update_lock, 0
@@ -3451,7 +3481,7 @@ err_bad_sha:
   call void @cli_err(ptr @e_bad_sha)
   call void @cli_err(ptr %le_cm)
   call void @cli_err(ptr @j_nl)
-  ret i32 0
+  br label %fail
 save_pinned:
   %cp_pin = call i32 @lml_str_copy(ptr %pinned_cm, i32 68, ptr %le_cm)
   call void @lower_sha(ptr %pinned_cm)
@@ -3479,7 +3509,7 @@ err_nogit:
   call void @cli_err(ptr @e_no_git)
   call void @cli_err(ptr %name)
   call void @cli_err(ptr @j_nl)
-  ret i32 0
+  br label %fail
 prep_cache:
   call void @cli_out(ptr @m_fetching)
   call void @cli_out(ptr %name)
@@ -3505,10 +3535,41 @@ prep_cache_oom:
 join_cache:
   %mkc = call i32 @cli_mkdir_p(ptr %cache_base)
   %jc_ok = call i32 @cli_path_join(ptr %cache_base, ptr %ck_str, ptr %cache_dir, i32 1024)
+  %mkl = call i32 @cli_mkdir_p(ptr %lock_base)
+  %jl_ok = call i32 @cli_path_join(ptr %lock_base, ptr %ck_str, ptr %lock_path, i32 1024)
   call void @lml_buf_free(ptr %cache_key_buf)
   %jc_ready = and i32 %jc_ok, %mkc
-  %jc_good = icmp ne i32 %jc_ready, 0
-  br i1 %jc_good, label %chk_cache_sym, label %fail
+  %jl_ready = and i32 %jl_ok, %mkl
+  %ready = and i32 %jc_ready, %jl_ready
+  %jc_good = icmp ne i32 %ready, 0
+  br i1 %jc_good, label %check_lock_path, label %err_cache_lock
+check_lock_path:
+  %parent_kind = call i32 @cli_path_kind_nofollow(ptr %lock_base)
+  %dir_ok = icmp eq i32 %parent_kind, 2
+  %file_kind = call i32 @cli_path_kind_nofollow(ptr %lock_path)
+  %file_ok = icmp ult i32 %file_kind, 2 ; absent or regular
+  %lock_ok = and i1 %dir_ok, %file_ok
+  br i1 %lock_ok, label %acquire, label %err_cache_lock
+acquire:
+  ; One stable file per bare cache, independent of ref and project. Never
+  ; unlink it: waiters must keep locking the same file after we close it.
+  %handle = call i64 @cli_lock_cache(ptr %lock_path)
+  %locked = icmp ne i64 %handle, -1
+  br i1 %locked, label %acquired, label %err_cache_lock
+err_cache_lock:
+  call void @cli_err(ptr @e_cache_lock)
+  call void @cli_err(ptr %name)
+  call void @cli_err(ptr @j_nl)
+  br label %fail
+acquired:
+  store i64 %handle, ptr %guard, align 8
+  %pinned = icmp ne i32 %has_pinned, 0
+  br i1 %pinned, label %recheck_pin, label %chk_cache_sym
+recheck_pin:
+  ; Another installer may have published this pin while we waited.
+  %now = call i32 @cli_path_kind_nofollow(ptr %store_dir)
+  %published = icmp eq i32 %now, 2
+  br i1 %published, label %offline_hit, label %chk_cache_sym
 chk_cache_sym:
   %csym = call i32 @cli_path_kind_nofollow(ptr %cache_dir)
   %csym_bad = and i32 %csym, -3
@@ -3518,7 +3579,7 @@ err_cache_sym:
   call void @cli_err(ptr @e_bad_path)
   call void @cli_err(ptr %cache_dir)
   call void @cli_err(ptr @j_nl)
-  ret i32 0
+  br label %fail
 chk_cache_ex:
   %has_cache = icmp eq i32 %csym, 2
   br i1 %has_cache, label %chk_pinned_in_cache, label %do_clone
@@ -3536,11 +3597,8 @@ do_clone:
   ; H6: atomic staging clone into <cache_dir>.tmp.<pid>.<seq> -> rename
   %ms_cl = call i32 @make_stage_dir(ptr %cache_dir, ptr %stage_dir, i32 1024)
   %ms_cl_ok = icmp ne i32 %ms_cl, 0
-  br i1 %ms_cl_ok, label %run_clone, label %fail
+  br i1 %ms_cl_ok, label %run_clone, label %err_stage
 run_clone:
-  %rm_st0 = call i1 @clear_stage(ptr %stage_dir)
-  br i1 %rm_st0, label %rm_st0_done, label %fail
-rm_st0_done:
   call void @lml_str_list_init(ptr %argv)
   %cl0 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %git_exe)
   %cl1 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_clone)
@@ -3561,6 +3619,7 @@ rm_st0_done:
   br i1 %cl_aok, label %exec_clone, label %clone_oom
 clone_oom:
   call void @lml_str_list_free(ptr %argv)
+  call i1 @clear_stage(ptr %stage_dir)
   br label %fail
 exec_clone:
   %rp_cl = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
@@ -3705,7 +3764,7 @@ err_store_sym:
   call void @cli_err(ptr @e_bad_path)
   call void @cli_err(ptr %store_dir)
   call void @cli_err(ptr @j_nl)
-  ret i32 0
+  br label %fail
 chk_have_ex:
   %has_st = icmp eq i32 %hs_sym, 2
   br i1 %has_st, label %finish_root, label %do_checkout
@@ -3714,16 +3773,14 @@ do_checkout:
   ; H6: atomic checkout into staging temp dir -> rename to final store_dir
   %ms_co = call i32 @make_stage_dir(ptr %store_dir, ptr %stage_dir, i32 1024)
   %ms_co_ok = icmp ne i32 %ms_co, 0
-  br i1 %ms_co_ok, label %prep_co, label %fail
-prep_co:
-  %rm_s0 = call i1 @clear_stage(ptr %stage_dir)
-  br i1 %rm_s0, label %rm_s0_done, label %fail
-rm_s0_done:
-  %mk = call i32 @cli_mkdir_p(ptr %stage_dir)
-  %mk_ok = icmp ne i32 %mk, 0
-  br i1 %mk_ok, label %run_co, label %err_git
+  br i1 %ms_co_ok, label %run_co, label %err_stage
+err_stage:
+  call void @cli_err(ptr @e_stage)
+  call void @cli_err(ptr %name)
+  call void @cli_err(ptr @j_nl)
+  br label %fail
 run_co:
-  ; Restore only the worktree. Never detach HEAD or update the bare index.
+  ; Even worktree-only restore takes the bare repository's index.lock.
   %g1 = call i32 @lml_str_copy(ptr %gitdir_arg, i32 1088, ptr @ga_gitdir_pfx)
   %g2 = call i32 @lml_str_append(ptr %gitdir_arg, i32 1088, ptr %cache_dir)
   %w1 = call i32 @lml_str_copy(ptr %wt_arg, i32 1088, ptr @ga_wt_pfx)
@@ -3797,7 +3854,7 @@ err_sub_esc:
   call void @cli_err(ptr @e_bad_path)
   call void @cli_err(ptr %subpath)
   call void @cli_err(ptr @j_nl)
-  ret i32 0
+  br label %fail
 copy_st:
   %sr_len = call i32 @lml_str_len(ptr %store_dir)
   %sr_fits = icmp slt i32 %sr_len, %root_cap
@@ -3806,14 +3863,24 @@ do_copy_st:
   %cs_r = call i32 @lml_str_copy(ptr %out_root, i32 %root_cap, ptr %store_dir)
   br label %ret1
 ret1:
-  ret i32 1
+  br label %cleanup
 err_git:
   call void @cli_err(ptr @e_git_fail)
   call void @cli_err(ptr %url)
   call void @cli_err(ptr @j_nl)
   br label %fail
 fail:
-  ret i32 0
+  br label %cleanup
+cleanup:
+  %result = phi i32 [ 1, %ret1 ], [ 0, %fail ]
+  %held = load i64, ptr %guard, align 8
+  %release = icmp ne i64 %held, -1
+  br i1 %release, label %unlock, label %done
+unlock:
+  call void @cli_unlock_cache(i64 %held)
+  br label %done
+done:
+  ret i32 %result
 }
 
 define dso_local i32 @cli_pkg_supports_target(ptr %pkg_m, ptr %target_os, ptr %target_arch) nounwind {

@@ -24,3 +24,12 @@ entry:
   %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 269, i64 %dirfd, i64 %pi, i64 %mode)
   ret i64 %r
 }
+
+; flock(fd, LOCK_EX)
+define hidden i32 @cli_posix_flock(i32 %fd) nounwind {
+entry:
+  %n = zext i32 %fd to i64
+  %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 73, i64 %n, i64 2)
+  %rc = trunc i64 %r to i32
+  ret i32 %rc
+}

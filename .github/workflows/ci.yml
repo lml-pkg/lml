@@ -73,6 +73,9 @@ jobs:
           .\build\lml.exe lint
           if ($LASTEXITCODE -ne 0) { throw ".\build\lml.exe lint failed" }
 
+      - name: Check concurrent Git cache access
+        run: python tools/test_install.py
+
       - name: Check implicit memory libcalls (full and thin LTO)
         run: python tools/test_libcalls.py
 
@@ -220,6 +223,9 @@ jobs:
 
       - name: Check project analysis and shared declarations
         run: python3 tools/test_analysis.py
+
+      - name: Check concurrent Git cache access
+        run: python3 tools/test_install.py
 
       - name: Check implicit memory libcalls (full and thin LTO)
         run: python3 tools/test_libcalls.py
@@ -437,6 +443,9 @@ jobs:
 
       - name: Check project analysis and shared declarations
         run: python3 tools/test_analysis.py
+
+      - name: Check concurrent Git cache access
+        run: python3 tools/test_install.py
 
       - name: Check implicit memory libcalls (full and thin LTO)
         run: python3 tools/test_libcalls.py

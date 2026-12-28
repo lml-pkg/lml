@@ -49,6 +49,9 @@ declare dllimport ptr @GetCommandLineW()
 declare dllimport i32 @SetSearchPathMode(i32)
 declare dllimport i32 @WriteFile(ptr, ptr, i32, ptr, ptr)
 declare dllimport i32 @ReadFile(ptr, ptr, i32, ptr, ptr)
+declare dllimport i32 @CreateDirectoryW(ptr, ptr)
+declare dllimport i32 @LockFileEx(ptr, i32, i32, i32, i32, ptr)
+declare dllimport i32 @UnlockFileEx(ptr, i32, i32, i32, ptr)
 declare dllimport ptr @CreateFileW(ptr, i32, i32, ptr, i32, i32, ptr)
 declare dllimport i32 @CloseHandle(ptr)
 declare dllimport i32 @GetLastError()
@@ -460,6 +463,61 @@ check:
   ret i1 %safe
 fail:
   ret i1 false
+}
+
+define hidden i1 @cli_mkdir_exclusive(ptr %path) nounwind {
+entry:
+  %wide = alloca [1024 x i16], align 2
+  %n = call i32 @win_path(ptr %path, ptr %wide, i32 1024)
+  %valid = icmp ne i32 %n, 0
+  br i1 %valid, label %create, label %fail
+create:
+  %rc = call i32 @CreateDirectoryW(ptr %wide, ptr null)
+  %ok = icmp ne i32 %rc, 0
+  ret i1 %ok
+fail:
+  ret i1 false
+}
+
+; Synchronous, non-inheritable OPEN_ALWAYS. Lock byte zero, including
+; on an empty file. Never truncate the file or share it for deletion.
+define hidden i64 @cli_lock_cache(ptr %path) nounwind {
+entry:
+  %wide = alloca [1024 x i16], align 2
+  %overlapped = alloca [4 x i64], align 8
+  %n = call i32 @win_path(ptr %path, ptr %wide, i32 1024)
+  %valid = icmp ne i32 %n, 0
+  br i1 %valid, label %open, label %fail
+open:
+  %h = call ptr @CreateFileW(ptr %wide, i32 -1073741824, i32 3, ptr null, i32 4, i32 2097152, ptr null)
+  %bad = icmp eq ptr %h, inttoptr (i64 -1 to ptr)
+  br i1 %bad, label %fail, label %check
+check:
+  %plain = call i1 @win_plain_handle(ptr %h, i1 false)
+  br i1 %plain, label %lock, label %close
+lock:
+  store [4 x i64] zeroinitializer, ptr %overlapped, align 8
+  %rc = call i32 @LockFileEx(ptr %h, i32 2, i32 0, i32 1, i32 0, ptr %overlapped)
+  %ok = icmp ne i32 %rc, 0
+  br i1 %ok, label %done, label %close
+done:
+  %handle = ptrtoint ptr %h to i64
+  ret i64 %handle
+close:
+  %ignored = call i32 @CloseHandle(ptr %h)
+  br label %fail
+fail:
+  ret i64 -1
+}
+
+define hidden void @cli_unlock_cache(i64 %handle) nounwind {
+entry:
+  %overlapped = alloca [4 x i64], align 8
+  store [4 x i64] zeroinitializer, ptr %overlapped, align 8
+  %h = inttoptr i64 %handle to ptr
+  %released = call i32 @UnlockFileEx(ptr %h, i32 0, i32 1, i32 0, ptr %overlapped)
+  %closed = call i32 @CloseHandle(ptr %h)
+  ret void
 }
 
 define internal i32 @win_remove_path(ptr %path, i1 %dir, i1 %relative) nounwind {

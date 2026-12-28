@@ -15,6 +15,8 @@ declare ptr @lml_macos_readdir(ptr)
 declare ptr @__error()
 declare i32 @access(ptr, i32)
 declare i64 @pathconf(ptr, i32)
+declare i32 @mkdir(ptr, i16 zeroext)
+declare i32 @flock(i32, i32)
 declare i32 @openat(i32, ptr, i32, ...)
 declare i32 @unlinkat(i32, ptr, i32)
 declare ptr @cli_darwin_fdopendir(i32)
@@ -69,6 +71,34 @@ entry:
   %known = icmp eq i64 %sensitive, 0
   %r = zext i1 %known to i32
   ret i32 %r
+}
+
+define hidden i1 @cli_mkdir_exclusive(ptr %path) nounwind {
+entry:
+  %rc = call i32 @mkdir(ptr %path, i16 zeroext 493) ; 0755
+  %ok = icmp eq i32 %rc, 0
+  ret i1 %ok
+}
+
+define hidden i32 @cli_posix_open_lock(ptr %path) nounwind {
+entry:
+  ; O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_CREAT | O_RDWR, mode 0600.
+  %fd = call i32 (i32, ptr, i32, ...) @openat(i32 -2, ptr %path, i32 16777990, i32 384)
+  ret i32 %fd
+}
+
+define hidden i32 @cli_posix_flock(i32 %fd) nounwind {
+entry:
+  %rc = call i32 @flock(i32 %fd, i32 2) ; LOCK_EX
+  %ok = icmp eq i32 %rc, 0
+  br i1 %ok, label %done, label %error
+error:
+  %ep = call ptr @__error()
+  %err = load i32, ptr %ep, align 4
+  %negative = sub i32 0, %err
+  ret i32 %negative
+done:
+  ret i32 0
 }
 
 define hidden i32 @cli_posix_at_fdcwd() nounwind memory(none) {

@@ -67,6 +67,26 @@ entry:
   ret i32 -100
 }
 
+define hidden i1 @cli_mkdir_exclusive(ptr %path) nounwind {
+entry:
+  %pi = ptrtoint ptr %path to i64
+  %r = call i64 @lml_linux_syscall3_by_id(i32 14, i64 -100, i64 %pi, i64 493) ; mkdirat, 0755
+  %ok = icmp eq i64 %r, 0
+  ret i1 %ok
+}
+
+define hidden i32 @cli_posix_open_lock(ptr %path) nounwind {
+entry:
+  ; O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_CREAT | O_RDWR, mode 0600.
+  %nf = call i32 @cli_linux_o_nofollow()
+  %flags = or i32 %nf, 526402
+  %fl = zext i32 %flags to i64
+  %pi = ptrtoint ptr %path to i64
+  %r = call i64 @lml_linux_syscall4_by_id(i32 13, i64 -100, i64 %pi, i64 %fl, i64 384)
+  %fd = trunc i64 %r to i32
+  ret i32 %fd
+}
+
 ; Return a descriptor or a negative error. No path component opened for removal may
 ; resolve through a symbolic link.
 define hidden i32 @cli_posix_open_dir_at(i32 %parent, ptr %name, i1 %nofollow) nounwind {

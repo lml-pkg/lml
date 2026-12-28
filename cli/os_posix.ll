@@ -1,6 +1,7 @@
 ; cli/os_posix.ll -- Linux and macOS startup, tool lookup and directory traversal.
 
 %struct.LmlStrList = type { ptr, i32, i32 }
+%struct.LmlFileInfo = type { i32, i32, i64, i64 }
 
 declare i32 @lml_os_argc()
 declare ptr @lml_os_argv()
@@ -22,6 +23,9 @@ declare i32 @cli_move_file_replace(ptr, ptr)
 declare i32 @cli_file_exists(ptr)
 declare i32 @cli_posix_x_ok(ptr)
 declare ptr @cli_default_tool_path()
+declare i32 @lml_fs_fstat(i64, ptr, ptr)
+declare hidden i32 @cli_posix_open_lock(ptr)
+declare hidden i32 @cli_posix_flock(i32)
 declare i32 @lml_fs_close(i64)
 declare i32 @lml_fs_write_pipe_all(i64, ptr, i64, ptr) nounwind
 declare i32 @lml_str_ends_with(ptr, ptr)
@@ -320,6 +324,44 @@ entry:
 ; The driver reports failures at the calling build step on POSIX.
 define hidden void @cli_report_os_error(ptr captures(none) %path, i32 %err, i1 %file) nounwind memory(none) {
 entry:
+  ret void
+}
+
+; The kernel holds the lock until the last close, including process exit.
+; O_CLOEXEC prevents Git and its children from keeping the lock alive.
+define hidden i64 @cli_lock_cache(ptr %path) nounwind {
+entry:
+  %info = alloca %struct.LmlFileInfo, align 8
+  %fd = call i32 @cli_posix_open_lock(ptr %path)
+  %opened = icmp sge i32 %fd, 0
+  br i1 %opened, label %stat, label %fail
+stat:
+  %handle = zext i32 %fd to i64
+  %status = call i32 @lml_fs_fstat(i64 %handle, ptr %info, ptr null)
+  %valid = icmp eq i32 %status, 1
+  br i1 %valid, label %check, label %close
+check:
+  %kind = load i32, ptr %info, align 8
+  %regular = icmp eq i32 %kind, 1
+  br i1 %regular, label %lock, label %close
+lock:
+  %rc = call i32 @cli_posix_flock(i32 %fd)
+  switch i32 %rc, label %close [
+    i32 0, label %done
+    i32 -4, label %lock ; EINTR
+  ]
+done:
+  ret i64 %handle
+close:
+  %ignored = call i32 @lml_fs_close(i64 %handle)
+  br label %fail
+fail:
+  ret i64 -1
+}
+
+define hidden void @cli_unlock_cache(i64 %handle) nounwind {
+entry:
+  %ignored = call i32 @lml_fs_close(i64 %handle)
   ret void
 }
 
