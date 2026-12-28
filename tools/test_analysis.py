@@ -340,6 +340,35 @@ class Analysis(unittest.TestCase):
         self.assertIn('main.ll', self.cli('lint', '--abi', '--dev', status=1))
 
     @unittest.skipUnless(platform.system() == 'Linux' and platform.machine() == 'x86_64',
+                         'checks the Linux x86-64 process entry stack')
+    def test_init_entry_alignment(self):
+        self.cli('init', 'aligned')
+        self.root /= 'aligned'
+        # Make the actual address opaque to LLVM so it cannot fold the
+        # declared alignment into the result. No external library is needed.
+        probe = """entry:
+  %slot = alloca [16 x i8], align 16
+  %addr = ptrtoaddr ptr %slot to i64
+  %raw = call i64 asm sideeffect "", "=r,0"(i64 %addr)
+  %misaligned = and i64 %raw, 15
+"""
+        for source in ('src/main.ll', 'tests/test_main.ll'):
+            path = self.root / source
+            text = path.read_text()
+            self.assertIn('entry:\n', text)
+            self.assertIn('i64 231, i64 0', text)
+            path.write_text(text.replace('entry:\n', probe, 1)
+                            .replace('i64 231, i64 0', 'i64 231, i64 %misaligned', 1))
+        for lto in ('full', 'thin'):
+            args = ('--opt', 'O2', '--lto', lto, '--rebuild')
+            with self.subTest(lto=lto, command='build'):
+                self.cli('build', *args, '-o', 'build/app')
+                result = subprocess.run([self.root / 'build/app'], capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            with self.subTest(lto=lto, command='test'):
+                self.cli('test', *args)
+
+    @unittest.skipUnless(platform.system() == 'Linux' and platform.machine() == 'x86_64',
                          'fixture uses the Linux x86-64 exit syscall')
     def test_external_assembler_inputs(self):
         self.manifest['targets'] = {'linux': {'entry': '_start', 'out': 'probe'}}
