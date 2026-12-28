@@ -2441,9 +2441,10 @@ entry:
 ; functions with only hidden definitions so far). The two
 ; output buffers own the corresponding definitions, so no input pointer
 ; survives a file read. Newer concrete records supersede opaque ones.
-%NameIndex = type { ptr, i32, i32 } ; slots, capacity, indexed type bytes
-; Owned record, raw token length, decoded hash, concrete layout offset/size.
-%NameSlot = type { ptr, i32, i32, i32, i32 }
+%NameIndex = type { ptr, i32, i32, i32 } ; slots, capacity, indexed type and declaration bytes
+; Owned record, raw token length, decoded hash, concrete layout offset/size,
+; and one-based offset of the whole type definition or function declaration.
+%NameSlot = type { ptr, i32, i32, i32, i32, i32 }
 
 declare ptr @lml_alloc_zero(i64)
 declare void @lml_free(ptr)
@@ -2575,6 +2576,8 @@ commit:
   store i32 %cap, ptr %cp
   %indexed = getelementptr %NameIndex, ptr %index, i32 0, i32 2
   store i32 0, ptr %indexed
+  %functions = getelementptr %NameIndex, ptr %index, i32 0, i32 3
+  store i32 0, ptr %functions
   br label %lookup
 lookup:
   %slots = load ptr, ptr %index
@@ -2585,45 +2588,31 @@ fail:
   ret ptr null
 }
 
-; Locate an already emitted definition only on a duplicate. Compare whole
-; tokens through the end of the record, or remove an obsolete opaque line.
-define internal i1 @compare_prior(ptr %out, %Tok %name, ptr %candidate, i1 %promote) nounwind {
+; Locate the earlier record by byte offset. Compare all its tokens, or
+; remove an obsolete opaque line. The output buffer can move on append.
+define internal i1 @compare_prior(ptr %index, ptr %slot, ptr %out, %Tok %name, ptr %candidate, i1 %promote) nounwind {
 entry:
   %data = load ptr, ptr %out, align 8
   %len = call i32 @buf_len(ptr %out)
   %limit = getelementptr i8, ptr %data, i32 %len
-  %first = call %Tok @lex(ptr %data, ptr %limit, i32 1)
   %fn_kind = extractvalue %Tok %name, 3
   %fn = icmp eq i8 %fn_kind, 64
-  br label %seek
-seek:
-  %cur = phi %Tok [ %first, %entry ], [ %after, %advance ]
-  %header = phi %Tok [ %first, %entry ], [ %record, %advance ]
-  %k = extractvalue %Tok %cur, 3
-  %done = icmp ult i8 %k, 2
-  br i1 %done, label %no, label %test
-test:
-  %decl = call i1 @tok_eq(%Tok %cur, ptr @kw_declare)
-  %record = select i1 %decl, %Tok %cur, %Tok %header
-  %matches = call i1 @same_token(%Tok %cur, %Tok %name)
-  br i1 %matches, label %check, label %advance
-check:
-  %next = call %Tok @next(%Tok %cur, ptr %limit)
-  %assign_kind = extractvalue %Tok %next, 3
-  %assign = icmp eq i8 %assign_kind, 61
-  %found = or i1 %fn, %assign
-  br i1 %found, label %prior, label %advance
-advance:
-  %after = call %Tok @next(%Tok %cur, ptr %limit)
-  br label %seek
+  call void @index_records(ptr %index, ptr %out, i1 %fn)
+  %pos = getelementptr %NameSlot, ptr %slot, i32 0, i32 5
+  %encoded = load i32, ptr %pos
+  %offset = sub i32 %encoded, 1
+  %valid = icmp ult i32 %offset, %len
+  br i1 %valid, label %prior, label %no
 prior:
-  %old = select i1 %fn, %Tok %header, %Tok %cur
+  %start = getelementptr i8, ptr %data, i32 %offset
+  %old = call %Tok @lex(ptr %start, ptr %limit, i32 1)
   br i1 %promote, label %remove, label %compare
 remove:
+  %next = call %Tok @next(%Tok %old, ptr %limit)
   %type = call %Tok @next(%Tok %next, ptr %limit)
   %opaque = call %Tok @next(%Tok %type, ptr %limit)
   %following = call %Tok @next(%Tok %opaque, ptr %limit)
-  %dst = extractvalue %Tok %cur, 0
+  %dst = extractvalue %Tok %old, 0
   %src = extractvalue %Tok %following, 0
   %gap = call i32 @distance(ptr %dst, ptr %src)
   %tail = call i32 @distance(ptr %src, ptr %limit)
@@ -2691,7 +2680,7 @@ duplicate:
 concrete:
   %tag = load i8, ptr %prev, align 1
   %promote = icmp eq i8 %tag, 79
-  %ok = call i1 @compare_prior(ptr %out, %Tok %name, ptr %candidate, i1 %promote)
+  %ok = call i1 @compare_prior(ptr %index, ptr %slot, ptr %out, %Tok %name, ptr %candidate, i1 %promote)
   br i1 %ok, label %resolved, label %conflict
 resolved:
   br i1 %promote, label %invalidate, label %visibility
@@ -3497,28 +3486,51 @@ cleanup:
 @shared_fail = private unnamed_addr constant [58 x i8] c"lml decls: invalid or stale shared block, or I/O failed: \00", align 1
 @shared_ok = private unnamed_addr constant [32 x i8] c"lml decls: shared blocks ready\0A\00", align 1
 
-; Index only newly appended types, lazily on the first by-value use. Rebuild
-; after a rehash or opaque promotion. Store byte ranges, not pointers into
-; the growing output buffer. The names already have slots from merge_decl.
-define internal %Tok @known_layout(ptr %index, ptr %types, %Tok %name) nounwind {
+; Each buffer has its own cursor. Index newly appended records once on
+; demand, including data supplied by a previous buffer extraction. A rehash
+; resets both cursors. Opaque promotion shifts only the type buffer.
+define internal void @index_records(ptr %index, ptr %out, i1 %fn) nounwind {
 entry:
-  %p = load ptr, ptr %types
-  %n = call i32 @buf_len(ptr %types)
-  %empty = icmp eq i32 %n, 0
-  br i1 %empty, label %unknown, label %check
-check:
+  %n = call i32 @buf_len(ptr %out)
+  %tc = getelementptr %NameIndex, ptr %index, i32 0, i32 2
+  %fc = getelementptr %NameIndex, ptr %index, i32 0, i32 3
+  %cursor = select i1 %fn, ptr %fc, ptr %tc
+  %pos = load i32, ptr %cursor
+  %current = icmp uge i32 %pos, %n
+  br i1 %current, label %done, label %start
+start:
+  %p = load ptr, ptr %out
   %slots = load ptr, ptr %index
   %cp = getelementptr %NameIndex, ptr %index, i32 0, i32 1
   %cap = load i32, ptr %cp
-  %cursor = getelementptr %NameIndex, ptr %index, i32 0, i32 2
-  %pos = load i32, ptr %cursor
-  %current = icmp eq i32 %n, %pos
-  br i1 %current, label %lookup, label %start
-start:
   %begin = getelementptr i8, ptr %p, i32 %pos
   %limit = getelementptr i8, ptr %p, i32 %n
   %first = call %Tok @lex(ptr %begin, ptr %limit, i32 1)
-  br label %loop
+  br i1 %fn, label %decls, label %loop
+decls:
+  ; The declaration emitter writes one global name per declaration.
+  %token = phi %Tok [ %first, %start ], [ %next, %advance ]
+  %header = phi i32 [ 0, %start ], [ %record, %advance ]
+  %kind = extractvalue %Tok %token, 3
+  %end_of_buffer = icmp ult i8 %kind, 2
+  br i1 %end_of_buffer, label %finish, label %check
+check:
+  %decl = call i1 @tok_eq(%Tok %token, ptr @kw_declare)
+  %ptr = extractvalue %Tok %token, 0
+  %at = call i32 @distance(ptr %p, ptr %ptr)
+  %mark = add i32 %at, 1
+  %record = select i1 %decl, i32 %mark, i32 %header
+  %global = icmp eq i8 %kind, 64
+  br i1 %global, label %save, label %advance
+save:
+  %hash = call i32 @name_hash(%Tok %token)
+  %fslot = call ptr @name_slot(ptr %slots, i32 %cap, %Tok %token, i32 %hash)
+  %fp = getelementptr %NameSlot, ptr %fslot, i32 0, i32 5
+  store i32 %record, ptr %fp
+  br label %advance
+advance:
+  %next = call %Tok @next(%Tok %token, ptr %limit)
+  br label %decls
 loop:
   %t = phi %Tok [ %first, %start ], [ %following, %read ]
   %k = extractvalue %Tok %t, 3
@@ -3533,6 +3545,11 @@ read:
   %slot = call ptr @name_slot(ptr %slots, i32 %cap, %Tok %t, i32 %h)
   %off = getelementptr %NameSlot, ptr %slot, i32 0, i32 3
   %len = getelementptr %NameSlot, ptr %slot, i32 0, i32 4
+  %tp = getelementptr %NameSlot, ptr %slot, i32 0, i32 5
+  %name = extractvalue %Tok %t, 0
+  %start_pos = call i32 @distance(ptr %p, ptr %name)
+  %encoded = add i32 %start_pos, 1
+  store i32 %encoded, ptr %tp
   %a = extractvalue %Tok %rhs, 0
   %b = extractvalue %Tok %end, 1
   %offset = call i32 @distance(ptr %p, ptr %a)
@@ -3545,8 +3562,22 @@ read:
   br label %loop
 finish:
   store i32 %n, ptr %cursor
-  br label %lookup
+  br label %done
+done:
+  ret void
+}
+
+define internal %Tok @known_layout(ptr %index, ptr %types, %Tok %name) nounwind {
+entry:
+  %n = call i32 @buf_len(ptr %types)
+  %empty = icmp eq i32 %n, 0
+  br i1 %empty, label %unknown, label %lookup
 lookup:
+  call void @index_records(ptr %index, ptr %types, i1 false)
+  %p = load ptr, ptr %types
+  %slots = load ptr, ptr %index
+  %cp = getelementptr %NameIndex, ptr %index, i32 0, i32 1
+  %cap = load i32, ptr %cp
   %hash = call i32 @name_hash(%Tok %name)
   %found = call ptr @name_slot(ptr %slots, i32 %cap, %Tok %name, i32 %hash)
   %lp = getelementptr %NameSlot, ptr %found, i32 0, i32 4

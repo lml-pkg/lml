@@ -175,6 +175,28 @@ class Analysis(unittest.TestCase):
         self.dep.write_text(types + refs + 'declare void @b(%T64)\n')
         self.assertIn('@b', self.cli('lint', '--abi', status=1))
 
+    def test_repeated_declaration_offsets(self):
+        # Rebuild the name table, then shift previously indexed types by
+        # replacing an opaque record. The function buffer stays in place.
+        def record(i, bits=32):
+            return (f'%T{i} = type {{ i32, [4 x float] }}\n'
+                    f'declare void @fn{i}(%T{i}, i{bits})\n')
+
+        self.app.write_text('%O = type opaque\n' + ''.join(record(i) for i in range(1300)))
+        prefix = (record(4) + ''.join(record(i) for i in range(1300, 2400))
+                  + record(1299) + '%O = type { i64 }\n')
+        more = ''.join(record(i) for i in reversed(range(1, 1299)) if i != 4)
+        alias = record(0).replace('@fn0', r'@"fn\30"')
+        self.dep.write_text(prefix + more + alias)
+        self.cli('lint', '--abi')
+        self.dep.write_text(prefix + more + alias.replace('i32)', 'i64)'))
+        error = self.cli('lint', '--abi', status=1)
+        self.assertIn('lib.ll', error)
+        self.assertIn('app.ll', error)
+        self.assertIn('conflicting function signatures', error)
+        self.dep.write_text(prefix + more + alias.replace('[4 x float]', '[3 x float]'))
+        self.assertIn('conflicting type definitions', self.cli('lint', '--abi', status=1))
+
     def test_library_analysis(self):
         self.manifest['testSources'] = self.manifest.pop('sources')
         self.manifest['devDependencies'] = self.manifest.pop('dependencies')
