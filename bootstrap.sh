@@ -137,7 +137,8 @@ fi
 set -- "$@" \
   "$STD_DIR/json/json.ll" \
   "$STD_DIR/fs/path.ll" "$STD_DIR/fs/metadata.ll" "$STD_DIR/fs/stream.ll" \
-  "$STD_DIR/fs/atomic.ll" "$STD_DIR/fs/atomic_posix.ll" "$STD_DIR/$FS_OS" "$STD_DIR/fs/path_posix.ll" \
+  "$STD_DIR/fs/atomic.ll" "$STD_DIR/$FS_OS" "$STD_DIR/fs/atomic_posix.ll" \
+  "$STD_DIR/fs/pipe_posix.ll" "$STD_DIR/fs/path_posix.ll" \
   "$STD_DIR/cli/cli.ll" "$STD_DIR/cli/argv.ll" \
   "$STD_DIR/collections/vec.ll" "$STD_DIR/collections/collections.ll" \
   "$STD_DIR/$THREAD_OS"

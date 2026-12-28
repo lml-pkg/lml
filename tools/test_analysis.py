@@ -36,6 +36,17 @@ class Analysis(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stdout)
         return result.stdout
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX signal handling')
+    def test_decls_closed_pipe(self):
+        # Close the only reader before launch, with the default SIGPIPE disposition.
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, 'wb') as sink:
+            result = subprocess.run([LML, 'decls'], cwd=self.root, stdout=sink,
+                                    stderr=subprocess.PIPE, restore_signals=True, timeout=20)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('@make', self.cli('decls'))
+
     def test_decls_full_length_component(self):
         # A staging suffix would exceed the maximum 255-byte component.
         name = 'd' * 252 + '.ll'

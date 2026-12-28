@@ -1,17 +1,7 @@
 ; cli/os_macos.ll -- macOS filesystem operations and executable lookup
 ; (uses lml/core and cli/os_macos_arm64.ll for inode APIs).
 
-%struct.LmlByteBuf = type { ptr, i32, i32 }
-%struct.LmlStrList = type { ptr, i32, i32 }
-
-declare i32 @cli_path_kind_nofollow(ptr)
-
 ; lml/core imports
-declare i32 @lml_str_len(ptr)
-declare i32 @lml_str_eq(ptr, ptr)
-declare i32 @lml_str_ends_with(ptr, ptr)
-declare i32 @lml_str_copy(ptr, i32, ptr)
-declare i32 @lml_str_append(ptr, i32, ptr)
 declare void @lml_exit(i32)
 
 ; lml/core macOS arch & startup imports
@@ -24,7 +14,6 @@ declare ptr @lml_macos_readdir(ptr)
 ; libSystem.B.dylib POSIX imports
 declare ptr @__error()
 declare i32 @access(ptr, i32)
-declare i32 @close(i32)
 declare i64 @pathconf(ptr, i32)
 declare i32 @openat(i32, ptr, i32, ...)
 declare i32 @unlinkat(i32, ptr, i32)
@@ -32,23 +21,14 @@ declare ptr @cli_darwin_fdopendir(i32)
 declare i32 @closedir(ptr)
 
 ; Shared CLI imports
-declare void @cli_path_norm_slashes(ptr)
-declare i32 @cli_file_exists(ptr)
-declare i32 @cli_write_all(i64, ptr, i32)
-declare i1 @cli_posix_valid_child(ptr)
-declare i32 @lml_str_list_push_dup(ptr, ptr)
-declare i32 @cli_should_skip_dir(ptr)
-declare void @lml_str_list_truncate(ptr, i32)
-declare i1 @cli_child_fits(ptr, ptr)
+declare hidden i1 @cli_posix_close_fd(i32)
+declare hidden i1 @cli_posix_visit(i32, ptr, ptr, ptr, i32, ptr, i32)
 
 ; Entry point implemented by cli/cli_main.ll or tests/test_all.ll
 declare i32 @lml_entry()
 
 ; String constants
 @s_host_os = private unnamed_addr constant [6 x i8] c"macos\00", align 1
-@s_dot = private unnamed_addr constant [2 x i8] c".\00", align 1
-@s_dotdot = private unnamed_addr constant [3 x i8] c"..\00", align 1
-@s_slash = private unnamed_addr constant [2 x i8] c"/\00", align 1
 
 ; ============================================================================
 ; Entry Point & Host Identity
@@ -91,60 +71,14 @@ entry:
   ret i32 %r
 }
 
-declare i32 @pthread_sigmask(i32, ptr, ptr)
-declare i32 @sigpending(ptr)
-declare i32 @sigwait(ptr, ptr)
-
-; Block SIGPIPE only on this thread while writing. Consume a newly
-; generated signal before restoring an originally unblocked mask.
-define dso_local i32 @cli_out_n_checked(ptr %buf, i32 %len) nounwind {
+define hidden i32 @cli_posix_at_fdcwd() nounwind memory(none) {
 entry:
-  %set = alloca i32
-  %old = alloca i32
-  %pending = alloca i32
-  %signo = alloca i32
-  store i32 4096, ptr %set
-  %rc = call i32 @pthread_sigmask(i32 1, ptr %set, ptr %old)
-  %blocked = icmp eq i32 %rc, 0
-  br i1 %blocked, label %write, label %fail
-write:
-  %ok = call i32 @cli_write_all(i64 1, ptr %buf, i32 %len)
-  %failed = icmp eq i32 %ok, 0
-  %mask = load i32, ptr %old
-  %bit = and i32 %mask, 4096
-  %unblocked = icmp eq i32 %bit, 0
-  %check = and i1 %failed, %unblocked
-  br i1 %check, label %drain, label %restore
-drain:
-  %pr = call i32 @sigpending(ptr %pending)
-  %valid = icmp eq i32 %pr, 0
-  br i1 %valid, label %inspect, label %restore
-inspect:
-  %bits = load i32, ptr %pending
-  %pipe = and i32 %bits, 4096
-  %sent = icmp ne i32 %pipe, 0
-  br i1 %sent, label %consume, label %restore
-consume:
-  %wr = call i32 @sigwait(ptr %set, ptr %signo)
-  br label %restore
-restore:
-  %rc2 = call i32 @pthread_sigmask(i32 3, ptr %old, ptr null)
-  %restored = icmp eq i32 %rc2, 0
-  %result = select i1 %restored, i32 %ok, i32 0
-  ret i32 %result
-fail:
-  ret i32 0
-}
-
-define dso_local i32 @cli_delete_file(ptr %path_u8) nounwind {
-entry:
-  %r = call i32 @remove_path(ptr %path_u8, i1 false)
-  ret i32 %r
+  ret i32 -2
 }
 
 ; Return a descriptor or a negative error. No path component opened for removal may
 ; resolve through a symbolic link.
-define internal i32 @open_dir_at(i32 %parent, ptr %name, i1 %nofollow) nounwind {
+define hidden i32 @cli_posix_open_dir_at(i32 %parent, ptr %name, i1 %nofollow) nounwind {
 entry:
   ; O_DIRECTORY | O_CLOEXEC, optionally O_NOFOLLOW
   %flags = select i1 %nofollow, i32 17826048, i32 17825792
@@ -152,14 +86,7 @@ entry:
   ret i32 %fd
 }
 
-define internal i1 @close_fd(i32 %fd) nounwind {
-entry:
-  %r = call i32 @close(i32 %fd)
-  %ok = icmp eq i32 %r, 0
-  ret i1 %ok
-}
-
-define internal i1 @unlink_at(i32 %parent, ptr %name, i1 %dir) nounwind {
+define hidden i1 @cli_posix_unlink_at(i32 %parent, ptr %name, i1 %dir) nounwind {
 entry:
   %flags = select i1 %dir, i32 128, i32 0
   %r = call i32 @unlinkat(i32 %parent, ptr %name, i32 %flags)
@@ -168,14 +95,13 @@ entry:
 }
 
 ; Consume the directory FD. A null scan context selects deletion.
-define internal i1 @walk_dir(i32 %dirfd, ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist, i32 %depth) nounwind {
+define hidden i1 @cli_posix_walk_dir(i32 %dirfd, ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist, i32 %depth) nounwind {
 entry:
-  %child = alloca [1024 x i8], align 1
   %dp = call ptr @cli_darwin_fdopendir(i32 %dirfd)
   %bad = icmp eq ptr %dp, null
   br i1 %bad, label %open_failed, label %loop
 open_failed:
-  %c = call i1 @close_fd(i32 %dirfd)
+  %c = call i1 @cli_posix_close_fd(i32 %dirfd)
   ret i1 false
 loop:
   %errno = call ptr @__error()
@@ -185,58 +111,8 @@ loop:
   br i1 %end, label %end_read, label %proc
 proc:
   %np = getelementptr i8, ptr %ent, i64 21
-  %d1 = call i32 @lml_str_eq(ptr %np, ptr @s_dot)
-  %d2 = call i32 @lml_str_eq(ptr %np, ptr @s_dotdot)
-  %skip = or i32 %d1, %d2
-  %is_sk = icmp ne i32 %skip, 0
-  br i1 %is_sk, label %loop, label %mk_child
-mk_child:
-  %deleting = icmp eq ptr %dir_u8, null
-  br i1 %deleting, label %unlink, label %scan
-unlink:
-  ; unlinkat without AT_REMOVEDIR never traverses symlinks or removes dirs.
-  %removed = call i1 @unlink_at(i32 %dirfd, ptr %np, i1 false)
-  br i1 %removed, label %loop, label %remove_dir
-remove_dir:
-  %deeper = add i32 %depth, 1
-  %deleted = call i1 @cli_remove_dir_recursive_depth(i32 %dirfd, ptr %np, i32 %deeper)
-  br i1 %deleted, label %loop, label %fail
-scan:
-  %fits = call i1 @cli_child_fits(ptr %dir_u8, ptr %np)
-  br i1 %fits, label %join, label %fail
-join:
-  %j1 = call i32 @lml_str_copy(ptr %child, i32 1024, ptr %dir_u8)
-  %j2 = call i32 @lml_str_append(ptr %child, i32 1024, ptr @s_slash)
-  %j3 = call i32 @lml_str_append(ptr %child, i32 1024, ptr %np)
-  %kind = call i32 @cli_path_kind_nofollow(ptr %child)
-  switch i32 %kind, label %fail [
-    i32 1, label %on_file
-    i32 2, label %on_dir
-    i32 3, label %on_link
-    i32 4, label %loop
-  ]
-on_link:
-  %reg = call i32 @cli_file_exists(ptr %child)
-  %regular = icmp ne i32 %reg, 0
-  br i1 %regular, label %on_file, label %loop
-on_dir:
-  %do_rec = icmp ne i32 %recursive, 0
-  %skd = call i32 @cli_should_skip_dir(ptr %np)
-  %wanted = icmp eq i32 %skd, 0
-  %recurse = and i1 %wanted, %do_rec
-  br i1 %recurse, label %rec_call, label %loop
-rec_call:
-  %depth1 = add i32 %depth, 1
-  %scanned = call i1 @cli_scan_files_ext_depth(i32 %dirfd, ptr %np, ptr %child, ptr %ext_u8, i32 1, ptr %out_slist, i32 %depth1)
-  br i1 %scanned, label %loop, label %fail
-on_file:
-  %ew = call i32 @lml_str_ends_with(ptr %np, ptr %ext_u8)
-  %match = icmp ne i32 %ew, 0
-  br i1 %match, label %push_f, label %loop
-push_f:
-  %ps = call i32 @lml_str_list_push_dup(ptr %out_slist, ptr %child)
-  %pushed = icmp ne i32 %ps, 0
-  br i1 %pushed, label %loop, label %fail
+  %accepted = call i1 @cli_posix_visit(i32 %dirfd, ptr %np, ptr %dir_u8, ptr %ext_u8, i32 %recursive, ptr %out_slist, i32 %depth)
+  br i1 %accepted, label %loop, label %fail
 end_read:
   %err = load i32, ptr %errno
   br label %check_end
@@ -251,138 +127,6 @@ cleanup:
   %closed = icmp eq i32 %rc, 0
   %result = and i1 %ok, %closed
   ret i1 %result
-}
-
-define internal i1 @cli_remove_dir_recursive_depth(i32 %parent, ptr %name, i32 %depth) nounwind {
-entry:
-  %deep = icmp uge i32 %depth, 64
-  br i1 %deep, label %fail, label %open
-open:
-  %fd = call i32 @open_dir_at(i32 %parent, ptr %name, i1 true)
-  %valid = icmp sge i32 %fd, 0
-  br i1 %valid, label %walk, label %fail
-walk:
-  %ok = call i1 @walk_dir(i32 %fd, ptr null, ptr null, i32 0, ptr null, i32 %depth)
-  br i1 %ok, label %remove, label %fail
-remove:
-  %r = call i1 @unlink_at(i32 %parent, ptr %name, i1 true)
-  ret i1 %r
-fail:
-  ret i1 false
-}
-
-; Resolve ancestors one component at a time, pinning the parent of the
-; final name across enumeration and unlinkat. Reject roots and dot targets.
-define internal i32 @remove_path(ptr %path, i1 %directory) nounwind {
-entry:
-  %buf = alloca [4096 x i8], align 1
-  %len = call i32 @lml_str_len(ptr %path)
-  %fits = icmp ult i32 %len, 4096
-  br i1 %fits, label %copy, label %fail
-copy:
-  %n = call i32 @lml_str_copy(ptr %buf, i32 4096, ptr %path)
-  call void @cli_path_norm_slashes(ptr %buf)
-  %c = load i8, ptr %buf
-  %abs = icmp eq i8 %c, 47
-  br i1 %abs, label %root, label %begin
-root:
-  %rootfd = call i32 @open_dir_at(i32 -2, ptr @s_slash, i1 true)
-  %valid = icmp sge i32 %rootfd, 0
-  %after = getelementptr i8, ptr %buf, i64 1
-  br i1 %valid, label %begin, label %fail
-begin:
-  %parent = phi i32 [ -2, %copy ], [ %rootfd, %root ], [ %fd, %advance ]
-  %name = phi ptr [ %buf, %copy ], [ %after, %root ], [ %next, %advance ]
-  br label %scan
-scan:
-  %p = phi ptr [ %name, %begin ], [ %next, %scan ]
-  %ch = load i8, ptr %p
-  %next = getelementptr i8, ptr %p, i64 1
-  switch i8 %ch, label %scan [
-    i8 47, label %ancestor
-    i8 0, label %leaf
-  ]
-ancestor:
-  store i8 0, ptr %p
-  %fd = call i32 @open_dir_at(i32 %parent, ptr %name, i1 true)
-  %owned = icmp sge i32 %parent, 0
-  br i1 %owned, label %drop, label %advance
-drop:
-  %closed = call i1 @close_fd(i32 %parent)
-  br label %advance
-advance:
-  %opened = icmp sge i32 %fd, 0
-  br i1 %opened, label %begin, label %fail
-leaf:
-  %valid_name = call i1 @cli_posix_valid_child(ptr %name)
-  br i1 %valid_name, label %act, label %finish
-act:
-  br i1 %directory, label %tree, label %file
-tree:
-  %rm = call i1 @cli_remove_dir_recursive_depth(i32 %parent, ptr %name, i32 0)
-  br label %finish
-file:
-  %ul = call i1 @unlink_at(i32 %parent, ptr %name, i1 false)
-  br label %finish
-finish:
-  %ok = phi i1 [ false, %leaf ], [ %rm, %tree ], [ %ul, %file ]
-  %close = icmp sge i32 %parent, 0
-  br i1 %close, label %release, label %done
-release:
-  %rc = call i1 @close_fd(i32 %parent)
-  br label %done
-done:
-  %r = zext i1 %ok to i32
-  ret i32 %r
-fail:
-  ret i32 0
-}
-
-define dso_local i32 @cli_remove_rel_dir_in_cwd(ptr %rel_name) nounwind {
-entry:
-  %valid = call i1 @cli_posix_valid_child(ptr %rel_name)
-  br i1 %valid, label %remove, label %fail
-remove:
-  %ok = call i1 @cli_remove_dir_recursive_depth(i32 -2, ptr %rel_name, i32 0)
-  %r = zext i1 %ok to i32
-  ret i32 %r
-fail:
-  ret i32 0
-}
-
-define dso_local i32 @cli_remove_dir_recursive(ptr %dir_u8) nounwind {
-entry:
-  %r = call i32 @remove_path(ptr %dir_u8, i1 true)
-  ret i32 %r
-}
-
-define internal i1 @cli_scan_files_ext_depth(i32 %parent, ptr %name, ptr %dir, ptr %ext, i32 %recursive, ptr %out, i32 %depth) nounwind {
-entry:
-  %deep = icmp uge i32 %depth, 64
-  br i1 %deep, label %fail, label %open
-open:
-  %sub = icmp ne i32 %depth, 0
-  %fd = call i32 @open_dir_at(i32 %parent, ptr %name, i1 %sub)
-  %valid = icmp sge i32 %fd, 0
-  br i1 %valid, label %walk, label %fail
-walk:
-  %r = call i1 @walk_dir(i32 %fd, ptr %dir, ptr %ext, i32 %recursive, ptr %out, i32 %depth)
-  ret i1 %r
-fail:
-  ret i1 false
-}
-
-define dso_local i32 @cli_scan_files_ext_checked(ptr %dir, ptr %ext, i32 %recursive, ptr %out_list) nounwind {
-entry:
-  %lp = getelementptr %struct.LmlStrList, ptr %out_list, i64 0, i32 1
-  %start = load i32, ptr %lp
-  %ok = call i1 @cli_scan_files_ext_depth(i32 -2, ptr %dir, ptr %dir, ptr %ext, i32 %recursive, ptr %out_list, i32 0)
-  br i1 %ok, label %done, label %fail
-fail:
-  call void @lml_str_list_truncate(ptr %out_list, i32 %start)
-  ret i32 0
-done:
-  ret i32 1
 }
 
 ; ============================================================================

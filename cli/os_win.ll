@@ -39,7 +39,7 @@ declare i32 @lml_str_list_push_dup(ptr, ptr)
 declare i32 @cli_should_skip_dir(ptr)
 declare i32 @cli_split_cmdline_checked(ptr, ptr)
 declare void @lml_str_list_truncate(ptr, i32)
-declare i1 @cli_child_fits(ptr, ptr)
+declare hidden i1 @cli_join_child(ptr, ptr, ptr)
 
 ; Entry point implemented by cli/cli_main.ll or tests/test_all.ll
 declare i32 @lml_entry()
@@ -694,12 +694,9 @@ skip_dot:
   %is_sk = icmp ne i32 %skip, 0
   br i1 %is_sk, label %next, label %proc
 proc:
-  %fits = call i1 @cli_child_fits(ptr %dir_u8, ptr %name)
+  %fits = call i1 @cli_join_child(ptr %child, ptr %dir_u8, ptr %name)
   br i1 %fits, label %join, label %abort
 join:
-  %j1 = call i32 @lml_str_copy(ptr %child, i32 1024, ptr %dir_u8)
-  %j2 = call i32 @lml_str_append(ptr %child, i32 1024, ptr @s_bs)
-  %j3 = call i32 @lml_str_append(ptr %child, i32 1024, ptr %name)
   %attr = load i32, ptr %fd, align 4
   %dbit = and i32 %attr, 16
   %rbit = and i32 %attr, 1024

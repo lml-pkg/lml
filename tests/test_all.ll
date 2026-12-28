@@ -2063,6 +2063,66 @@ entry:
   ret void
 }
 
+@scan_title = private unnamed_addr constant [19 x i8] c"cli/recursive_scan\00"
+@scan_keep = private unnamed_addr constant [18 x i8] c"/src/sub/keep.tmp\00"
+@scan_skip = private unnamed_addr constant [16 x i8] c"/build/drop.tmp\00"
+@scan_other = private unnamed_addr constant [15 x i8] c"/src/other.bin\00"
+@scan_leaf = private unnamed_addr constant [9 x i8] c"keep.tmp\00"
+
+; Search twice into the same owned list. A failed scan must preserve the
+; previous result, and cleanup must also visit the ignored build directory.
+define internal void @test_recursive_scan(ptr %dir) nounwind {
+entry:
+  %keep = alloca [128 x i8], align 1
+  %skip = alloca [128 x i8], align 1
+  %other = alloca [128 x i8], align 1
+  %files = alloca %struct.LmlStrList, align 8
+  call void @fixture_path(ptr %keep, ptr %dir, ptr @scan_keep)
+  call void @fixture_path(ptr %skip, ptr %dir, ptr @scan_skip)
+  call void @fixture_path(ptr %other, ptr %dir, ptr @scan_other)
+  %a = call i32 @cli_write_file_excl(ptr %keep, ptr null, i32 0)
+  %b = call i32 @cli_write_file_excl(ptr %skip, ptr null, i32 0)
+  %c = call i32 @cli_write_file_excl(ptr %other, ptr null, i32 0)
+  call void @lml_str_list_init(ptr %files)
+  %lp = getelementptr %struct.LmlStrList, ptr %files, i32 0, i32 1
+  %flat = call i32 @cli_scan_files_ext_checked(ptr %dir, ptr @tmp_ext, i32 0, ptr %files)
+  %n0 = load i32, ptr %lp, align 4
+  %one = call i32 @cli_scan_files_ext_checked(ptr %dir, ptr @tmp_ext, i32 1, ptr %files)
+  %n1 = load i32, ptr %lp, align 4
+  %failed = call i32 @cli_scan_files_ext_checked(ptr %keep, ptr @tmp_ext, i32 1, ptr %files)
+  %n2 = load i32, ptr %lp, align 4
+  %two = call i32 @cli_scan_files_ext_checked(ptr %dir, ptr @tmp_ext, i32 1, ptr %files)
+  %n3 = load i32, ptr %lp, align 4
+  %initial = icmp eq i32 %n0, 0
+  %found = icmp eq i32 %n1, 1
+  %unchanged = icmp eq i32 %n2, 1
+  %again = icmp eq i32 %n3, 2
+  %x = and i1 %initial, %found
+  %y = and i1 %unchanged, %again
+  %count = and i1 %x, %y
+  br i1 %count, label %verify, label %done
+verify:
+  %first = call ptr @lml_str_list_get(ptr %files, i32 0)
+  %second = call ptr @lml_str_list_get(ptr %files, i32 1)
+  %match = call i32 @lml_str_ends_with(ptr %first, ptr @scan_leaf)
+  %same = call i32 @lml_str_eq(ptr %first, ptr %second)
+  %both = and i32 %match, %same
+  %writes = and i32 %a, %b
+  %created = and i32 %writes, %c
+  %passes = and i32 %one, %two
+  %scans = and i32 %flat, %passes
+  %setup = and i32 %created, %scans
+  %ok = and i32 %setup, %both
+  %rejected = icmp eq i32 %failed, 0
+  %result = select i1 %rejected, i32 %ok, i32 0
+  br label %done
+done:
+  %passed = phi i32 [ 0, %entry ], [ %result, %verify ]
+  call void @lml_str_list_free(ptr %files)
+  call void @lml_test_record(ptr @scan_title, i32 %passed)
+  ret void
+}
+
 define hidden void @test_backend_files(ptr %dir, ptr %name) nounwind {
 entry:
   %file = alloca [128 x i8], align 1
@@ -2225,6 +2285,7 @@ entry:
   call void @with_tmp(ptr @tmp_audit, ptr @test_audit_lock_and_json)
   call void @with_tmp(ptr @tmp_lto, ptr @test_lto_profile_jobs)
   call void @with_tmp(ptr @tmp_platform, ptr @test_regular_file)
+  call void @with_tmp(ptr @tmp_platform, ptr @test_recursive_scan)
   call void @with_tmp(ptr @tmp_platform, ptr @test_platform_extra)
   %rc = call i32 @lml_test_finish()
   ret i32 %rc

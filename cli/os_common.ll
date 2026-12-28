@@ -15,7 +15,6 @@ declare i32 @lml_str_list_push_dup(ptr, ptr)
 declare ptr @lml_str_list_get(ptr, i32)
 declare i32 @lml_fs_stat(ptr, i32, ptr, ptr)
 declare i32 @lml_fs_read_regular_append_to_buf(ptr, ptr, i32)
-declare i32 @lml_fs_write_all(i64, ptr, i64, ptr)
 declare i32 @lml_fs_write_file_atomic(ptr, ptr, i32, i32, ptr)
 declare i32 @lml_fs_write_file_exclusive(ptr, ptr, i32, i32, ptr)
 declare i32 @lml_process_run(ptr, i32, ptr, ptr, ptr, i32, i32, i32, ptr)
@@ -243,15 +242,6 @@ fail:
   ret i32 0
 }
 
-define hidden i32 @cli_write_all(i64 %fd, ptr %data, i32 %len) nounwind {
-entry:
-  %size = sext i32 %len to i64
-  %r = call i32 @lml_fs_write_all(i64 %fd, ptr %data, i64 %size, ptr null)
-  %complete = icmp eq i32 %r, 1
-  %ok = zext i1 %complete to i32
-  ret i32 %ok
-}
-
 define dso_local i32 @cli_write_file_excl(ptr %path, ptr %data, i32 %len) nounwind {
 entry:
   %r = call i32 @write_path(ptr %path, ptr %data, i32 %len, i1 true)
@@ -306,12 +296,29 @@ fail:
   ret i32 0
 }
 
-define hidden i1 @cli_child_fits(ptr %dir, ptr %name) nounwind {
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1 immarg)
+
+; Scan into a separate 1024-byte path. Keep the original prefix verbatim.
+; Reuse both measured lengths instead of re-scanning the prefix on append.
+define hidden i1 @cli_join_child(ptr captures(none) %child, ptr %dir, ptr %name) nounwind {
 entry:
   %a = call i32 @lml_str_len(ptr %dir)
   %b = call i32 @lml_str_len(ptr %name)
-  %sum = add i32 %a, %b
-  %fits = icmp ule i32 %sum, 1022 ; separator and NUL
+  %prefix = zext i32 %a to i64
+  %leaf = zext i32 %b to i64
+  %sum = add i64 %prefix, %leaf
+  %fits = icmp ule i64 %sum, 1022 ; separator and NUL
+  br i1 %fits, label %join, label %done
+join:
+  %sep = call i8 @cli_path_sep()
+  call void @llvm.memcpy.p0.p0.i64(ptr %child, ptr %dir, i64 %prefix, i1 false)
+  %cut = getelementptr i8, ptr %child, i64 %prefix
+  store i8 %sep, ptr %cut, align 1
+  %dst = getelementptr i8, ptr %cut, i64 1
+  %bytes = add i64 %leaf, 1
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %name, i64 %bytes, i1 false)
+  br label %done
+done:
   ret i1 %fits
 }
 
