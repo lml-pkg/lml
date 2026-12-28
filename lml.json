@@ -19,7 +19,10 @@
     "lml/core": "github:lml-pkg/lml-std@main#core",
     "lml/json": "github:lml-pkg/lml-std@main#json",
     "lml/fs": "github:lml-pkg/lml-std@main#fs",
-    "lml/cli": "github:lml-pkg/lml-std@main#cli"
+    "lml/cli": "github:lml-pkg/lml-std@main#cli",
+    "lml/collections": "github:lml-pkg/lml-std@main#collections",
+    "lml/thread": "github:lml-pkg/lml-std@main#thread",
+    "lml/process": "github:lml-pkg/lml-std@main#process"
   },
   "devDependencies": {
     "lml/test": "github:lml-pkg/lml-std@main#test"

@@ -4,7 +4,8 @@ Cross-platform zero-CRT / zero-libc LLVM IR package manager, build tool, and lin
 
 Standard library packages live in [**`lml-pkg/lml-std`**](https://github.com/lml-pkg/lml-std).
 
-The CLI uses `lml/core`, `lml/json`, `lml/fs` and `lml/cli` from a single
+The CLI uses `lml/core`, `lml/json`, `lml/fs`, `lml/cli`, `lml/collections`,
+`lml/thread` and `lml/process` from a single
 `lml-std` revision, plus `lml/test` for tests. Bootstrap uses `LML_STD_DIR`
 or an adjacent `../lml-std` or `../std` checkout if present. Otherwise it
 checks out the pinned revision in `lml.lock` (requires Python 3 on Linux

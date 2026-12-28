@@ -11,9 +11,9 @@ declare i32 @lml_str_find(ptr, ptr)
 declare i32 @lml_str_copy(ptr, i32, ptr)
 declare i32 @lml_str_append(ptr, i32, ptr)
 declare i32 @lml_fs_get_env(ptr, ptr, i32)
-declare void @cli_slist_init(ptr)
-declare void @cli_slist_free(ptr)
-declare i32 @cli_slist_push(ptr, ptr)
+declare void @lml_str_list_init(ptr)
+declare void @lml_str_list_free(ptr)
+declare i32 @lml_str_list_push_dup(ptr, ptr)
 declare i32 @cli_path_is_abs(ptr)
 declare i32 @cli_get_cwd(ptr, i32)
 declare i32 @cli_move_file_replace(ptr, ptr)
@@ -47,7 +47,7 @@ entry:
 
 define dso_local i32 @cli_get_args_checked(ptr %out_list) nounwind {
 entry:
-  call void @cli_slist_init(ptr %out_list)
+  call void @lml_str_list_init(ptr %out_list)
   %argc = call i32 @lml_os_argc()
   %argv = call ptr @lml_os_argv()
   %ok1 = icmp sgt i32 %argc, 0
@@ -62,11 +62,11 @@ loop:
   %has = icmp ne ptr %s, null
   br i1 %has, label %push, label %done
 push:
-  %p = call i32 @cli_slist_push(ptr %out_list, ptr %s)
+  %p = call i32 @lml_str_list_push_dup(ptr %out_list, ptr %s)
   %pushed = icmp ne i32 %p, 0
   br i1 %pushed, label %next, label %fail
 fail:
-  call void @cli_slist_free(ptr %out_list)
+  call void @lml_str_list_free(ptr %out_list)
   ret i32 0
 next:
   %i1 = add i32 %i, 1
@@ -286,4 +286,10 @@ entry:
 define hidden i1 @cli_mark_previous(ptr %old) nounwind memory(none) {
 entry:
   ret i1 false
+}
+
+; The driver reports tool failures at the calling build step on POSIX.
+define hidden void @cli_report_launch_error(ptr captures(none) %exe, i32 %err) nounwind memory(none) {
+entry:
+  ret void
 }

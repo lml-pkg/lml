@@ -19,11 +19,11 @@ declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
 
 ; cli/os_* imports
-declare i32 @cli_slist_push(ptr, ptr)
-declare void @cli_slist_init(ptr)
-declare void @cli_slist_free(ptr)
-declare i32 @cli_slist_push_unique(ptr, ptr, i32)
-declare ptr @cli_slist_get(ptr, i32)
+declare i32 @lml_str_list_push_dup(ptr, ptr)
+declare void @lml_str_list_init(ptr)
+declare void @lml_str_list_free(ptr)
+declare i32 @lml_str_list_push_unique(ptr, ptr, i32)
+declare ptr @lml_str_list_get(ptr, i32)
 declare void @cli_out(ptr)
 declare i32 @cli_out_n_checked(ptr, i32)
 declare void @cli_err(ptr)
@@ -176,6 +176,10 @@ declare i32 @cli_dir_exists(ptr)
 ; Character & Number Parsing Helpers
 ; ============================================================================
 
+declare i8 @lml_ascii_lower(i8) nounwind memory(none)
+declare i32 @lml_slice_eq_cstr(ptr, i32, ptr, i32) nounwind memory(argmem: read)
+declare i32 @lml_slice_starts_with_cstr(ptr, i32, ptr, i32) nounwind memory(argmem: read)
+
 define internal i32 @is_ident_ch(i8 %c) nounwind memory(none) {
 entry:
   %d1 = icmp uge i8 %c, 48
@@ -199,16 +203,6 @@ entry:
   %ident = or i1 %b2, %hyphen
   %r = zext i1 %ident to i32
   ret i32 %r
-}
-
-define internal i8 @ascii_lower(i8 %c) nounwind memory(none) {
-entry:
-  %u1 = icmp uge i8 %c, 65
-  %u2 = icmp ule i8 %c, 90
-  %is_u = and i1 %u1, %u2
-  %lo = add i8 %c, 32
-  %r = select i1 %is_u, i8 %lo, i8 %c
-  ret i8 %r
 }
 
 define internal i32 @hex_nibble(i8 %c) nounwind memory(none) {
@@ -245,127 +239,6 @@ bad:
   ret i32 -1
 }
 
-; Bounds-safe exact slice comparison against NUL-terminated cstr.
-define internal i32 @slice_eq_cstr(ptr captures(none) %s, i32 %len, ptr captures(none) %cstr) nounwind memory(read) {
-entry:
-  %neg = icmp slt i32 %len, 0
-  br i1 %neg, label %ret0, label %loop
-loop:
-  %i = phi i32 [ 0, %entry ], [ %i1, %step ]
-  %i64 = zext i32 %i to i64
-  %cp = getelementptr i8, ptr %cstr, i64 %i64
-  %cc = load i8, ptr %cp, align 1
-  %at_len = icmp sge i32 %i, %len
-  br i1 %at_len, label %chk_end, label %cmp_ch
-chk_end:
-  %is_nul = icmp eq i8 %cc, 0
-  %r = zext i1 %is_nul to i32
-  ret i32 %r
-cmp_ch:
-  %ended = icmp eq i8 %cc, 0
-  br i1 %ended, label %ret0, label %compare
-compare:
-  %sp = getelementptr i8, ptr %s, i64 %i64
-  %sc = load i8, ptr %sp, align 1
-  %eq = icmp eq i8 %sc, %cc
-  br i1 %eq, label %step, label %ret0
-step:
-  %i1 = add i32 %i, 1
-  br label %loop
-ret0:
-  ret i32 0
-}
-
-; Bounds-safe case-insensitive exact slice comparison against lowercase NUL-terminated cstr.
-define internal i32 @slice_eq_cstr_icase(ptr captures(none) %s, i32 %len, ptr captures(none) %cstr) nounwind memory(read) {
-entry:
-  %neg = icmp slt i32 %len, 0
-  br i1 %neg, label %ret0, label %loop
-loop:
-  %i = phi i32 [ 0, %entry ], [ %i1, %step ]
-  %i64 = zext i32 %i to i64
-  %cp = getelementptr i8, ptr %cstr, i64 %i64
-  %cc = load i8, ptr %cp, align 1
-  %at_len = icmp sge i32 %i, %len
-  br i1 %at_len, label %chk_end, label %cmp_ch
-chk_end:
-  %is_nul = icmp eq i8 %cc, 0
-  %r = zext i1 %is_nul to i32
-  ret i32 %r
-cmp_ch:
-  %ended = icmp eq i8 %cc, 0
-  br i1 %ended, label %ret0, label %compare
-compare:
-  %sp = getelementptr i8, ptr %s, i64 %i64
-  %sc = load i8, ptr %sp, align 1
-  %slo = call i8 @ascii_lower(i8 %sc)
-  %eq = icmp eq i8 %slo, %cc
-  br i1 %eq, label %step, label %ret0
-step:
-  %i1 = add i32 %i, 1
-  br label %loop
-ret0:
-  ret i32 0
-}
-
-; Bounds-safe prefix check of slice s[0..len) against NUL-terminated pfx.
-define internal i32 @slice_starts_with(ptr captures(none) %s, i32 %len, ptr captures(none) %pfx) nounwind memory(read) {
-entry:
-  %neg = icmp slt i32 %len, 0
-  br i1 %neg, label %ret0, label %loop
-loop:
-  %i = phi i32 [ 0, %entry ], [ %i1, %step ]
-  %i64 = zext i32 %i to i64
-  %pp = getelementptr i8, ptr %pfx, i64 %i64
-  %pc = load i8, ptr %pp, align 1
-  %end_p = icmp eq i8 %pc, 0
-  br i1 %end_p, label %ret1, label %chk_len
-chk_len:
-  %oob = icmp sge i32 %i, %len
-  br i1 %oob, label %ret0, label %cmp_ch
-cmp_ch:
-  %sp = getelementptr i8, ptr %s, i64 %i64
-  %sc = load i8, ptr %sp, align 1
-  %eq = icmp eq i8 %sc, %pc
-  br i1 %eq, label %step, label %ret0
-step:
-  %i1 = add i32 %i, 1
-  br label %loop
-ret1:
-  ret i32 1
-ret0:
-  ret i32 0
-}
-
-; Bounds-safe case-insensitive prefix check of slice s[0..len) against lowercase NUL-terminated pfx.
-define internal i32 @slice_starts_with_icase(ptr captures(none) %s, i32 %len, ptr captures(none) %pfx) nounwind memory(read) {
-entry:
-  %neg = icmp slt i32 %len, 0
-  br i1 %neg, label %ret0, label %loop
-loop:
-  %i = phi i32 [ 0, %entry ], [ %i1, %step ]
-  %i64 = zext i32 %i to i64
-  %pp = getelementptr i8, ptr %pfx, i64 %i64
-  %pc = load i8, ptr %pp, align 1
-  %end_p = icmp eq i8 %pc, 0
-  br i1 %end_p, label %ret1, label %chk_len
-chk_len:
-  %oob = icmp sge i32 %i, %len
-  br i1 %oob, label %ret0, label %cmp_ch
-cmp_ch:
-  %sp = getelementptr i8, ptr %s, i64 %i64
-  %sc = load i8, ptr %sp, align 1
-  %slo = call i8 @ascii_lower(i8 %sc)
-  %eq = icmp eq i8 %slo, %pc
-  br i1 %eq, label %step, label %ret0
-step:
-  %i1 = add i32 %i, 1
-  br label %loop
-ret1:
-  ret i32 1
-ret0:
-  ret i32 0
-}
 @kw_v = private unnamed_addr constant [2 x i8] c"v\00", align 1
 @kw_nxv = private unnamed_addr constant [4 x i8] c"nxv\00", align 1
 @kw_f16 = private unnamed_addr constant [4 x i8] c"f16\00", align 1
@@ -905,26 +778,26 @@ signed_chk:
 signed_alpha:
   %rest = getelementptr i8, ptr %tp, i64 1
   %c1 = load i8, ptr %rest, align 1
-  %lo1 = call i8 @ascii_lower(i8 %c1)
+  %lo1 = call i8 @lml_ascii_lower(i8 %c1)
   %a1 = icmp uge i8 %lo1, 97
   %a2 = icmp ule i8 %lo1, 122
   %is_a = and i1 %a1, %a2
   br i1 %is_a, label %signed_match, label %ret0
 signed_match:
   %rlen = sub i32 %tlen, 1
-  %m_inf = call i32 @slice_eq_cstr(ptr %rest, i32 %rlen, ptr @kw_inf)
-  %m_qnan = call i32 @slice_eq_cstr(ptr %rest, i32 %rlen, ptr @kw_qnan)
+  %m_inf = call i32 @lml_slice_eq_cstr(ptr %rest, i32 %rlen, ptr @kw_inf, i32 0)
+  %m_qnan = call i32 @lml_slice_eq_cstr(ptr %rest, i32 %rlen, ptr @kw_qnan, i32 0)
   %m_iq = or i32 %m_inf, %m_qnan
   %ok_iq = icmp ne i32 %m_iq, 0
   br i1 %ok_iq, label %ret1, label %chk_nan_pay
 chk_nan_pay:
-  %p_nan = call i32 @slice_starts_with(ptr %rest, i32 %rlen, ptr @kw_nan_pfx)
+  %p_nan = call i32 @lml_slice_starts_with_cstr(ptr %rest, i32 %rlen, ptr @kw_nan_pfx, i32 0)
   %is_np = icmp ne i32 %p_nan, 0
   br i1 %is_np, label %pay_scan_n, label %chk_snan_pay
 pay_scan_n:
   br label %pay_verify
 chk_snan_pay:
-  %p_snan = call i32 @slice_starts_with(ptr %rest, i32 %rlen, ptr @kw_snan_pfx)
+  %p_snan = call i32 @lml_slice_starts_with_cstr(ptr %rest, i32 %rlen, ptr @kw_snan_pfx, i32 0)
   %is_sp = icmp ne i32 %p_snan, 0
   br i1 %is_sp, label %pay_scan_s, label %ret2
 pay_scan_s:
@@ -956,12 +829,12 @@ pay_step:
   br label %pay_loop
 
 unsigned_chk:
-  %u1 = call i32 @slice_eq_cstr_icase(ptr %tp, i32 %tlen, ptr @kw_inf)
-  %u2 = call i32 @slice_eq_cstr_icase(ptr %tp, i32 %tlen, ptr @kw_nan)
-  %u3 = call i32 @slice_eq_cstr_icase(ptr %tp, i32 %tlen, ptr @kw_qnan)
-  %u4 = call i32 @slice_eq_cstr_icase(ptr %tp, i32 %tlen, ptr @kw_snan)
-  %u5 = call i32 @slice_starts_with_icase(ptr %tp, i32 %tlen, ptr @kw_nan_lp)
-  %u6 = call i32 @slice_starts_with_icase(ptr %tp, i32 %tlen, ptr @kw_snan_lp)
+  %u1 = call i32 @lml_slice_eq_cstr(ptr %tp, i32 %tlen, ptr @kw_inf, i32 1)
+  %u2 = call i32 @lml_slice_eq_cstr(ptr %tp, i32 %tlen, ptr @kw_nan, i32 1)
+  %u3 = call i32 @lml_slice_eq_cstr(ptr %tp, i32 %tlen, ptr @kw_qnan, i32 1)
+  %u4 = call i32 @lml_slice_eq_cstr(ptr %tp, i32 %tlen, ptr @kw_snan, i32 1)
+  %u5 = call i32 @lml_slice_starts_with_cstr(ptr %tp, i32 %tlen, ptr @kw_nan_lp, i32 1)
+  %u6 = call i32 @lml_slice_starts_with_cstr(ptr %tp, i32 %tlen, ptr @kw_snan_lp, i32 1)
   %ua = or i32 %u1, %u2
   %ub = or i32 %u3, %u4
   %uc = or i32 %u5, %u6
@@ -1228,7 +1101,7 @@ define internal i1 @tok_eq(%Tok %t, ptr captures(none) %kw) nounwind memory(read
 entry:
   %p = extractvalue %Tok %t, 0
   %n = call i32 @tok_size(%Tok %t)
-  %r = call i32 @slice_eq_cstr(ptr %p, i32 %n, ptr %kw)
+  %r = call i32 @lml_slice_eq_cstr(ptr %p, i32 %n, ptr %kw, i32 0)
   %yes = icmp ne i32 %r, 0
   ret i1 %yes
 }
@@ -1607,8 +1480,8 @@ copy:
   %i1 = add i32 %i, 1
   br label %read
 classify:
-  %fixed = call i32 @slice_starts_with(ptr %suffix, i32 %i, ptr @kw_v)
-  %scalable = call i32 @slice_starts_with(ptr %suffix, i32 %i, ptr @kw_nxv)
+  %fixed = call i32 @lml_slice_starts_with_cstr(ptr %suffix, i32 %i, ptr @kw_v, i32 0)
+  %scalable = call i32 @lml_slice_starts_with_cstr(ptr %suffix, i32 %i, ptr @kw_nxv, i32 0)
   %nx = icmp ne i32 %scalable, 0
   %off = select i1 %nx, i32 3, i32 %fixed
   %scalar = icmp eq i32 %off, 0
@@ -1822,8 +1695,8 @@ check:
   %skip = zext i1 %sign to i32
   %s = getelementptr i8, ptr %p, i32 %skip
   %len = sub i32 %n, %skip
-  %nan = call i32 @slice_eq_cstr_icase(ptr %s, i32 %len, ptr @kw_nan)
-  %snan = call i32 @slice_eq_cstr_icase(ptr %s, i32 %len, ptr @kw_snan)
+  %nan = call i32 @lml_slice_eq_cstr(ptr %s, i32 %len, ptr @kw_nan, i32 1)
+  %snan = call i32 @lml_slice_eq_cstr(ptr %s, i32 %len, ptr @kw_snan, i32 1)
   %any = or i32 %nan, %snan
   %payload = icmp ne i32 %any, 0
   br i1 %payload, label %look, label %plain
@@ -2258,7 +2131,7 @@ define dso_local i32 @cli_cmd_lint(ptr %target_u8) nounwind {
 entry:
   %files = alloca %struct.LmlStrList, align 8
   %msg = alloca %struct.LmlByteBuf, align 8
-  call void @cli_slist_init(ptr %files)
+  call void @lml_str_list_init(ptr %files)
   %is_f = call i32 @cli_file_exists(ptr %target_u8)
   %bf = icmp ne i32 %is_f, 0
   br i1 %bf, label %one_file, label %chk_dir
@@ -2267,13 +2140,13 @@ chk_dir:
   %bd = icmp ne i32 %is_d, 0
   br i1 %bd, label %scan_dir, label %not_found
 not_found:
-  call void @cli_slist_free(ptr %files)
+  call void @lml_str_list_free(ptr %files)
   call void @cli_err(ptr @m_err_notf_lint)
   call void @cli_err(ptr %target_u8)
   call void @cli_err(ptr @m_nl)
   ret i32 1
 one_file:
-  %p1 = call i32 @cli_slist_push_unique(ptr %files, ptr %target_u8, i32 1)
+  %p1 = call i32 @lml_str_list_push_unique(ptr %files, ptr %target_u8, i32 1)
   br label %collected
 scan_dir:
   %scan = call i32 @cli_scan_files_ext_checked(ptr %target_u8, ptr @s_ext_ll, i32 1, ptr %files)
@@ -2283,7 +2156,7 @@ collected:
   %success = icmp ne i32 %status, 0
   br i1 %success, label %run_all, label %scan_failed
 scan_failed:
-  call void @cli_slist_free(ptr %files)
+  call void @lml_str_list_free(ptr %files)
   call void @cli_err(ptr @m_scan)
   call void @cli_err(ptr %target_u8)
   call void @cli_err(ptr @m_nl)
@@ -2297,7 +2170,7 @@ loop:
   %i = phi i32 [ 0, %run_all ], [ %i1, %loop ]
   %tot = phi i64 [ 0, %run_all ], [ %tot1, %loop ]
   %had_err = phi i1 [ false, %run_all ], [ %had_err1, %loop ]
-  %fpath = call ptr @cli_slist_get(ptr %files, i32 %i)
+  %fpath = call ptr @lml_str_list_get(ptr %files, i32 %i)
   %fe = call i32 @cli_lint_file(ptr %fpath, i32 0)
   %bad = icmp ne i32 %fe, 0
   %had_err1 = or i1 %had_err, %bad
@@ -2309,7 +2182,7 @@ loop:
 summary:
   %total_errs = phi i64 [ 0, %run_all ], [ %tot1, %loop ]
   %failed = phi i1 [ false, %run_all ], [ %had_err1, %loop ]
-  call void @cli_slist_free(ptr %files)
+  call void @lml_str_list_free(ptr %files)
   call void @lml_buf_init(ptr %msg)
   br i1 %failed, label %fail_msg, label %ok_msg
 ok_msg:
@@ -2556,7 +2429,7 @@ loop:
   %end = icmp eq i32 %i, %count
   br i1 %end, label %commit, label %read
 read:
-  %s = call ptr @cli_slist_get(ptr %seen, i32 %i)
+  %s = call ptr @lml_str_list_get(ptr %seen, i32 %i)
   %len = call i32 @lml_str_len(ptr %s)
   %stop = getelementptr i8, ptr %s, i32 %len
   %key = call %Tok @lex(ptr %s, ptr %stop, i32 1)
@@ -2745,14 +2618,14 @@ d_done:
   %intact = icmp eq i32 %bytes_written, %cstring_len
   br i1 %intact, label %add_key, label %fail
 add_key:
-  %push = call i32 @cli_slist_push(ptr %seen, ptr %s)
+  %push = call i32 @lml_str_list_push_dup(ptr %seen, ptr %s)
   %success = icmp ne i32 %push, 0
   br i1 %success, label %append, label %fail
 append:
   %length = getelementptr %struct.LmlStrList, ptr %seen, i32 0, i32 1
   %num = load i32, ptr %length
   %last_i = sub i32 %num, 1
-  %owned = call ptr @cli_slist_get(ptr %seen, i32 %last_i)
+  %owned = call ptr @lml_str_list_get(ptr %seen, i32 %last_i)
   call void @set_name_slot(ptr %slot, ptr %owned, i32 %n, i32 %hash)
   %data = load ptr, ptr %candidate, align 8
   %bytes = call i32 @buf_len(ptr %candidate)
@@ -2780,29 +2653,29 @@ define internal i32 @classify_def_kw(%Tok %word) nounwind memory(read) {
 entry:
   %tok = extractvalue %Tok %word, 0
   %len = call i32 @tok_size(%Tok %word)
-  %p1 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_internal)
-  %p2 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_private)
+  %p1 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_internal, i32 0)
+  %p2 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_private, i32 0)
   %priv = or i32 %p1, %p2
   %is_priv = icmp ne i32 %priv, 0
   br i1 %is_priv, label %ret2, label %chk_skip
 chk_skip:
-  %s1 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_dso_local)
-  %s2 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_dso_pre)
-  %s3 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_external)
-  %s4 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_weak)
-  %s5 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_weak_odr)
-  %s6 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_linkonce)
-  %s7 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_linkonce_odr)
-  %s8 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_avail_ext)
-  %s9 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_default)
-  %s10 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_hidden)
-  %s11 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_protected)
-  %s12 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_dllexport)
-  %s13 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_dllimport)
-  %s14 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_unnamed)
-  %s15 = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_loc_unnamed)
+  %s1 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_dso_local, i32 0)
+  %s2 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_dso_pre, i32 0)
+  %s3 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_external, i32 0)
+  %s4 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_weak, i32 0)
+  %s5 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_weak_odr, i32 0)
+  %s6 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_linkonce, i32 0)
+  %s7 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_linkonce_odr, i32 0)
+  %s8 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_avail_ext, i32 0)
+  %s9 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_default, i32 0)
+  %s10 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_hidden, i32 0)
+  %s11 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_protected, i32 0)
+  %s12 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_dllexport, i32 0)
+  %s13 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_dllimport, i32 0)
+  %s14 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_unnamed, i32 0)
+  %s15 = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_loc_unnamed, i32 0)
   %a1 = or i32 %s1, %s2
-  %ew = call i32 @slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_extern_weak)
+  %ew = call i32 @lml_slice_eq_cstr(ptr %tok, i32 %len, ptr @kw_extern_weak, i32 0)
   %weak = or i32 %s4, %ew
   %a2 = or i32 %s3, %weak
   %a3 = or i32 %s5, %s6
@@ -3150,7 +3023,7 @@ entry:
   %tmp = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 2
   %nesting = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 3
   store %NameIndex zeroinitializer, ptr %pool
-  call void @cli_slist_init(ptr %keys)
+  call void @lml_str_list_init(ptr %keys)
   call void @lml_buf_init(ptr %tmp)
   store i32 0, ptr %nesting
   %depth = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 5
@@ -3164,7 +3037,7 @@ entry:
   %tmp = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 2
   %slots = load ptr, ptr %pool
   call void @lml_free(ptr %slots)
-  call void @cli_slist_free(ptr %keys)
+  call void @lml_str_list_free(ptr %keys)
   call void @lml_buf_free(ptr %tmp)
   ret void
 }
@@ -3272,7 +3145,7 @@ previous:
   %enough = icmp sgt i32 %n, 7
   br i1 %enough, label %marker, label %signature
 marker:
-  %match = call i32 @slice_eq_cstr(ptr %p, i32 7, ptr @api_marker)
+  %match = call i32 @lml_slice_eq_cstr(ptr %p, i32 7, ptr @api_marker, i32 0)
   %found = icmp ne i32 %match, 0
   br i1 %found, label %comment, label %signature
 comment:
@@ -3304,11 +3177,11 @@ entry:
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8
   %decls = alloca %struct.LmlByteBuf, align 8
-  call void @cli_slist_init(ptr %seen)
+  call void @lml_str_list_init(ptr %seen)
   call void @lml_buf_init(ptr %types)
   call void @lml_buf_init(ptr %decls)
   %ok = call i32 @extract_buffer(ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr %docs)
-  call void @cli_slist_free(ptr %seen)
+  call void @lml_str_list_free(ptr %seen)
   call void @lml_buf_free(ptr %types)
   call void @lml_buf_free(ptr %decls)
   ret i32 %ok
@@ -3323,7 +3196,7 @@ entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %slot_types)
   store %NameIndex zeroinitializer, ptr %type_index
-  call void @cli_slist_init(ptr %type_names)
+  call void @lml_str_list_init(ptr %type_names)
   call void @lml_buf_init(ptr %buf)
   %limit = getelementptr i8, ptr %data, i32 %len
   %first = call %Tok @lex(ptr %data, ptr %limit, i32 1)
@@ -3542,7 +3415,7 @@ release:
   %rc = phi i32 [ 0, %fail ], [ 1, %success ]
   %type_slots = load ptr, ptr %type_index, align 8
   call void @lml_free(ptr %type_slots)
-  call void @cli_slist_free(ptr %type_names)
+  call void @lml_str_list_free(ptr %type_names)
   call void @lml_buf_free(ptr %slot_types)
   call void @lml_buf_free(ptr %buf)
   ret i32 %rc
@@ -3572,7 +3445,7 @@ entry:
   %pool = alloca %AbiLayouts, align 8
   %final = alloca %struct.LmlByteBuf, align 8
   call void @layout_init(ptr %pool)
-  call void @cli_slist_init(ptr %seen)
+  call void @lml_str_list_init(ptr %seen)
   call void @lml_buf_init(ptr %types)
   call void @lml_buf_init(ptr %decls)
   call void @lml_buf_init(ptr %fbuf)
@@ -3590,7 +3463,7 @@ start:
   br i1 %any, label %loop, label %assemble
 loop:
   %i = phi i32 [ 0, %start ], [ %i1, %next ]
-  %fp = call ptr @cli_slist_get(ptr %src_list, i32 %i)
+  %fp = call ptr @lml_str_list_get(ptr %src_list, i32 %i)
   call void @lml_buf_clear(ptr %fbuf)
   %rd = call i32 @cli_read_file(ptr %fp, ptr %fbuf)
   %ok = icmp ne i32 %rd, 0
@@ -3693,7 +3566,7 @@ fail_cleanup:
   br label %cleanup
 cleanup:
   %ret_v = phi i32 [ 0, %ok_cleanup ], [ 1, %fail_cleanup ]
-  call void @cli_slist_free(ptr %seen)
+  call void @lml_str_list_free(ptr %seen)
   call void @lml_buf_free(ptr %types)
   call void @lml_buf_free(ptr %decls)
   call void @lml_buf_free(ptr %fbuf)
@@ -3883,7 +3756,7 @@ skip:
 int_type:
   %tp = extractvalue %Tok %piece, 0
   %tn = call i32 @tok_size(%Tok %piece)
-  %padded = call i32 @slice_starts_with(ptr %tp, i32 %tn, ptr @abi_padded_int)
+  %padded = call i32 @lml_slice_starts_with_cstr(ptr %tp, i32 %tn, ptr @abi_padded_int, i32 0)
   %trim = icmp ne i32 %padded, 0
   br i1 %trim, label %width, label %copy
 width:
@@ -3951,7 +3824,7 @@ inspect:
   %limit = getelementptr i8, ptr %begin, i32 %length
   br i1 %printing, label %lookup, label %named
 named:
-  %match = call i32 @slice_eq_cstr(ptr %begin, i32 %length, ptr @kw_opaque)
+  %match = call i32 @lml_slice_eq_cstr(ptr %begin, i32 %length, ptr @kw_opaque, i32 0)
   %is_opaque = icmp ne i32 %match, 0
   br i1 %is_opaque, label %opaque, label %lookup
 opaque:
@@ -3973,7 +3846,7 @@ reuse:
   %id = sub i32 %cached, 1
   br i1 %printing, label %number, label %text_key
 text_key:
-  %s = call ptr @cli_slist_get(ptr %keys, i32 %id)
+  %s = call ptr @lml_str_list_get(ptr %keys, i32 %id)
   %ok = call i32 @lml_buf_push_cstr(ptr %out, ptr %s)
   %success = icmp ne i32 %ok, 0
   ret i1 %success
@@ -4199,7 +4072,7 @@ flush:
 cc_test:
   %start = extractvalue %Tok %t, 0
   %len = call i32 @tok_size(%Tok %t)
-  %cc = call i32 @slice_starts_with(ptr %start, i32 %len, ptr @abi_cc)
+  %cc = call i32 @lml_slice_starts_with_cstr(ptr %start, i32 %len, ptr @abi_cc, i32 0)
   %prefix = icmp ne i32 %cc, 0
   br i1 %prefix, label %cc_kind, label %attr
 cc_kind:
@@ -4330,7 +4203,7 @@ probe:
   br i1 %empty, label %done, label %compare
 compare:
   %id = sub i32 %prior, 1
-  %other = call ptr @cli_slist_get(ptr %list, i32 %id)
+  %other = call ptr @lml_str_list_get(ptr %list, i32 %id)
   %eq = call i32 @lml_str_eq(ptr %other, ptr %s)
   %match = icmp ne i32 %eq, 0
   %next = add i32 %bucket, 1
@@ -4369,7 +4242,7 @@ loop:
   %end = icmp eq i32 %i, %count
   br i1 %end, label %commit, label %rehash
 rehash:
-  %key = call ptr @cli_slist_get(ptr %list, i32 %i)
+  %key = call ptr @lml_str_list_get(ptr %list, i32 %i)
   %dest = call ptr @dup_slot(ptr %table, i32 %new_cap, ptr %list, ptr %key)
   %pos = add i32 %i, 1
   store i32 %pos, ptr %dest, align 4
@@ -4391,7 +4264,7 @@ hit:
   %id = sub i32 %prior, 1
   ret i32 %id
 append:
-  %pushed = call i32 @cli_slist_push(ptr %list, ptr %s)
+  %pushed = call i32 @lml_str_list_push_dup(ptr %list, ptr %s)
   %ok = icmp ne i32 %pushed, 0
   br i1 %ok, label %save, label %fail
 save:
@@ -4581,7 +4454,7 @@ entry:
   call void @lml_buf_init(ptr %key)
   call void @lml_buf_init(ptr %tmp)
   store %NameIndex zeroinitializer, ptr %local_index
-  call void @cli_slist_init(ptr %names)
+  call void @lml_str_list_init(ptr %names)
   %skip = extractvalue %Tok %name, 0
   %limit = extractvalue %Tok %close, 1
   br label %loop
@@ -4688,14 +4561,14 @@ check:
   br i1 %new, label %save, label %report
 report:
   %idx = add i32 %i, 1
-  %prev = call ptr @cli_slist_get(ptr %seen, i32 %idx)
+  %prev = call ptr @lml_str_list_get(ptr %seen, i32 %idx)
   call void @cli_out(ptr %text)
   call void @cli_out(ptr @dup_msg)
   call void @cli_out(ptr %prev)
   call void @cli_out(ptr @m_nl)
   br label %cleanup
 save:
-  %named = call i32 @cli_slist_push(ptr %seen, ptr %text)
+  %named = call i32 @lml_str_list_push_dup(ptr %seen, ptr %text)
   %ok = icmp ne i32 %named, 0
   br label %cleanup
 fail:
@@ -4704,7 +4577,7 @@ cleanup:
   %pass = phi i1 [ false, %fail ], [ true, %report ], [ %ok, %save ]
   %local_slots = load ptr, ptr %local_index, align 8
   call void @lml_free(ptr %local_slots)
-  call void @cli_slist_free(ptr %names)
+  call void @lml_str_list_free(ptr %names)
   call void @lml_buf_free(ptr %key)
   call void @lml_buf_free(ptr %tmp)
   ret i1 %pass
@@ -4737,8 +4610,8 @@ trim:
   %end = select i1 %cr, i32 %last, i32 %i
   %len = sub i32 %end, %start
   %first = getelementptr i8, ptr %data, i32 %start
-  %a = call i32 @slice_eq_cstr(ptr %first, i32 %len, ptr @shared_begin)
-  %b = call i32 @slice_eq_cstr(ptr %first, i32 %len, ptr @shared_end)
+  %a = call i32 @lml_slice_eq_cstr(ptr %first, i32 %len, ptr @shared_begin, i32 0)
+  %b = call i32 @lml_slice_eq_cstr(ptr %first, i32 %len, ptr @shared_end, i32 0)
   %open = icmp ne i32 %a, 0
   %close = icmp ne i32 %b, 0
   br i1 %open, label %begin, label %test
@@ -4804,7 +4677,7 @@ compare:
   %old = getelementptr i8, ptr %p, i32 %start
   %len = sub i32 %stop, %start
   %text = load ptr, ptr %canonical
-  %same = call i32 @slice_eq_cstr(ptr %old, i32 %len, ptr %text)
+  %same = call i32 @lml_slice_eq_cstr(ptr %old, i32 %len, ptr %text, i32 0)
   %matches = icmp ne i32 %same, 0
   br i1 %matches, label %pass, label %stale
 stale:
@@ -4846,7 +4719,7 @@ entry:
   %canonical = alloca %struct.LmlByteBuf, align 8
   %left = alloca i32, align 4
   %right = alloca i32, align 4
-  call void @cli_slist_init(ptr %files)
+  call void @lml_str_list_init(ptr %files)
   call void @lml_buf_init(ptr %canonical)
   %rd = call i32 @cli_read_file(ptr @shared_name, ptr %canonical)
   %loaded = icmp ne i32 %rd, 0
@@ -4874,7 +4747,7 @@ collect:
   %one = icmp ne i32 %is_file, 0
   br i1 %one, label %single, label %scan
 single:
-  %a = call i32 @cli_slist_push(ptr %files, ptr %path)
+  %a = call i32 @lml_str_list_push_dup(ptr %files, ptr %path)
   br label %run
 scan:
   %b = call i32 @cli_scan_files_ext_checked(ptr %path, ptr @s_ext_ll, i32 1, ptr %files)
@@ -4893,7 +4766,7 @@ start:
   br label %loop
 loop:
   %i = phi i32 [ 0, %start ], [ %next, %step ]
-  %file = call ptr @cli_slist_get(ptr %files, i32 %i)
+  %file = call ptr @lml_str_list_get(ptr %files, i32 %i)
   %done = call i1 @shared_file(ptr %file, ptr %canonical, i32 %phase)
   br i1 %done, label %step, label %fail
 step:
@@ -4915,7 +4788,7 @@ success:
   br label %cleanup
 cleanup:
   %rc = phi i32 [ 1, %fail ], [ 0, %success ]
-  call void @cli_slist_free(ptr %files)
+  call void @lml_str_list_free(ptr %files)
   call void @lml_buf_free(ptr %canonical)
   ret i32 %rc
 }

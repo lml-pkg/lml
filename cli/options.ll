@@ -9,7 +9,7 @@
 
 declare i32 @lml_cli_next_option(i32, ptr, ptr, ptr, i32, ptr)
 declare i32 @lml_str_len(ptr)
-declare ptr @cli_slist_get(ptr, i32)
+declare ptr @lml_str_list_get(ptr, i32)
 
 @f_opt = private unnamed_addr constant [6 x i8] c"--opt\00", align 1
 @f_cpu = private unnamed_addr constant [6 x i8] c"--cpu\00", align 1
@@ -133,7 +133,7 @@ dev:
 error:
   ; The standard parser leaves the cursor at the rejected option.
   %at = load i32, ptr %index, align 4
-  %word = call ptr @cli_slist_get(ptr %args, i32 %at)
+  %word = call ptr @lml_str_list_get(ptr %args, i32 %at)
   store ptr %word, ptr %problem, align 8
   ret i32 %id
 done:

@@ -74,12 +74,12 @@ declare i32 @lml_json_parse_bool(ptr, ptr)
 declare i32 @lml_json_skip_value(ptr, i32)
 
 ; cli/os_* imports
-declare void @cli_slist_init(ptr)
-declare void @cli_slist_free(ptr)
-declare i32 @cli_slist_push(ptr, ptr)
-declare ptr @cli_slist_get(ptr, i32)
-declare i32 @cli_slist_contains(ptr, ptr, i32)
-declare i32 @cli_slist_push_unique(ptr, ptr, i32)
+declare void @lml_str_list_init(ptr)
+declare void @lml_str_list_free(ptr)
+declare i32 @lml_str_list_push_dup(ptr, ptr)
+declare ptr @lml_str_list_get(ptr, i32)
+declare i32 @lml_str_list_index_of(ptr, ptr, i32)
+declare i32 @lml_str_list_push_unique(ptr, ptr, i32)
 declare i64 @cli_hash_cstr(ptr captures(address_is_null)) nounwind memory(read)
 declare void @cli_out(ptr)
 declare void @cli_err(ptr)
@@ -1163,14 +1163,14 @@ entry:
   %p22 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 22
   %p23 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 23
   %p24 = getelementptr %struct.LmlManifest, ptr %m, i64 0, i32 24
-  call void @cli_slist_free(ptr %p8)
-  call void @cli_slist_free(ptr %p9)
-  call void @cli_slist_free(ptr %p10)
-  call void @cli_slist_free(ptr %p11)
-  call void @cli_slist_free(ptr %p18)
-  call void @cli_slist_free(ptr %p21)
-  call void @cli_slist_free(ptr %p23)
-  call void @cli_slist_free(ptr %p24)
+  call void @lml_str_list_free(ptr %p8)
+  call void @lml_str_list_free(ptr %p9)
+  call void @lml_str_list_free(ptr %p10)
+  call void @lml_str_list_free(ptr %p11)
+  call void @lml_str_list_free(ptr %p18)
+  call void @lml_str_list_free(ptr %p21)
+  call void @lml_str_list_free(ptr %p23)
+  call void @lml_str_list_free(ptr %p24)
   %d1 = load ptr, ptr %p12, align 8
   %d2 = load ptr, ptr %p15, align 8
   %rt = load ptr, ptr %p22, align 8
@@ -1456,7 +1456,7 @@ loop:
   %cs = icmp eq i32 %ok_s, 0
   br i1 %cs, label %fail, label %push
 push:
-  %ps = call i32 @cli_slist_push(ptr %slist, ptr %item)
+  %ps = call i32 @lml_str_list_push_dup(ptr %slist, ptr %item)
   %ps_bad = icmp eq i32 %ps, 0
   br i1 %ps_bad, label %fail, label %push_ok
 push_ok:
@@ -1648,7 +1648,7 @@ entry:
   %tkey = alloca [64 x i8], align 1
   %keys = alloca %struct.LmlStrList, align 8
   %inactive = alloca %struct.LmlManifest, align 8
-  call void @cli_slist_init(ptr %keys)
+  call void @lml_str_list_init(ptr %keys)
   %first_pass = icmp eq i32 %pass_mode, 1
   %o0 = call i32 @lml_json_consume_if_byte(ptr %jc, i32 123) ; '{'
   %c0 = icmp eq i32 %o0, 0
@@ -1670,11 +1670,11 @@ match_chk:
   call void @canonical_target_key(ptr %tkey)
   br i1 %first_pass, label %unique, label %match
 unique:
-  %dup = call i32 @cli_slist_contains(ptr %keys, ptr %tkey, i32 1)
-  %seen = icmp ne i32 %dup, 0
+  %dup = call i32 @lml_str_list_index_of(ptr %keys, ptr %tkey, i32 1)
+  %seen = icmp sge i32 %dup, 0
   br i1 %seen, label %fail, label %remember
 remember:
-  %push = call i32 @cli_slist_push(ptr %keys, ptr %tkey)
+  %push = call i32 @lml_str_list_push_dup(ptr %keys, ptr %tkey)
   %saved = icmp ne i32 %push, 0
   br i1 %saved, label %match, label %fail
 match:
@@ -1709,10 +1709,10 @@ eat_cm:
   br label %loop
 close:
   %ok_e = call i32 @lml_json_consume_if_byte(ptr %jc, i32 125)
-  call void @cli_slist_free(ptr %keys)
+  call void @lml_str_list_free(ptr %keys)
   ret i32 %ok_e
 fail:
-  call void @cli_slist_free(ptr %keys)
+  call void @lml_str_list_free(ptr %keys)
   ret i32 0
 }
 
@@ -1938,8 +1938,8 @@ cap_extra:
 store_extra:
   %f23 = getelementptr %struct.LmlManifest, ptr %out_m, i64 0, i32 23
   %f24 = getelementptr %struct.LmlManifest, ptr %out_m, i64 0, i32 24
-  %pk_e = call i32 @cli_slist_push(ptr %f23, ptr %key)
-  %pv_e = call i32 @cli_slist_push(ptr %f24, ptr %ev_s)
+  %pk_e = call i32 @lml_str_list_push_dup(ptr %f23, ptr %key)
+  %pv_e = call i32 @lml_str_list_push_dup(ptr %f24, ptr %ev_s)
   call void @lml_free(ptr %ev_s)
   %both_e = and i32 %pk_e, %pv_e
   br label %after_val
@@ -2150,7 +2150,7 @@ sep:
   br label %item
 item:
   %sep_ok = phi i32 [ 1, %loop ], [ %sp_ok, %sep ]
-  %s = call ptr @cli_slist_get(ptr %slist, i32 %i)
+  %s = call ptr @lml_str_list_get(ptr %slist, i32 %i)
   %es = call i32 @emit_j_str(ptr %buf, ptr %s)
   %t1 = and i32 %acc, %sep_ok
   %acc_n = and i32 %t1, %es
@@ -2352,8 +2352,8 @@ after_ac:
 ex_loop:
   %ei = phi i32 [ 0, %after_ac ], [ %ei1, %ex_loop ]
   %ok_ex = phi i32 [ %ok_c, %after_ac ], [ %ok_ex_n, %ex_loop ]
-  %ek = call ptr @cli_slist_get(ptr %f23, i32 %ei)
-  %ev = call ptr @cli_slist_get(ptr %f24, i32 %ei)
+  %ek = call ptr @lml_str_list_get(ptr %f23, i32 %ei)
+  %ev = call ptr @lml_str_list_get(ptr %f24, i32 %ei)
   %er = call i32 @emit_j_kv_raw(ptr %out_buf, ptr %first, ptr %ek, ptr %ev)
   %ok_ex_n = and i32 %ok_ex, %er
   %ei1 = add i32 %ei, 1
@@ -3060,9 +3060,9 @@ entry:
   %p2 = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 2
   %p3 = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 3
   %p4 = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 4
-  call void @cli_slist_init(ptr %p0)
-  call void @cli_slist_init(ptr %p1)
-  call void @cli_slist_init(ptr %p2)
+  call void @lml_str_list_init(ptr %p0)
+  call void @lml_str_list_init(ptr %p1)
+  call void @lml_str_list_init(ptr %p2)
   call void @cli_lock_init(ptr %p3)
   store i32 0, ptr %p4, align 4
   ret void
@@ -3075,9 +3075,9 @@ entry:
   %p2 = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 2
   %p3 = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 3
   %p4 = getelementptr %struct.LmlResolved, ptr %res, i64 0, i32 4
-  call void @cli_slist_free(ptr %p0)
-  call void @cli_slist_free(ptr %p1)
-  call void @cli_slist_free(ptr %p2)
+  call void @lml_str_list_free(ptr %p0)
+  call void @lml_str_list_free(ptr %p1)
+  call void @lml_str_list_free(ptr %p2)
   call void @cli_lock_free(ptr %p3)
   store i32 0, ptr %p4, align 4
   ret void
@@ -3313,17 +3313,17 @@ entry:
   %ref_arg = alloca [256 x i8], align 1
   %cap = alloca %struct.LmlByteBuf, align 8
   %ec = alloca i32, align 4
-  call void @cli_slist_init(ptr %argv)
+  call void @lml_str_list_init(ptr %argv)
   call void @lml_buf_init(ptr %cap)
   %c1 = call i32 @lml_str_copy(ptr %ref_arg, i32 256, ptr %ref_or_sha)
   %c2 = call i32 @lml_str_append(ptr %ref_arg, i32 256, ptr @ga_commit_sfx)
-  %p0 = call i32 @cli_slist_push(ptr %argv, ptr %git_exe)
-  %p1 = call i32 @cli_slist_push(ptr %argv, ptr @ga_C)
-  %p2 = call i32 @cli_slist_push(ptr %argv, ptr %cache_dir)
-  %p3 = call i32 @cli_slist_push(ptr %argv, ptr @ga_revp)
-  %p4 = call i32 @cli_slist_push(ptr %argv, ptr @ga_verify)
-  %p5 = call i32 @cli_slist_push(ptr %argv, ptr @ga_eoo)
-  %p6 = call i32 @cli_slist_push(ptr %argv, ptr %ref_arg)
+  %p0 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %git_exe)
+  %p1 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_C)
+  %p2 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %cache_dir)
+  %p3 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_revp)
+  %p4 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_verify)
+  %p5 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_eoo)
+  %p6 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %ref_arg)
   %a1 = and i32 %p0, %p1
   %a2 = and i32 %p2, %p3
   %a3 = and i32 %p4, %p5
@@ -3333,11 +3333,11 @@ entry:
   %args_ok = icmp ne i32 %a_ok, 0
   br i1 %args_ok, label %do_run, label %fail_argv
 fail_argv:
-  call void @cli_slist_free(ptr %argv)
+  call void @lml_str_list_free(ptr %argv)
   br label %fail
 do_run:
   %rp = call i32 @cli_run_argv_stdout(ptr %argv, ptr null, ptr %cap, ptr %ec)
-  call void @cli_slist_free(ptr %argv)
+  call void @lml_str_list_free(ptr %argv)
   %ecv = load i32, ptr %ec, align 4
   %ok1 = icmp ne i32 %rp, 0
   %ok2 = icmp eq i32 %ecv, 0
@@ -3541,15 +3541,15 @@ run_clone:
   %rm_st0 = call i1 @clear_stage(ptr %stage_dir)
   br i1 %rm_st0, label %rm_st0_done, label %fail
 rm_st0_done:
-  call void @cli_slist_init(ptr %argv)
-  %cl0 = call i32 @cli_slist_push(ptr %argv, ptr %git_exe)
-  %cl1 = call i32 @cli_slist_push(ptr %argv, ptr @ga_clone)
-  %cl2 = call i32 @cli_slist_push(ptr %argv, ptr @ga_bare)
-  %cl3 = call i32 @cli_slist_push(ptr %argv, ptr @ga_c)
-  %cl4 = call i32 @cli_slist_push(ptr %argv, ptr @ga_no_ext)
-  %cl5 = call i32 @cli_slist_push(ptr %argv, ptr @ga_dashdash)
-  %cl6 = call i32 @cli_slist_push(ptr %argv, ptr %url)
-  %cl7 = call i32 @cli_slist_push(ptr %argv, ptr %stage_dir)
+  call void @lml_str_list_init(ptr %argv)
+  %cl0 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %git_exe)
+  %cl1 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_clone)
+  %cl2 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_bare)
+  %cl3 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_c)
+  %cl4 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_no_ext)
+  %cl5 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_dashdash)
+  %cl6 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %url)
+  %cl7 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %stage_dir)
   %cla1 = and i32 %cl0, %cl1
   %cla2 = and i32 %cl2, %cl3
   %cla3 = and i32 %cl4, %cl5
@@ -3560,11 +3560,11 @@ rm_st0_done:
   %cl_aok = icmp ne i32 %cla_ok, 0
   br i1 %cl_aok, label %exec_clone, label %clone_oom
 clone_oom:
-  call void @cli_slist_free(ptr %argv)
+  call void @lml_str_list_free(ptr %argv)
   br label %fail
 exec_clone:
   %rp_cl = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
-  call void @cli_slist_free(ptr %argv)
+  call void @lml_str_list_free(ptr %argv)
   %ec_cl = load i32, ptr %ec, align 4
   %cl_ok1 = icmp ne i32 %rp_cl, 0
   %cl_ok2 = icmp eq i32 %ec_cl, 0
@@ -3585,26 +3585,26 @@ chk_cache_race:
   br i1 %race_cr, label %do_fetch, label %err_git
 
 do_fetch:
-  call void @cli_slist_init(ptr %argv)
-  %ft0 = call i32 @cli_slist_push(ptr %argv, ptr %git_exe)
-  %ft1 = call i32 @cli_slist_push(ptr %argv, ptr @ga_C)
-  %ft2 = call i32 @cli_slist_push(ptr %argv, ptr %cache_dir)
-  %ft3 = call i32 @cli_slist_push(ptr %argv, ptr @ga_c)
-  %ft4 = call i32 @cli_slist_push(ptr %argv, ptr @ga_no_ext)
-  %ft5 = call i32 @cli_slist_push(ptr %argv, ptr @ga_fetch)
-  %ft6 = call i32 @cli_slist_push(ptr %argv, ptr @ga_origin)
-  %ft7 = call i32 @cli_slist_push(ptr %argv, ptr @ga_ref_heads)
-  %ft8 = call i32 @cli_slist_push(ptr %argv, ptr @ga_ref_tags)
+  call void @lml_str_list_init(ptr %argv)
+  %ft0 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %git_exe)
+  %ft1 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_C)
+  %ft2 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %cache_dir)
+  %ft3 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_c)
+  %ft4 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_no_ext)
+  %ft5 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_fetch)
+  %ft6 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_origin)
+  %ft7 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_ref_heads)
+  %ft8 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_ref_tags)
   ; A legacy bare cache may have a detached HEAD. Fetch the remote HEAD
   ; explicitly for default-ref requests, including after a branch rename.
   %head = call i32 @lml_str_eq(ptr %ref, ptr @s_head)
   %default_ref = icmp ne i32 %head, 0
   %unlocked = icmp eq i32 %has_pinned, 0
   %want_default = and i1 %default_ref, %unlocked
-  %ft9 = call i32 @cli_slist_push(ptr %argv, ptr @ga_q)
+  %ft9 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_q)
   br i1 %want_default, label %fetch_default, label %check_fetch
 fetch_default:
-  %ft10 = call i32 @cli_slist_push(ptr %argv, ptr @ga_fetch_default)
+  %ft10 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_fetch_default)
   br label %check_fetch
 check_fetch:
   %ft_extra = phi i32 [ 1, %do_fetch ], [ %ft10, %fetch_default ]
@@ -3621,11 +3621,11 @@ check_fetch:
   %ft_aok = icmp ne i32 %fta_ok, 0
   br i1 %ft_aok, label %exec_fetch, label %fetch_oom
 fetch_oom:
-  call void @cli_slist_free(ptr %argv)
+  call void @lml_str_list_free(ptr %argv)
   br label %fail
 exec_fetch:
   %rp_ft = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
-  call void @cli_slist_free(ptr %argv)
+  call void @lml_str_list_free(ptr %argv)
   %ec_ft = load i32, ptr %ec, align 4
   %ft_ok1 = icmp ne i32 %rp_ft, 0
   %ft_ok2 = icmp eq i32 %ec_ft, 0
@@ -3644,16 +3644,16 @@ verify_pinned:
   br i1 %vp1_ok, label %match_pin, label %fetch_exact_pin
 fetch_exact_pin:
   ; Fallback: try fetching the exact commit SHA directly from origin
-  call void @cli_slist_init(ptr %argv)
-  %fp0 = call i32 @cli_slist_push(ptr %argv, ptr %git_exe)
-  %fp1 = call i32 @cli_slist_push(ptr %argv, ptr @ga_C)
-  %fp2 = call i32 @cli_slist_push(ptr %argv, ptr %cache_dir)
-  %fp3 = call i32 @cli_slist_push(ptr %argv, ptr @ga_c)
-  %fp4 = call i32 @cli_slist_push(ptr %argv, ptr @ga_no_ext)
-  %fp5 = call i32 @cli_slist_push(ptr %argv, ptr @ga_fetch)
-  %fp6 = call i32 @cli_slist_push(ptr %argv, ptr @ga_origin)
-  %fp7 = call i32 @cli_slist_push(ptr %argv, ptr %pinned_cm)
-  %fp8 = call i32 @cli_slist_push(ptr %argv, ptr @ga_q)
+  call void @lml_str_list_init(ptr %argv)
+  %fp0 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %git_exe)
+  %fp1 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_C)
+  %fp2 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %cache_dir)
+  %fp3 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_c)
+  %fp4 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_no_ext)
+  %fp5 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_fetch)
+  %fp6 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_origin)
+  %fp7 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %pinned_cm)
+  %fp8 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_q)
   %fpa1 = and i32 %fp0, %fp1
   %fpa2 = and i32 %fp2, %fp3
   %fpa3 = and i32 %fp4, %fp5
@@ -3665,11 +3665,11 @@ fetch_exact_pin:
   %fp_aok = icmp ne i32 %fpa_ok, 0
   br i1 %fp_aok, label %exec_fpin, label %fpin_oom
 fpin_oom:
-  call void @cli_slist_free(ptr %argv)
+  call void @lml_str_list_free(ptr %argv)
   br label %fail
 exec_fpin:
   %rp_fp = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
-  call void @cli_slist_free(ptr %argv)
+  call void @lml_str_list_free(ptr %argv)
   %fpin_ec = load i32, ptr %ec
   %ran = icmp ne i32 %rp_fp, 0
   %success = icmp eq i32 %fpin_ec, 0
@@ -3728,16 +3728,16 @@ run_co:
   %g2 = call i32 @lml_str_append(ptr %gitdir_arg, i32 1088, ptr %cache_dir)
   %w1 = call i32 @lml_str_copy(ptr %wt_arg, i32 1088, ptr @ga_wt_pfx)
   %w2 = call i32 @lml_str_append(ptr %wt_arg, i32 1088, ptr %stage_dir)
-  call void @cli_slist_init(ptr %argv)
-  %k0 = call i32 @cli_slist_push(ptr %argv, ptr %git_exe)
-  %k1 = call i32 @cli_slist_push(ptr %argv, ptr %gitdir_arg)
-  %k2 = call i32 @cli_slist_push(ptr %argv, ptr %wt_arg)
-  %k3 = call i32 @cli_slist_push(ptr %argv, ptr @ga_restore)
-  %k4 = call i32 @cli_slist_push(ptr %argv, ptr @ga_source)
-  %k5 = call i32 @cli_slist_push(ptr %argv, ptr %out_commit)
-  %k6 = call i32 @cli_slist_push(ptr %argv, ptr @ga_worktree)
-  %k7 = call i32 @cli_slist_push(ptr %argv, ptr @ga_dashdash)
-  %k8 = call i32 @cli_slist_push(ptr %argv, ptr @s_dot)
+  call void @lml_str_list_init(ptr %argv)
+  %k0 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %git_exe)
+  %k1 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %gitdir_arg)
+  %k2 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %wt_arg)
+  %k3 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_restore)
+  %k4 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_source)
+  %k5 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %out_commit)
+  %k6 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_worktree)
+  %k7 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_dashdash)
+  %k8 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @s_dot)
   %ka1 = and i32 %k0, %k1
   %ka2 = and i32 %k2, %k3
   %ka3 = and i32 %k4, %k5
@@ -3749,12 +3749,12 @@ run_co:
   %k_aok = icmp ne i32 %ka_ok, 0
   br i1 %k_aok, label %exec_co, label %co_oom
 co_oom:
-  call void @cli_slist_free(ptr %argv)
+  call void @lml_str_list_free(ptr %argv)
   call i1 @clear_stage(ptr %stage_dir)
   br label %fail
 exec_co:
   %rp2 = call i32 @cli_run_argv(ptr %argv, ptr null, ptr null, ptr %ec)
-  call void @cli_slist_free(ptr %argv)
+  call void @lml_str_list_free(ptr %argv)
   %ec2 = load i32, ptr %ec, align 4
   %ok_r2 = icmp ne i32 %rp2, 0
   %ok_e2 = icmp eq i32 %ec2, 0
@@ -3827,8 +3827,8 @@ entry:
   %chk = and i1 %any, %has_os
   br i1 %chk, label %chk_os, label %ret1
 chk_os:
-  %h1 = call i32 @cli_slist_contains(ptr %pl_p, ptr %target_os, i32 1)
-  %ok1 = icmp ne i32 %h1, 0
+  %h1 = call i32 @lml_str_list_index_of(ptr %pl_p, ptr %target_os, i32 1)
+  %ok1 = icmp sge i32 %h1, 0
   br i1 %ok1, label %ret1, label %chk_pair
 chk_pair:
   %has_ar = icmp ne ptr %target_arch, null
@@ -3837,8 +3837,8 @@ do_pair:
   %c1 = call i32 @lml_str_copy(ptr %pair, i32 64, ptr %target_os)
   %c2 = call i32 @lml_str_append(ptr %pair, i32 64, ptr @s_dash)
   %c3 = call i32 @lml_str_append(ptr %pair, i32 64, ptr %target_arch)
-  %h2 = call i32 @cli_slist_contains(ptr %pl_p, ptr %pair, i32 1)
-  %ok2 = icmp ne i32 %h2, 0
+  %h2 = call i32 @lml_str_list_index_of(ptr %pl_p, ptr %pair, i32 1)
+  %ok2 = icmp sge i32 %h2, 0
   br i1 %ok2, label %ret1, label %chk_short
 chk_short:
   %sh = call ptr @arch_short_alias(ptr %target_arch)
@@ -3848,8 +3848,8 @@ do_short:
   %cs1 = call i32 @lml_str_copy(ptr %pair, i32 64, ptr %target_os)
   %cs2 = call i32 @lml_str_append(ptr %pair, i32 64, ptr @s_dash)
   %cs3 = call i32 @lml_str_append(ptr %pair, i32 64, ptr %sh)
-  %h3 = call i32 @cli_slist_contains(ptr %pl_p, ptr %pair, i32 1)
-  %ok3 = icmp ne i32 %h3, 0
+  %h3 = call i32 @lml_str_list_index_of(ptr %pl_p, ptr %pair, i32 1)
+  %ok3 = icmp sge i32 %h3, 0
   br i1 %ok3, label %ret1, label %ret0
 ret1:
   ret i32 1
@@ -3899,7 +3899,7 @@ loop:
   %done = icmp sge i32 %i, %slen
   br i1 %done, label %ret1, label %rd
 rd:
-  %item = call ptr @cli_slist_get(ptr %src_libs, i32 %i)
+  %item = call ptr @lml_str_list_get(ptr %src_libs, i32 %i)
   %ip1 = add i32 %i, 1
   %has_next = icmp slt i32 %ip1, %slen
   %try_fw = and i1 %is_mac_b, %has_next
@@ -3909,7 +3909,7 @@ rd:
 require_pair:
   br i1 %try_fw, label %do_fw_pair, label %invalid
 do_fw_pair:
-  %fw_name = call ptr @cli_slist_get(ptr %src_libs, i32 %ip1)
+  %fw_name = call ptr @lml_str_list_get(ptr %src_libs, i32 %ip1)
   %dlen = load i32, ptr %dlp, align 4
   %dlim = sub i32 %dlen, 1
   br label %fw_scan
@@ -3918,13 +3918,13 @@ fw_scan:
   %fend = icmp sge i32 %j, %dlim
   br i1 %fend, label %fw_push, label %fw_chk
 fw_chk:
-  %dj = call ptr @cli_slist_get(ptr %dst_libs, i32 %j)
+  %dj = call ptr @lml_str_list_get(ptr %dst_libs, i32 %j)
   %e_dj = call i32 @lml_str_eq(ptr %dj, ptr @s_framework)
   %b_dj = icmp ne i32 %e_dj, 0
   br i1 %b_dj, label %fw_chk2, label %fw_next
 fw_chk2:
   %jp1 = add i32 %j, 1
-  %dj1 = call ptr @cli_slist_get(ptr %dst_libs, i32 %jp1)
+  %dj1 = call ptr @lml_str_list_get(ptr %dst_libs, i32 %jp1)
   %e_nm = call i32 @lml_str_eq(ptr %dj1, ptr %fw_name)
   %b_nm = icmp ne i32 %e_nm, 0
   br i1 %b_nm, label %fw_done, label %fw_next
@@ -3932,8 +3932,8 @@ fw_next:
   %j1 = add i32 %j, 1
   br label %fw_scan
 fw_push:
-  %pf1 = call i32 @cli_slist_push(ptr %dst_libs, ptr %item)
-  %pf2 = call i32 @cli_slist_push(ptr %dst_libs, ptr %fw_name)
+  %pf1 = call i32 @lml_str_list_push_dup(ptr %dst_libs, ptr %item)
+  %pf2 = call i32 @lml_str_list_push_dup(ptr %dst_libs, ptr %fw_name)
   %pf_ok = and i32 %pf1, %pf2
   %pf_bad = icmp eq i32 %pf_ok, 0
   br i1 %pf_bad, label %oom, label %fw_done
@@ -3941,7 +3941,7 @@ fw_done:
   %i_fw = add i32 %i, 2
   br label %step
 push_single:
-  %ps = call i32 @cli_slist_push_unique(ptr %dst_libs, ptr %item, i32 %lib_ic)
+  %ps = call i32 @lml_str_list_push_unique(ptr %dst_libs, ptr %item, i32 %lib_ic)
   %ps_bad = icmp eq i32 %ps, 0
   br i1 %ps_bad, label %oom, label %step
 step:
@@ -3952,29 +3952,6 @@ ret1:
 oom:
   call void @cli_err(ptr @e_oom)
   ret i32 0
-}
-
-; Finds index of %name in LmlStrList %list (exact match), or -1 if absent.
-define internal i32 @slist_find_idx(ptr %list, ptr %name) nounwind {
-entry:
-  %lp = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
-  %len = load i32, ptr %lp, align 4
-  %any = icmp sgt i32 %len, 0
-  br i1 %any, label %loop, label %ret_neg
-loop:
-  %i = phi i32 [ 0, %entry ], [ %i1, %next ]
-  %cur = call ptr @cli_slist_get(ptr %list, i32 %i)
-  %eq = call i32 @lml_str_eq(ptr %cur, ptr %name)
-  %hit = icmp ne i32 %eq, 0
-  br i1 %hit, label %found, label %next
-found:
-  ret i32 %i
-next:
-  %i1 = add i32 %i, 1
-  %more = icmp slt i32 %i1, %len
-  br i1 %more, label %loop, label %ret_neg
-ret_neg:
-  ret i32 -1
 }
 
 %struct.ResolveFrame = type {
@@ -4026,7 +4003,7 @@ entry:
   %is_p0 = call i32 @lml_str_starts_with(ptr %spec, ptr @s_pfx_path)
   %bp0 = icmp ne i32 %is_p0, 0
   %names_p = getelementptr %struct.LmlResolved, ptr %out_res, i64 0, i32 0
-  %seen_idx = call i32 @slist_find_idx(ptr %names_p, ptr %dep_name)
+  %seen_idx = call i32 @lml_str_list_index_of(ptr %names_p, ptr %dep_name, i32 0)
   %is_seen = icmp sge i32 %seen_idx, 0
   %not_p0 = xor i1 %bp0, true
   %can_fast = and i1 %is_seen, %not_p0
@@ -4115,7 +4092,7 @@ after_resolve:
   ; M7: If already seen, compare canonical resolved pkg_root (allows monorepo github: + path:../ sibling)
   br i1 %is_seen, label %chk_conflict, label %load_pkg
 chk_conflict:
-  %prev_root = call ptr @cli_slist_get(ptr %seen_keys, i32 %seen_idx)
+  %prev_root = call ptr @lml_str_list_get(ptr %seen_keys, i32 %seen_idx)
   %same_root = call i1 @same_package_path(ptr %prev_root, ptr %pkg_root)
   br i1 %same_root, label %revisit, label %err_conflict
 revisit:
@@ -4192,8 +4169,8 @@ err_plat_nl:
   br label %fail_pkg
 mark_seen:
   ; Mark visited + canonical resolved pkg_root before recursing to prevent cycles & catch conflicts
-  %ps_n = call i32 @cli_slist_push(ptr %names_p, ptr %dep_name)
-  %ps_k = call i32 @cli_slist_push(ptr %seen_keys, ptr %pkg_root)
+  %ps_n = call i32 @lml_str_list_push_dup(ptr %names_p, ptr %dep_name)
+  %ps_k = call i32 @lml_str_list_push_dup(ptr %seen_keys, ptr %pkg_root)
   %ms_ok = and i32 %ps_n, %ps_k
   %ms_bad = icmp eq i32 %ms_ok, 0
   br i1 %ms_bad, label %fail_pkg_oom, label %record
@@ -4249,7 +4226,7 @@ collect_srcs:
   br i1 %has_s, label %src_loop, label %collect_libs
 src_loop:
   %si = phi i32 [ 0, %collect_srcs ], [ %si1, %src_next ]
-  %srel = call ptr @cli_slist_get(ptr %src_p, i32 %si)
+  %srel = call ptr @lml_str_list_get(ptr %src_p, i32 %si)
   ; C3: confine package sources strictly inside pkg_root
   %sj_ok = call i32 @cli_join_confined(ptr %pkg_root, ptr %srel, ptr %src_full, i32 1024)
   %is_sj = icmp ne i32 %sj_ok, 0
@@ -4260,7 +4237,7 @@ err_bad_src:
   call void @cli_err(ptr @j_nl)
   br label %fail_pkg
 src_push:
-  %ps_s = call i32 @cli_slist_push_unique(ptr %res_srcs, ptr %src_full, i32 %ic_fs)
+  %ps_s = call i32 @lml_str_list_push_unique(ptr %res_srcs, ptr %src_full, i32 %ic_fs)
   %ps_s_bad = icmp eq i32 %ps_s, 0
   br i1 %ps_s_bad, label %fail_pkg_oom, label %src_next
 src_next:
@@ -4415,7 +4392,7 @@ entry:
   %keep_inactive = alloca i1
   call void @cli_resolved_init(ptr %out_res)
   call void @cli_lock_init(ptr %existing_lock)
-  call void @cli_slist_init(ptr %seen_keys)
+  call void @lml_str_list_init(ptr %seen_keys)
 
   ; cli_pkg_supports_target also permits target-independent loads (null OS).
   %supports = call i32 @cli_pkg_supports_target(ptr %manifest, ptr %target_os, ptr %target_arch)
@@ -4538,11 +4515,11 @@ preserve:
   %ok_pr = icmp ne i32 %pr, 0
   br i1 %ok_pr, label %done_ok, label %fail
 done_ok:
-  call void @cli_slist_free(ptr %seen_keys)
+  call void @lml_str_list_free(ptr %seen_keys)
   call void @cli_lock_free(ptr %existing_lock)
   ret i32 1
 fail:
-  call void @cli_slist_free(ptr %seen_keys)
+  call void @lml_str_list_free(ptr %seen_keys)
   call void @cli_lock_free(ptr %existing_lock)
   call void @cli_resolved_free(ptr %out_res)
   ret i32 0

@@ -91,6 +91,24 @@ entry:
         (self.path / 'lml.json').write_text(json.dumps(manifest))
         return host, exe
 
+    def test_timestamp_order_across_epoch(self):
+        # Distinguish a missing timestamp from Unix epoch, and keep signed
+        # seconds ordered even when the object crosses the epoch boundary.
+        _, exe = self.native_fixture([])
+        build = [LML, 'build', '--opt', 'O0', '-j', '2']
+        run(*build, cwd=self.path)
+        source = self.path / 'app.ll'
+        obj, = (self.path / 'build/obj').rglob('app_*')
+        for src_time, obj_time in [(-1_000_000_000, 0), (0, 0), (0, -1_000_000_000), (100, 0)]:
+            with self.subTest(src=src_time, obj=obj_time):
+                for path, ns in ((source, src_time), (obj, obj_time)):
+                    os.utime(path, ns=(ns, ns))
+                    if path.stat().st_mtime_ns != ns:
+                        self.skipTest('filesystem cannot preserve the requested timestamp')
+                log = run(*build, cwd=self.path)
+                self.assertEqual('[cc]' in log, src_time > obj_time, log)
+        run(exe, cwd=self.path)
+
     def test_parallel_recovery(self):
         # More jobs than slots; a failed child must be attributed to its own
         # source. Drain the other jobs and remove temporary files on return.

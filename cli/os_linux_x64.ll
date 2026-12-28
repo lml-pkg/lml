@@ -33,21 +33,6 @@ entry:
   ret i32 %p
 }
 
-define dso_local i64 @cli_linux_clear_cloexec(i64 %fd) nounwind {
-entry:
-  ; __NR_fcntl = 72 on x86_64, F_SETFD = 2, flags = 0
-  %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 72, i64 %fd, i64 2, i64 0)
-  ret i64 %r
-}
-
-define dso_local i64 @cli_linux_sched_getaffinity(ptr %mask, i64 %sz) nounwind {
-entry:
-  %mi = ptrtoint ptr %mask to i64
-  ; __NR_sched_getaffinity = 204 on x86_64: sched_getaffinity(0, cpusetsize, mask)
-  %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 204, i64 0, i64 %sz, i64 %mi)
-  ret i64 %r
-}
-
 ; Signal syscalls use the kernel's 8-byte sigset on both architectures.
 define hidden i64 @cli_linux_sigmask(i64 %how, ptr %set, ptr %old) nounwind {
 entry:

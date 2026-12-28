@@ -1,5 +1,4 @@
-; cli/os_common.ll -- Cross-platform CLI helpers: dynamic string list
-; (LmlStrList), output, host paths, file I/O and argument handling.
+; cli/os_common.ll -- CLI policies for tools, paths, file I/O and arguments.
 ; Platform-specific operations stay in the OS backends.
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
@@ -7,15 +6,27 @@
 ; 0: items (ptr to ptr*), 1: len (i32), 2: cap (i32)
 %struct.LmlStrList = type { ptr, i32, i32 }
 
+%struct.LmlFileInfo = type { i32, i32, i64, i64 }
+%struct.LmlProcessResult = type { i32, i32, i32 }
+
+declare void @lml_str_list_init(ptr)
+declare void @lml_str_list_free(ptr)
+declare i32 @lml_str_list_push_dup(ptr, ptr)
+declare ptr @lml_str_list_get(ptr, i32)
+declare i32 @lml_fs_stat(ptr, i32, ptr, ptr)
+declare i32 @lml_fs_read_regular_append_to_buf(ptr, ptr, i32)
+declare i32 @lml_fs_write_all(i64, ptr, i64, ptr)
+declare i32 @lml_process_run(ptr, i32, ptr, ptr, ptr, i32, i32, i32, ptr)
+declare i64 @lml_process_spawn(ptr, i32, ptr, ptr, ptr)
+declare i64 @lml_process_wait_any(ptr, i32, ptr)
+declare i32 @cli_find_tool(ptr, ptr, i32)
+declare hidden void @cli_report_launch_error(ptr, i32)
+
 ; lml/core imports
 declare ptr @lml_arch_name()
 declare ptr @memcpy(ptr, ptr, i64)
-declare ptr @lml_alloc_zero(i64)
-declare ptr @lml_realloc(ptr, i64)
-declare void @lml_free(ptr)
 declare void @lml_buf_init(ptr)
 declare void @lml_buf_free(ptr)
-declare i32 @lml_buf_push_bytes(ptr, ptr, i32)
 declare i32 @lml_buf_push_u32_dec(ptr, i32)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
@@ -40,20 +51,13 @@ declare i32 @lml_fs_is_dir(ptr)
 declare i32 @lml_fs_is_file(ptr)
 declare i32 @lml_fs_mkdir_p(ptr, i32)
 declare i32 @lml_fs_rename(ptr, ptr)
-declare i64 @lml_fs_open_regular(ptr)
-declare i64 @lml_fs_read(i64, ptr, i64)
-declare i64 @lml_fs_write(i64, ptr, i64)
-declare i32 @lml_fs_close(i64)
-declare i32 @lml_cli_quote_windows(i32, ptr, ptr)
 declare i32 @lml_cli_split_windows(ptr, ptr, ptr)
 
 ; Backend imports
 declare i32 @cli_get_args_checked(ptr)
 declare i8 @cli_path_sep()
 declare i1 @cli_native_path_ok(ptr)
-declare i32 @cli_path_kind_nofollow(ptr)
 declare i32 @cli_scan_files_ext_checked(ptr, ptr, i32, ptr)
-declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 declare i32 @cli_get_pid()
 
 ; Directory skip list for recursive `.ll` scanning
@@ -156,51 +160,98 @@ fail:
   ret i32 0
 }
 
-; Append, do not clear the caller's buffer. Check the opened file rather
-; than stat'ing the path first: a substituted FIFO must not block a build.
+; Preserve CLI limits and error policy. Platform metadata and trailing
+; separator handling are shared with the other standard library consumers.
+define dso_local i32 @cli_path_kind_nofollow(ptr %path) nounwind {
+entry:
+  %info = alloca %struct.LmlFileInfo, align 8
+  %sep = call i8 @cli_path_sep()
+  %windows = icmp eq i8 %sep, 92
+  %cap = select i1 %windows, i32 1024, i32 4096
+  %n = call i32 @lml_str_len(ptr %path)
+  %fits = icmp ult i32 %n, %cap
+  br i1 %fits, label %query, label %fail
+query:
+  %status = call i32 @lml_fs_stat(ptr %path, i32 0, ptr %info, ptr null)
+  %ok = icmp eq i32 %status, 1
+  br i1 %ok, label %kind, label %missing
+kind:
+  %type = load i32, ptr %info, align 4
+  ret i32 %type
+missing:
+  ret i32 %status
+fail:
+  ret i32 -1
+}
+
+; Unsigned comparisons order full signed seconds and fractional nanoseconds.
+; Bias the seconds field across the sign bit and reserve zero for a failed
+; query. This also distinguishes the Unix epoch from a missing file.
+define hidden i128 @cli_file_time_key(ptr %path) nounwind {
+entry:
+  %info = alloca %struct.LmlFileInfo, align 8
+  %valid = call i1 @cli_native_path_ok(ptr %path)
+  br i1 %valid, label %query, label %fail
+query:
+  %status = call i32 @lml_fs_stat(ptr %path, i32 1, ptr %info, ptr null)
+  %ok = icmp eq i32 %status, 1
+  br i1 %ok, label %read, label %fail
+read:
+  %np = getelementptr %struct.LmlFileInfo, ptr %info, i32 0, i32 1
+  %sp = getelementptr %struct.LmlFileInfo, ptr %info, i32 0, i32 3
+  %ns = load i32, ptr %np, align 4
+  %sec = load i64, ptr %sp, align 8
+  %known = icmp ult i32 %ns, 1000000000
+  %bias = xor i64 %sec, -9223372036854775808
+  %high = zext i64 %bias to i128
+  %hi = shl i128 %high, 32
+  %positive = add i32 %ns, 1
+  %lo = zext i32 %positive to i128
+  %key = or i128 %hi, %lo
+  %result = select i1 %known, i128 %key, i128 0
+  ret i128 %result
+fail:
+  ret i128 0
+}
+
+define dso_local i64 @cli_file_size(ptr %path) nounwind {
+entry:
+  %info = alloca %struct.LmlFileInfo, align 8
+  %valid = call i1 @cli_native_path_ok(ptr %path)
+  br i1 %valid, label %query, label %fail
+query:
+  %status = call i32 @lml_fs_stat(ptr %path, i32 1, ptr %info, ptr null)
+  %ok = icmp eq i32 %status, 1
+  br i1 %ok, label %read, label %fail
+read:
+  %sp = getelementptr %struct.LmlFileInfo, ptr %info, i32 0, i32 2
+  %size = load i64, ptr %sp, align 8
+  %known = icmp sge i64 %size, 0
+  %result = select i1 %known, i64 %size, i64 0
+  ret i64 %result
+fail:
+  ret i64 0
+}
+
+; Accept regular files only, retaining the existing prefix on any failure.
 define dso_local i32 @cli_read_file(ptr %path, ptr %out) nounwind {
 entry:
-  %chunk = alloca [8192 x i8], align 1
   %valid = call i1 @cli_native_path_ok(ptr %path)
   br i1 %valid, label %open, label %fail
 open:
-  %fd = call i64 @lml_fs_open_regular(ptr %path)
-  %bad = icmp slt i64 %fd, 0
-  br i1 %bad, label %fail, label %read
-read:
-  %n = call i64 @lml_fs_read(i64 %fd, ptr %chunk, i64 8192)
-  %more = icmp sgt i64 %n, 0
-  br i1 %more, label %push, label %close
-push:
-  %size = trunc i64 %n to i32
-  %r = call i32 @lml_buf_push_bytes(ptr %out, ptr %chunk, i32 %size)
-  %ok = icmp ne i32 %r, 0
-  br i1 %ok, label %read, label %close
-close:
-  %closed = call i32 @lml_fs_close(i64 %fd)
-  %eof = icmp eq i64 %n, 0
-  %result = zext i1 %eof to i32
-  ret i32 %result
+  %r = call i32 @lml_fs_read_regular_append_to_buf(ptr %path, ptr %out, i32 134217727)
+  ret i32 %r
 fail:
   ret i32 0
 }
 
-; lml_fs_write retries interrupted and short writes, but may return a
-; partial count on error. An empty write is a no-op even with null data.
 define hidden i32 @cli_write_all(i64 %fd, ptr %data, i32 %len) nounwind {
 entry:
-  %positive = icmp sgt i32 %len, 0
-  br i1 %positive, label %write, label %check_empty
-check_empty:
-  %empty = icmp eq i32 %len, 0
-  %success = zext i1 %empty to i32
-  ret i32 %success
-write:
-  %size = zext i32 %len to i64
-  %n = call i64 @lml_fs_write(i64 %fd, ptr %data, i64 %size)
-  %full = icmp eq i64 %n, %size
-  %result = zext i1 %full to i32
-  ret i32 %result
+  %size = sext i32 %len to i64
+  %r = call i32 @lml_fs_write_all(i64 %fd, ptr %data, i64 %size, ptr null)
+  %complete = icmp eq i32 %r, 1
+  %ok = zext i1 %complete to i32
+  ret i32 %ok
 }
 
 ; Caller provides 22 bytes. Exclusive creation arbitrates collisions with
@@ -244,184 +295,134 @@ entry:
   ret i1 %fits
 }
 
-; Roll back only the scan's additions. Keep pre-existing entries and capacity.
-define hidden void @cli_slist_rollback(ptr %list, i32 %start) nounwind {
+; ============================================================================
+; Resolve tools in the CLI. lml/process owns launch, pipes and child lifetime.
+; ============================================================================
+
+define internal i1 @resolve_command(ptr %args, ptr %exe) nounwind {
 entry:
-  %lp = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
-  %len = load i32, ptr %lp
-  %items = load ptr, ptr %list
-  br label %loop
-loop:
-  %i = phi i32 [ %len, %entry ], [ %prev, %drop ]
-  %more = icmp sgt i32 %i, %start
-  br i1 %more, label %drop, label %done
-drop:
-  %prev = sub i32 %i, 1
-  %slot = getelementptr ptr, ptr %items, i32 %prev
-  %item = load ptr, ptr %slot
-  call void @lml_free(ptr %item)
-  store ptr null, ptr %slot
-  br label %loop
-done:
-  store i32 %start, ptr %lp
-  ret void
+  %valid = icmp ne ptr %args, null
+  br i1 %valid, label %first, label %fail
+first:
+  %name = call ptr @lml_str_list_get(ptr %args, i32 0)
+  %present = icmp ne ptr %name, null
+  br i1 %present, label %lookup, label %fail
+lookup:
+  %sep = call i8 @cli_path_sep()
+  %windows = icmp eq i8 %sep, 92
+  %cap = select i1 %windows, i32 1024, i32 4096
+  %found = call i32 @cli_find_tool(ptr %name, ptr %exe, i32 %cap)
+  %ok = icmp ne i32 %found, 0
+  ret i1 %ok
+fail:
+  ret i1 false
 }
 
-; Dynamic String List (LmlStrList)
-define dso_local void @cli_slist_init(ptr captures(none) %list) nounwind memory(argmem: write) {
+; Shell-compatible signal translation is a CLI convention.
+define internal void @save_exit(ptr captures(address_is_null) %out, ptr captures(none) %result) nounwind memory(argmem: readwrite) {
 entry:
-  %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
-  %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
-  %p2 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 2
-  store ptr null, ptr %p0, align 8
-  store i32 0, ptr %p1, align 4
-  store i32 0, ptr %p2, align 4
-  ret void
-}
-
-define dso_local void @cli_slist_free(ptr %list) nounwind {
-entry:
-  %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
-  %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
-  %items = load ptr, ptr %p0, align 8
-  %len = load i32, ptr %p1, align 4
-  %has = icmp ne ptr %items, null
-  br i1 %has, label %chk_loop, label %done
-chk_loop:
-  %any = icmp sgt i32 %len, 0
-  br i1 %any, label %loop, label %free_arr
-loop:
-  %i = phi i32 [ 0, %chk_loop ], [ %i1, %loop ]
-  %i64 = zext i32 %i to i64
-  %ep = getelementptr ptr, ptr %items, i64 %i64
-  %s = load ptr, ptr %ep, align 8
-  call void @lml_free(ptr %s)
-  %i1 = add i32 %i, 1
-  %more = icmp slt i32 %i1, %len
-  br i1 %more, label %loop, label %free_arr
-free_arr:
-  call void @lml_free(ptr %items)
+  %want = icmp ne ptr %out, null
+  br i1 %want, label %store, label %done
+store:
+  %sp = getelementptr %struct.LmlProcessResult, ptr %result, i32 0, i32 1
+  %signal = load i32, ptr %sp, align 4
+  %normal = icmp eq i32 %signal, 0
+  %code = load i32, ptr %result, align 4
+  %killed = add i32 %signal, 128
+  %ec = select i1 %normal, i32 %code, i32 %killed
+  store i32 %ec, ptr %out, align 4
   br label %done
 done:
-  call void @cli_slist_init(ptr %list)
   ret void
 }
 
-define dso_local i32 @cli_slist_push(ptr %list, ptr %str_u8) nounwind {
+define internal void @report_launch(ptr %exe, ptr captures(none) %result) nounwind {
 entry:
-  %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
-  %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
-  %p2 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 2
-  %items = load ptr, ptr %p0, align 8
-  %len = load i32, ptr %p1, align 4
-  %cap = load i32, ptr %p2, align 4
-  %full = icmp sge i32 %len, %cap
-  br i1 %full, label %grow, label %dup_str
-grow:
-  %too_big = icmp sge i32 %cap, 536870912
-  br i1 %too_big, label %fail, label %do_grow
-do_grow:
-  %has_cap = icmp sgt i32 %cap, 0
-  %c2 = shl i32 %cap, 1
-  %ncap = select i1 %has_cap, i32 %c2, i32 8
-  %nc64 = zext i32 %ncap to i64
-  %bytes = shl i64 %nc64, 3
-  %nitems = call ptr @lml_realloc(ptr %items, i64 %bytes)
-  %ok = icmp ne ptr %nitems, null
-  br i1 %ok, label %save_grow, label %fail
-save_grow:
-  store ptr %nitems, ptr %p0, align 8
-  store i32 %ncap, ptr %p2, align 4
-  br label %dup_str
-dup_str:
-  %arr = phi ptr [ %items, %entry ], [ %nitems, %save_grow ]
-  %slen = call i32 @lml_str_len(ptr %str_u8)
-  %s_neg = icmp slt i32 %slen, 0
-  %s_max = icmp sge i32 %slen, 2147483647
-  %s_bad = or i1 %s_neg, %s_max
-  br i1 %s_bad, label %fail, label %alloc_str
-alloc_str:
-  %s1 = add i32 %slen, 1
-  %s64 = zext i32 %s1 to i64
-  %cp = call ptr @lml_alloc_zero(i64 %s64)
-  %cp_ok = icmp ne ptr %cp, null
-  br i1 %cp_ok, label %store_s, label %fail
-store_s:
-  %m = call ptr @memcpy(ptr %cp, ptr %str_u8, i64 %s64)
-  %l64 = zext i32 %len to i64
-  %dst = getelementptr ptr, ptr %arr, i64 %l64
-  store ptr %cp, ptr %dst, align 8
-  %len1 = add i32 %len, 1
-  store i32 %len1, ptr %p1, align 4
+  %ep = getelementptr %struct.LmlProcessResult, ptr %result, i32 0, i32 2
+  %err = load i32, ptr %ep, align 4
+  %known = icmp ne i32 %err, 0
+  br i1 %known, label %show, label %done
+show:
+  call void @cli_report_launch_error(ptr %exe, i32 %err)
+  br label %done
+done:
+  ret void
+}
+
+define internal i32 @run_command(ptr %args, ptr %cwd, ptr %capture, ptr %out, i32 %only) nounwind {
+entry:
+  %exe = alloca [4096 x i8], align 8
+  %result = alloca %struct.LmlProcessResult, align 4
+  %want = icmp ne ptr %out, null
+  br i1 %want, label %reset, label %resolve
+reset:
+  store i32 -1, ptr %out, align 4
+  br label %resolve
+resolve:
+  %found = call i1 @resolve_command(ptr %args, ptr %exe)
+  br i1 %found, label %run, label %fail
+run:
+  %lp = getelementptr %struct.LmlStrList, ptr %args, i32 0, i32 1
+  %argc = load i32, ptr %lp, align 4
+  %items = load ptr, ptr %args, align 8
+  %status = call i32 @lml_process_run(ptr %exe, i32 %argc, ptr %items, ptr %cwd, ptr %capture, i32 %only, i32 134217727, i32 0, ptr %result)
+  switch i32 %status, label %fail [ i32 1, label %done
+                                     i32 0, label %launch_error ]
+launch_error:
+  call void @report_launch(ptr %exe, ptr %result)
+  br label %fail
+done:
+  call void @save_exit(ptr %out, ptr %result)
   ret i32 1
 fail:
   ret i32 0
 }
 
-define dso_local ptr @cli_slist_get(ptr captures(none) %list, i32 %idx) nounwind memory(read) {
+define dso_local i32 @cli_run_argv(ptr %args, ptr %cwd, ptr %capture, ptr %out) nounwind {
 entry:
-  %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
-  %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
-  %items = load ptr, ptr %p0, align 8
-  %len = load i32, ptr %p1, align 4
-  %ok1 = icmp sge i32 %idx, 0
-  %ok2 = icmp slt i32 %idx, %len
-  %ok = and i1 %ok1, %ok2
-  br i1 %ok, label %load_el, label %ret_null
-load_el:
-  %i64 = zext i32 %idx to i64
-  %ep = getelementptr ptr, ptr %items, i64 %i64
-  %s = load ptr, ptr %ep, align 8
-  ret ptr %s
-ret_null:
-  ret ptr null
+  %rc = call i32 @run_command(ptr %args, ptr %cwd, ptr %capture, ptr %out, i32 0)
+  ret i32 %rc
 }
 
-define dso_local i32 @cli_slist_contains(ptr captures(none) %list, ptr captures(address_is_null) %str_u8, i32 %icase) nounwind memory(read) {
+define dso_local i32 @cli_run_argv_stdout(ptr %args, ptr %cwd, ptr %capture, ptr %out) nounwind {
 entry:
-  %p0 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 0
-  %p1 = getelementptr %struct.LmlStrList, ptr %list, i64 0, i32 1
-  %items = load ptr, ptr %p0, align 8
-  %len = load i32, ptr %p1, align 4
-  %any = icmp sgt i32 %len, 0
-  br i1 %any, label %loop, label %ret0
-loop:
-  %i = phi i32 [ 0, %entry ], [ %i1, %next ]
-  %i64 = zext i32 %i to i64
-  %ep = getelementptr ptr, ptr %items, i64 %i64
-  %cur = load ptr, ptr %ep, align 8
-  %ic = icmp ne i32 %icase, 0
-  br i1 %ic, label %cmp_ic, label %cmp_cs
-cmp_ic:
-  %e1 = call i32 @lml_str_eq_ascii_icase(ptr %cur, ptr %str_u8)
-  br label %chk_eq
-cmp_cs:
-  %e2 = call i32 @lml_str_eq(ptr %cur, ptr %str_u8)
-  br label %chk_eq
-chk_eq:
-  %eq = phi i32 [ %e1, %cmp_ic ], [ %e2, %cmp_cs ]
-  %hit = icmp ne i32 %eq, 0
-  br i1 %hit, label %ret1, label %next
-next:
-  %i1 = add i32 %i, 1
-  %more = icmp slt i32 %i1, %len
-  br i1 %more, label %loop, label %ret0
-ret1:
-  ret i32 1
-ret0:
+  %missing = icmp eq ptr %capture, null
+  br i1 %missing, label %fail, label %run
+run:
+  %rc = call i32 @run_command(ptr %args, ptr %cwd, ptr %capture, ptr %out, i32 1)
+  ret i32 %rc
+fail:
   ret i32 0
 }
 
-define dso_local i32 @cli_slist_push_unique(ptr %list, ptr %str_u8, i32 %icase) nounwind {
+define dso_local i64 @cli_spawn_argv(ptr %args, ptr %cwd) nounwind {
 entry:
-  %has = call i32 @cli_slist_contains(ptr %list, ptr %str_u8, i32 %icase)
-  %is_has = icmp ne i32 %has, 0
-  br i1 %is_has, label %ret1, label %do_push
-do_push:
-  %r = call i32 @cli_slist_push(ptr %list, ptr %str_u8)
-  ret i32 %r
-ret1:
-  ret i32 1
+  %exe = alloca [4096 x i8], align 8
+  %result = alloca %struct.LmlProcessResult, align 4
+  %found = call i1 @resolve_command(ptr %args, ptr %exe)
+  br i1 %found, label %spawn, label %fail
+spawn:
+  %lp = getelementptr %struct.LmlStrList, ptr %args, i32 0, i32 1
+  %argc = load i32, ptr %lp, align 4
+  %items = load ptr, ptr %args, align 8
+  %child = call i64 @lml_process_spawn(ptr %exe, i32 %argc, ptr %items, ptr %cwd, ptr %result)
+  %started = icmp ne i64 %child, 0
+  br i1 %started, label %done, label %error
+error:
+  call void @report_launch(ptr %exe, ptr %result)
+  br label %fail
+done:
+  ret i64 %child
+fail:
+  ret i64 0
+}
+
+define hidden i64 @cli_wait_any(ptr %tokens, i32 %count, ptr %out) nounwind {
+entry:
+  %result = alloca %struct.LmlProcessResult, align 4
+  %token = call i64 @lml_process_wait_any(ptr %tokens, i32 %count, ptr %result)
+  call void @save_exit(ptr %out, ptr %result)
+  ret i64 %token
 }
 
 ; ============================================================================
@@ -703,30 +704,21 @@ entry:
   ret void
 }
 
-define dso_local i32 @cli_win_quote_argv(ptr %argv_list, ptr %out_buf) nounwind {
-entry:
-  %items = load ptr, ptr %argv_list, align 8
-  %lp = getelementptr %struct.LmlStrList, ptr %argv_list, i32 0, i32 1
-  %len = load i32, ptr %lp, align 4
-  %ok = call i32 @lml_cli_quote_windows(i32 %len, ptr %items, ptr %out_buf)
-  ret i32 %ok
-}
-
 define dso_local void @cli_split_cmdline(ptr %cmdline_u8, ptr %out_args) nounwind {
 entry:
   %ok = call i32 @cli_split_cmdline_checked(ptr %cmdline_u8, ptr %out_args)
   ret void
 }
 
-; Tokens are borrowed during the callback; cli_slist_push copies each one.
+; Tokens are borrowed during the callback; lml_str_list_push_dup copies each one.
 define hidden i32 @cli_split_cmdline_checked(ptr %cmdline_u8, ptr %out_args) nounwind {
 entry:
-  call void @cli_slist_init(ptr %out_args)
-  %r = call i32 @lml_cli_split_windows(ptr %cmdline_u8, ptr @cli_slist_push, ptr %out_args)
+  call void @lml_str_list_init(ptr %out_args)
+  %r = call i32 @lml_cli_split_windows(ptr %cmdline_u8, ptr @lml_str_list_push_dup, ptr %out_args)
   %ok = icmp ne i32 %r, 0
   br i1 %ok, label %done, label %rollback
 rollback:
-  call void @cli_slist_free(ptr %out_args)
+  call void @lml_str_list_free(ptr %out_args)
   br label %done
 done:
   ret i32 %r
@@ -737,7 +729,7 @@ entry:
   %args = alloca %struct.LmlStrList, align 8
   call void @cli_split_cmdline(ptr %cmdline_u8, ptr %args)
   %r = call i32 @cli_run_argv(ptr %args, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code)
-  call void @cli_slist_free(ptr %args)
+  call void @lml_str_list_free(ptr %args)
   ret i32 %r
 }
 
@@ -1271,7 +1263,7 @@ loop:
   %done = icmp sge i32 %i, %cnt
   br i1 %done, label %ok, label %rd
 rd:
-  %s = call ptr @cli_slist_get(ptr %libs, i32 %i)
+  %s = call ptr @lml_str_list_get(ptr %libs, i32 %i)
   %is_w = icmp eq i32 %os_kind, 0
   br i1 %is_w, label %chk_w, label %chk_l_or_m
 chk_w:
@@ -1296,7 +1288,7 @@ chk_fw_arg:
   %has_n = icmp slt i32 %ip1, %cnt
   br i1 %has_n, label %chk_fw_nm, label %bad
 chk_fw_nm:
-  %fw = call ptr @cli_slist_get(ptr %libs, i32 %ip1)
+  %fw = call ptr @lml_str_list_get(ptr %libs, i32 %ip1)
   %vfw = call i32 @oc_is_valid_fw_name(ptr %fw)
   %bfw = icmp ne i32 %vfw, 0
   %im2 = add i32 %i, 2

@@ -13,10 +13,10 @@ declare hidden i1 @cli_native_path_ok(ptr)
 declare i32 @cli_path_is_abs(ptr)
 declare void @lml_buf_init(ptr)
 declare void @lml_buf_free(ptr)
-declare i32 @cli_win_quote_argv(ptr, ptr)
+declare i32 @lml_cli_quote_windows(i32, ptr, ptr)
 declare hidden i32 @cli_split_cmdline_checked(ptr, ptr)
-declare ptr @cli_slist_get(ptr, i32)
-declare void @cli_slist_free(ptr)
+declare ptr @lml_str_list_get(ptr, i32)
+declare void @lml_str_list_free(ptr)
 declare void @lml_test_record(ptr, i32)
 declare i32 @lml_str_eq(ptr, ptr)
 
@@ -57,7 +57,6 @@ declare void @cli_path_dirname(ptr, ptr, i32)
 @cmdline_items = private constant [6 x ptr] [ptr @cmd, ptr @no_autorun, ptr @execute, ptr @echo, ptr @words, ptr @empty]
 @cmdline = private constant %struct.LmlStrList { ptr @cmdline_items, i32 6, i32 6 }
 @quoted_items = private constant [3 x ptr] [ptr @cmd, ptr @tricky, ptr @empty]
-@quoted = private constant %struct.LmlStrList { ptr @quoted_items, i32 3, i32 3 }
 
 @t_win_pr = private unnamed_addr constant [24 x i8] c"win/parallel_exit_codes\00"
 @exit = private unnamed_addr constant [5 x i8] c"exit\00"
@@ -140,7 +139,7 @@ entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   %args = alloca %struct.LmlStrList, align 8
   call void @lml_buf_init(ptr %buf)
-  %encoded = call i32 @cli_win_quote_argv(ptr @quoted, ptr %buf)
+  %encoded = call i32 @lml_cli_quote_windows(i32 3, ptr @quoted_items, ptr %buf)
   %valid = icmp ne i32 %encoded, 0
   br i1 %valid, label %decode, label %finish
 decode:
@@ -149,13 +148,13 @@ decode:
   %lp = getelementptr %struct.LmlStrList, ptr %args, i32 0, i32 1
   %len = load i32, ptr %lp
   %count = icmp eq i32 %len, 3
-  %exe = call ptr @cli_slist_get(ptr %args, i32 0)
-  %first = call ptr @cli_slist_get(ptr %args, i32 1)
-  %second = call ptr @cli_slist_get(ptr %args, i32 2)
+  %exe = call ptr @lml_str_list_get(ptr %args, i32 0)
+  %first = call ptr @lml_str_list_get(ptr %args, i32 1)
+  %second = call ptr @lml_str_list_get(ptr %args, i32 2)
   %a = call i32 @lml_str_eq(ptr %exe, ptr @cmd)
   %b = call i32 @lml_str_eq(ptr %first, ptr @tricky)
   %c = call i32 @lml_str_eq(ptr %second, ptr @empty)
-  call void @cli_slist_free(ptr %args)
+  call void @lml_str_list_free(ptr %args)
   %ab = and i32 %a, %b
   %cd = and i32 %c, %decoded
   %same = and i32 %ab, %cd

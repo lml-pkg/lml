@@ -76,7 +76,10 @@ function Resolve-StdDir([string]$Root, [string]$Explicit) {
     if ($pin -notmatch '^[0-9a-f]{40}([0-9a-f]{24})?$' -or
         $pin -ne $packages.'lml/json'.commit -or
         $pin -ne $packages.'lml/fs'.commit -or
-        $pin -ne $packages.'lml/cli'.commit) {
+        $pin -ne $packages.'lml/cli'.commit -or
+        $pin -ne $packages.'lml/collections'.commit -or
+        $pin -ne $packages.'lml/thread'.commit -or
+        $pin -ne $packages.'lml/process'.commit) {
         throw "Missing or inconsistent lml-std commit in lml.lock"
     }
     if (-not (Test-Path (Join-Path $cloneDir ".git") -PathType Container)) {
@@ -132,22 +135,31 @@ $objDir = Join-Path $root "build\bootstrap-obj"
 $outExe = Join-Path $root "build\lml.exe"
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 
-# Match package and project source order in self-hosted builds.
-$sources = @((Join-Path $stdRoot "core\core.ll"))
-foreach ($optMod in @("core\fmt.ll", "core\arena.ll", "core\hash.ll", "core\rng.ll")) {
-    $optPath = Join-Path $stdRoot $optMod
-    if (Test-Path $optPath) { $sources += $optPath }
-}
-$sources += @(
+# Bootstrap the standard library modules used by the driver before its own IR.
+$sources = @(
+    (Join-Path $stdRoot "core\core.ll"),
+    (Join-Path $stdRoot "core\fmt.ll"),
+    (Join-Path $stdRoot "core\arena.ll"),
+    (Join-Path $stdRoot "core\hash.ll"),
+    (Join-Path $stdRoot "core\rng.ll"),
+    (Join-Path $stdRoot "core\slice.ll"),
+    (Join-Path $stdRoot "core\strings.ll"),
     (Join-Path $stdRoot "core\core_win.ll"),
     (Join-Path $stdRoot $coreArch),
     (Join-Path $stdRoot "json\json.ll"),
     (Join-Path $stdRoot "fs\path.ll"),
+    (Join-Path $stdRoot "fs\metadata.ll"),
+    (Join-Path $stdRoot "fs\stream.ll"),
     (Join-Path $stdRoot "fs\fs_win.ll"),
     (Join-Path $stdRoot "fs\path_win.ll"),
     (Join-Path $stdRoot "cli\cli.ll"),
     (Join-Path $stdRoot "cli\argv.ll"),
     (Join-Path $stdRoot "cli\input_win.ll"),
+    (Join-Path $stdRoot "collections\vec.ll"),
+    (Join-Path $stdRoot "collections\collections.ll"),
+    (Join-Path $stdRoot "thread\thread_win.ll"),
+    (Join-Path $stdRoot "process\command.ll"),
+    (Join-Path $stdRoot "process\run_win.ll"),
     (Join-Path $root "cli\os_common.ll"),
     (Join-Path $root "cli\options.ll"),
     (Join-Path $root "cli\manifest_lock.ll"),

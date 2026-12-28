@@ -1,17 +1,14 @@
-; cli/os_win.ll -- Windows OS, filesystem, path, process runner
-; (with pipe capture), LLVM / Windows SDK discovery, and mainCRTStartup entry.
+; cli/os_win.ll -- Windows filesystem operations, SDK discovery and CLI startup.
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 %struct.LmlStrList = type { ptr, i32, i32 }
 
 ; lml/core imports
-declare ptr @memset(ptr, i32, i64)
 declare ptr @memcpy(ptr, ptr, i64)
 declare ptr @lml_alloc_zero(i64)
 declare void @lml_free(ptr)
 declare void @lml_buf_init(ptr)
 declare void @lml_buf_free(ptr)
-declare i32 @lml_buf_push_bytes(ptr, ptr, i32)
 declare i32 @lml_path_is_absolute(ptr)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
@@ -20,12 +17,10 @@ declare i32 @lml_str_cmp(ptr, ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
 declare i32 @lml_str_copy(ptr, i32, ptr)
 declare i32 @lml_str_append(ptr, i32, ptr)
-declare ptr @lml_utf8_to_utf16_alloc(ptr, i32)
 declare i32 @lml_utf16_to_utf8_buf(ptr, i32, ptr, i32)
 declare ptr @lml_utf16_to_utf8_alloc(ptr, ptr)
 declare hidden i32 @lml_win_expand_path(ptr, i32, ptr, i32)
 declare hidden i32 @lml_win_write_std(i32, ptr, i32)
-declare hidden i32 @lml_win_cpu_count()
 declare i32 @lml_fs_exe_path(ptr, i32)
 declare i32 @lml_cli_env_read(ptr, ptr, i32)
 declare void @cli_err(ptr)
@@ -42,15 +37,13 @@ declare i32 @cli_file_exists(ptr)
 declare i32 @cli_mkdir_p(ptr)
 declare i32 @cli_write_all(i64, ptr, i32)
 declare void @cli_path_basename(ptr, ptr, i32)
-declare void @cli_slist_init(ptr)
-declare i32 @cli_slist_push(ptr, ptr)
-declare ptr @cli_slist_get(ptr, i32)
+declare void @lml_str_list_init(ptr)
+declare i32 @lml_str_list_push_dup(ptr, ptr)
 declare i32 @cli_should_skip_dir(ptr)
 declare i32 @cli_split_cmdline_checked(ptr, ptr)
-declare void @cli_slist_rollback(ptr, i32)
+declare void @lml_str_list_truncate(ptr, i32)
 declare void @cli_temp_name(ptr)
 declare i1 @cli_child_fits(ptr, ptr)
-declare i32 @cli_win_quote_argv(ptr, ptr)
 
 ; Entry point implemented by cli/cli_main.ll or tests/test_all.ll
 declare i32 @lml_entry()
@@ -59,7 +52,6 @@ declare i32 @lml_entry()
 declare dllimport ptr @GetCommandLineW()
 declare dllimport i32 @GetCurrentProcessId()
 declare dllimport i32 @SetSearchPathMode(i32)
-declare dllimport ptr @GetStdHandle(i32)
 declare dllimport i32 @WriteFile(ptr, ptr, i32, ptr, ptr)
 declare dllimport i32 @ReadFile(ptr, ptr, i32, ptr, ptr)
 declare dllimport ptr @CreateFileW(ptr, i32, i32, ptr, i32, i32, ptr)
@@ -70,24 +62,14 @@ declare dllimport i32 @WideCharToMultiByte(i32, i32, ptr, i32, ptr, i32, ptr, pt
 declare dllimport i32 @GetFileInformationByHandle(ptr, ptr)
 declare dllimport i32 @GetFileInformationByHandleEx(ptr, i32, ptr, i32)
 declare dllimport i32 @SetFileInformationByHandle(ptr, i32, ptr, i32)
-declare dllimport i32 @GetFileType(ptr)
 declare dllimport ptr @GetModuleHandleA(ptr)
 declare dllimport ptr @GetProcAddress(ptr, ptr)
-declare dllimport i32 @InitializeProcThreadAttributeList(ptr, i32, i32, ptr)
-declare dllimport i32 @UpdateProcThreadAttribute(ptr, i32, i64, ptr, i64, ptr, ptr)
-declare dllimport void @DeleteProcThreadAttributeList(ptr)
 declare dllimport i32 @DeleteFileW(ptr)
 declare dllimport i32 @MoveFileExW(ptr, ptr, i32)
 declare dllimport ptr @FindFirstFileW(ptr, ptr)
 declare dllimport i32 @FindNextFileW(ptr, ptr)
 declare dllimport i32 @FindClose(ptr)
 declare dllimport i32 @GetEnvironmentVariableW(ptr, ptr, i32)
-declare dllimport i32 @CreatePipe(ptr, ptr, ptr, i32)
-declare dllimport i32 @SetHandleInformation(ptr, i32, i32)
-declare dllimport i32 @CreateProcessW(ptr, ptr, ptr, ptr, i32, i32, ptr, ptr, ptr, ptr)
-declare dllimport i32 @WaitForMultipleObjects(i32, ptr, i32, i32)
-declare dllimport i32 @WaitForSingleObject(ptr, i32)
-declare dllimport i32 @GetExitCodeProcess(ptr, ptr)
 
 ; Host identity constants
 @s_host_os = private unnamed_addr constant [8 x i8] c"windows\00", align 1
@@ -179,7 +161,7 @@ entry:
   %valid = icmp ne ptr %u8, null
   br i1 %valid, label %split, label %fail
 fail:
-  call void @cli_slist_init(ptr %out_list)
+  call void @lml_str_list_init(ptr %out_list)
   ret i32 0
 split:
   %ok = call i32 @cli_split_cmdline_checked(ptr %u8, ptr %out_list)
@@ -425,107 +407,6 @@ read:
   ret i32 %r
 fail:
   ret i32 0
-}
-
-define dso_local i32 @cli_path_kind_nofollow(ptr %p) nounwind {
-entry:
-  %buf = alloca [1024 x i8], align 1
-  %info = alloca [52 x i8], align 4
-  %n = call i32 @lml_str_len(ptr %p)
-  %fits = icmp ult i32 %n, 1024
-  br i1 %fits, label %open, label %fail
-open:
-  %cp = call i32 @lml_str_copy(ptr %buf, i32 1024, ptr %p)
-  call void @cli_path_norm_slashes(ptr %buf)
-  ; FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS
-  %h = call ptr @win_open(ptr %buf, i32 0, i32 35651584)
-  %bad = icmp eq ptr %h, inttoptr (i64 -1 to ptr)
-  br i1 %bad, label %error, label %type
-error:
-  %e = call i32 @GetLastError()
-  switch i32 %e, label %fail [
-    i32 2, label %absent
-    i32 3, label %absent
-    i32 267, label %absent
-  ]
-type:
-  %t = call i32 @GetFileType(ptr %h)
-  %disk = icmp eq i32 %t, 1
-  br i1 %disk, label %stat, label %special
-special:
-  %cs = call i32 @CloseHandle(ptr %h)
-  %unknown = icmp eq i32 %t, 0
-  %kind = select i1 %unknown, i32 -1, i32 4
-  ret i32 %kind
-stat:
-  %rc = call i32 @GetFileInformationByHandle(ptr %h, ptr %info)
-  %close = call i32 @CloseHandle(ptr %h)
-  %ok = icmp ne i32 %rc, 0
-  br i1 %ok, label %classify, label %fail
-classify:
-  %attr = load i32, ptr %info
-  %rp = and i32 %attr, 1024
-  %db = and i32 %attr, 16
-  %link = icmp ne i32 %rp, 0
-  %dir = icmp ne i32 %db, 0
-  %plain = select i1 %dir, i32 2, i32 1
-  %r = select i1 %link, i32 3, i32 %plain
-  ret i32 %r
-absent:
-  ret i32 0
-fail:
-  ret i32 -1
-}
-
-; Returns 64-bit FILETIME last-write timestamp, or 0 if file does not exist.
-define dso_local i64 @cli_file_mtime(ptr %path_u8) nounwind {
-entry:
-  %fad = alloca [52 x i8], align 4
-  %h = call ptr @win_open(ptr %path_u8, i32 0, i32 33554432)
-  %bad = icmp eq ptr %h, inttoptr (i64 -1 to ptr)
-  br i1 %bad, label %ret0, label %query
-query:
-  %ok = call i32 @GetFileInformationByHandle(ptr %h, ptr %fad)
-  %closed = call i32 @CloseHandle(ptr %h)
-  %is_ok = icmp ne i32 %ok, 0
-  br i1 %is_ok, label %pack, label %ret0
-pack:
-  %pl = getelementptr i8, ptr %fad, i64 20
-  %ph = getelementptr i8, ptr %fad, i64 24
-  %lo = load i32, ptr %pl, align 4
-  %hi = load i32, ptr %ph, align 4
-  %lo64 = zext i32 %lo to i64
-  %hi64 = zext i32 %hi to i64
-  %hish = shl i64 %hi64, 32
-  %res = or i64 %hish, %lo64
-  ret i64 %res
-ret0:
-  ret i64 0
-}
-
-define dso_local i64 @cli_file_size(ptr %path_u8) nounwind {
-entry:
-  %fad = alloca [52 x i8], align 4
-  %h = call ptr @win_open(ptr %path_u8, i32 0, i32 33554432)
-  %bad = icmp eq ptr %h, inttoptr (i64 -1 to ptr)
-  br i1 %bad, label %ret0, label %query
-query:
-  %ok = call i32 @GetFileInformationByHandle(ptr %h, ptr %fad)
-  %closed = call i32 @CloseHandle(ptr %h)
-  %is_ok = icmp ne i32 %ok, 0
-  br i1 %is_ok, label %load_sz, label %ret0
-load_sz:
-  %ph = getelementptr i8, ptr %fad, i64 32
-  %pl = getelementptr i8, ptr %fad, i64 36
-  %hi = load i32, ptr %ph, align 4
-  %lo = load i32, ptr %pl, align 4
-  %hi64 = zext i32 %hi to i64
-  %lo64 = zext i32 %lo to i64
-  %hish = shl i64 %hi64, 32
-  %sz64 = or i64 %hish, %lo64
-  ret i64 %sz64
-ret0:
-  ret i64 0
 }
 
 define dso_local i32 @cli_out_n_checked(ptr %buf, i32 %len) nounwind {
@@ -969,7 +850,7 @@ on_file:
   %match = icmp ne i32 %ew, 0
   br i1 %match, label %push_f, label %next
 push_f:
-  %ps = call i32 @cli_slist_push(ptr %out_slist, ptr %child)
+  %ps = call i32 @lml_str_list_push_dup(ptr %out_slist, ptr %child)
   %pushed = icmp ne i32 %ps, 0
   br i1 %pushed, label %next, label %abort
 next:
@@ -997,405 +878,10 @@ entry:
   %ok = call i1 @cli_scan_files_ext_depth(ptr %dir, ptr %ext, i32 %recursive, ptr %out_list, i32 0)
   br i1 %ok, label %done, label %fail
 fail:
-  call void @cli_slist_rollback(ptr %out_list, i32 %start)
+  call void @lml_str_list_truncate(ptr %out_list, i32 %start)
   ret i32 0
 done:
   ret i32 1
-}
-
-; ============================================================================
-; Process Runner (CreateProcessW + proper Win32 argv quoting + pipe capture)
-; ============================================================================
-
-define dso_local i32 @cli_run_argv(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code) nounwind {
-entry:
-  %r = call i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 false, ptr null)
-  ret i32 %r
-}
-
-define dso_local i32 @cli_run_argv_stdout(ptr %argv, ptr %cwd, ptr %out_stdout, ptr %out_exit) nounwind {
-entry:
-  %valid = icmp ne ptr %out_stdout, null
-  br i1 %valid, label %run, label %fail
-run:
-  %r = call i32 @run_child(ptr %argv, ptr %cwd, ptr %out_stdout, ptr %out_exit, i1 true, ptr null)
-  ret i32 %r
-fail:
-  ret i32 0
-}
-
-@nul_w = private constant [4 x i16] [i16 78, i16 85, i16 76, i16 0]
-declare dllimport ptr @GetCurrentProcess()
-declare dllimport i32 @DuplicateHandle(ptr, ptr, ptr, ptr, i32, i32, i32)
-
-; Inherit only the pipe writer, a private copy of stdin and (for
-; stdout-only capture) NUL. Never change the parent's standard handles.
-define internal i32 @spawn_capture(ptr %exe, ptr %cmd, ptr %cwd, ptr %si, ptr %pi, ptr %sa, ptr %wr, i1 %only) nounwind {
-entry:
-  %list = alloca [3 x ptr], align 8
-  %size = alloca i64
-  %in = alloca ptr
-  %self = call ptr @GetCurrentProcess()
-  %stdin = call ptr @GetStdHandle(i32 -10)
-  %dup = call i32 @DuplicateHandle(ptr %self, ptr %stdin, ptr %self, ptr %in, i32 0, i32 1, i32 2)
-  %copied = icmp ne i32 %dup, 0
-  br i1 %copied, label %prepare, label %no_stdin
-no_stdin:
-  %null_in = call ptr @CreateFileW(ptr @nul_w, i32 -2147483648, i32 3, ptr %sa, i32 3, i32 128, ptr null)
-  %bad_in = icmp eq ptr %null_in, inttoptr (i64 -1 to ptr)
-  store ptr %null_in, ptr %in
-  br i1 %bad_in, label %fail, label %prepare
-prepare:
-  %input = load ptr, ptr %in
-  br i1 %only, label %silence, label %configure
-silence:
-  %null_err = call ptr @CreateFileW(ptr @nul_w, i32 1073741824, i32 3, ptr %sa, i32 3, i32 128, ptr null)
-  %bad_err = icmp eq ptr %null_err, inttoptr (i64 -1 to ptr)
-  br i1 %bad_err, label %drop_in, label %configure
-configure:
-  %err = phi ptr [ %wr, %prepare ], [ %null_err, %silence ]
-  %list1 = getelementptr ptr, ptr %list, i64 1
-  %list2 = getelementptr ptr, ptr %list, i64 2
-  store ptr %input, ptr %list
-  store ptr %wr, ptr %list1
-  store ptr %err, ptr %list2
-  %length = select i1 %only, i64 24, i64 16
-  store i64 0, ptr %size
-  %query = call i32 @InitializeProcThreadAttributeList(ptr null, i32 1, i32 0, ptr %size)
-  %needed = load i64, ptr %size
-  %nonzero = icmp ne i64 %needed, 0
-  br i1 %nonzero, label %alloc, label %finish
-alloc:
-  %attrs = call ptr @lml_alloc_zero(i64 %needed)
-  %allocated = icmp ne ptr %attrs, null
-  br i1 %allocated, label %init, label %finish
-init:
-  %init_rc = call i32 @InitializeProcThreadAttributeList(ptr %attrs, i32 1, i32 0, ptr %size)
-  %initialized = icmp ne i32 %init_rc, 0
-  br i1 %initialized, label %update, label %free
-update:
-  ; PROC_THREAD_ATTRIBUTE_HANDLE_LIST
-  %rc = call i32 @UpdateProcThreadAttribute(ptr %attrs, i32 0, i64 131074, ptr %list, i64 %length, ptr null, ptr null)
-  %set = icmp ne i32 %rc, 0
-  br i1 %set, label %spawn, label %delete
-spawn:
-  store i32 112, ptr %si
-  %flags = getelementptr i8, ptr %si, i64 60
-  store i32 256, ptr %flags
-  %handles = getelementptr i8, ptr %si, i64 80
-  %cp = call ptr @memcpy(ptr %handles, ptr %list, i64 24)
-  %ap = getelementptr i8, ptr %si, i64 104
-  store ptr %attrs, ptr %ap
-  %created = call i32 @CreateProcessW(ptr %exe, ptr %cmd, ptr null, ptr null, i32 1, i32 524288, ptr null, ptr %cwd, ptr %si, ptr %pi)
-  br label %delete
-delete:
-  %result = phi i32 [ 0, %update ], [ %created, %spawn ]
-  call void @DeleteProcThreadAttributeList(ptr %attrs)
-  br label %free
-free:
-  %status = phi i32 [ 0, %init ], [ %result, %delete ]
-  call void @lml_free(ptr %attrs)
-  br label %finish
-finish:
-  %ok = phi i32 [ 0, %configure ], [ 0, %alloc ], [ %status, %free ]
-  br i1 %only, label %drop_err, label %drop_in
-drop_err:
-  %ce = call i32 @CloseHandle(ptr %err)
-  br label %drop_in
-drop_in:
-  %ret = phi i32 [ 0, %silence ], [ %ok, %finish ], [ %ok, %drop_err ]
-  %ci = call i32 @CloseHandle(ptr %input)
-  ret i32 %ret
-fail:
-  ret i32 0
-}
-
-define internal i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 %stdout_only, ptr %async_handle) nounwind {
-entry:
-  %exe_path = alloca [1024 x i8], align 1
-  %exe_w = alloca [1056 x i16], align 2
-  %cmd_buf = alloca %struct.LmlByteBuf, align 8
-  %sa = alloca [24 x i8], align 8
-  %si = alloca [112 x i8], align 8
-  %pi = alloca [24 x i8], align 8
-  %h_rd = alloca ptr, align 8
-  %h_wr = alloca ptr, align 8
-  %chunk = alloca [4096 x i8], align 1
-  %rn = alloca i32, align 4
-  %ec = alloca i32, align 4
-  %cap_ok = alloca i32, align 4
-
-  store i32 1, ptr %cap_ok, align 4
-  store ptr null, ptr %h_rd, align 8
-  store ptr null, ptr %h_wr, align 8
-  %has_ec = icmp ne ptr %out_exit_code, null
-  br i1 %has_ec, label %z_ec, label %chk_args
-z_ec:
-  store i32 -1, ptr %out_exit_code, align 4
-  br label %chk_args
-chk_args:
-  %not_null = icmp ne ptr %argv_list, null
-  br i1 %not_null, label %read_argc, label %ret0
-read_argc:
-  %lp = getelementptr %struct.LmlStrList, ptr %argv_list, i64 0, i32 1
-  %argc = load i32, ptr %lp, align 4
-  %has_args = icmp sgt i32 %argc, 0
-  br i1 %has_args, label %resolve_exe, label %ret0
-resolve_exe:
-  %prog0 = call ptr @cli_slist_get(ptr %argv_list, i32 0)
-  %found = call i32 @cli_find_tool(ptr %prog0, ptr %exe_path, i32 1024)
-  %ok_exe = icmp ne i32 %found, 0
-  br i1 %ok_exe, label %quote_cmd, label %ret0
-quote_cmd:
-  call void @lml_buf_init(ptr %cmd_buf)
-  %qok = call i32 @cli_win_quote_argv(ptr %argv_list, ptr %cmd_buf)
-  %qbad = icmp eq i32 %qok, 0
-  br i1 %qbad, label %fail_cbuf, label %alloc_wide
-alloc_wide:
-  %elen = call i32 @win_path(ptr %exe_path, ptr %exe_w, i32 1056)
-  %cdp = getelementptr %struct.LmlByteBuf, ptr %cmd_buf, i64 0, i32 0
-  %clp = getelementptr %struct.LmlByteBuf, ptr %cmd_buf, i64 0, i32 1
-  %cs = load ptr, ptr %cdp, align 8
-  %clen = load i32, ptr %clp, align 4
-  %cmd_w = call ptr @lml_utf8_to_utf16_alloc(ptr %cs, i32 %clen)
-  call void @lml_buf_free(ptr %cmd_buf)
-  %e_ok = icmp ne i32 %elen, 0
-  %c_ok = icmp ne ptr %cmd_w, null
-  %both_w = and i1 %e_ok, %c_ok
-  br i1 %both_w, label %chk_cwd, label %fail_wide
-chk_cwd:
-  %has_cwd = icmp ne ptr %cwd_u8, null
-  br i1 %has_cwd, label %alloc_cwd, label %prep_si
-alloc_cwd:
-  %dlen = call i32 @lml_str_len(ptr %cwd_u8)
-  %cwd_w0 = call ptr @lml_utf8_to_utf16_alloc(ptr %cwd_u8, i32 %dlen)
-  %cw_ok = icmp ne ptr %cwd_w0, null
-  br i1 %cw_ok, label %prep_si, label %fail_wide
-prep_si:
-  %cwd_w = phi ptr [ null, %chk_cwd ], [ %cwd_w0, %alloc_cwd ]
-  %z1 = call ptr @memset(ptr %si, i32 0, i64 104)
-  store i32 104, ptr %si, align 4
-  %z2 = call ptr @memset(ptr %pi, i32 0, i64 24)
-  %do_cap = icmp ne ptr %capture_buf, null
-  br i1 %do_cap, label %mk_pipe, label %spawn
-mk_pipe:
-  %z3 = call ptr @memset(ptr %sa, i32 0, i64 24)
-  store i32 24, ptr %sa, align 4
-  %sa16 = getelementptr i8, ptr %sa, i64 16
-  store i32 1, ptr %sa16, align 4 ; bInheritHandle = TRUE
-  %cp = call i32 @CreatePipe(ptr %h_rd, ptr %h_wr, ptr %sa, i32 0)
-  %cp_ok = icmp ne i32 %cp, 0
-  br i1 %cp_ok, label %cfg_pipe, label %fail_free
-cfg_pipe:
-  %rd_h = load ptr, ptr %h_rd, align 8
-  %wr_h = load ptr, ptr %h_wr, align 8
-  %shi = call i32 @SetHandleInformation(ptr %rd_h, i32 1, i32 0)
-  %protected = icmp ne i32 %shi, 0
-  br i1 %protected, label %capture, label %spawn_result
-capture:
-  %captured = call i32 @spawn_capture(ptr %exe_w, ptr %cmd_w, ptr %cwd_w, ptr %si, ptr %pi, ptr %sa, ptr %wr_h, i1 %stdout_only)
-  br label %spawn_result
-spawn:
-  %plain = call i32 @CreateProcessW(ptr %exe_w, ptr %cmd_w, ptr null, ptr null, i32 0, i32 0, ptr null, ptr %cwd_w, ptr %si, ptr %pi)
-  %created = icmp ne i32 %plain, 0
-  br i1 %created, label %spawn_result, label %spawn_error
-spawn_error:
-  %err = call i32 @GetLastError()
-  call void @win_report(ptr @m_create, ptr %exe_path, i32 %err)
-  br label %fail_free
-spawn_result:
-  %ok = phi i32 [ 0, %cfg_pipe ], [ %captured, %capture ], [ %plain, %spawn ]
-  %wr_close = load ptr, ptr %h_wr, align 8
-  %has_wr = icmp ne ptr %wr_close, null
-  br i1 %has_wr, label %close_wr, label %chk_spawn
-close_wr:
-  %cw_h = call i32 @CloseHandle(ptr %wr_close)
-  store ptr null, ptr %h_wr, align 8
-  br label %chk_spawn
-chk_spawn:
-  %sp_ok = icmp ne i32 %ok, 0
-  br i1 %sp_ok, label %post_spawn, label %fail_pipe
-post_spawn:
-  %async = icmp ne ptr %async_handle, null
-  br i1 %async, label %handoff, label %sync
-handoff:
-  ; The queue owns the process handle. No code needs the primary thread.
-  %thread_slot = getelementptr i8, ptr %pi, i64 8
-  %thread = load ptr, ptr %thread_slot
-  %closed = call i32 @CloseHandle(ptr %thread)
-  %process = load ptr, ptr %pi
-  store ptr %process, ptr %async_handle
-  br label %ok_free
-sync:
-  br i1 %do_cap, label %read_loop, label %wait_proc
-read_loop:
-  %rd_h2 = load ptr, ptr %h_rd, align 8
-  store i32 0, ptr %rn, align 4
-  %rok = call i32 @ReadFile(ptr %rd_h2, ptr %chunk, i32 4096, ptr %rn, ptr null)
-  %r_good = icmp ne i32 %rok, 0
-  %n = load i32, ptr %rn, align 4
-  %n_pos = icmp sgt i32 %n, 0
-  br i1 %r_good, label %read_count, label %read_failed
-read_count:
-  ; A successful zero-byte read can represent a zero-byte pipe write.
-  br i1 %n_pos, label %push_cap, label %read_loop
-read_failed:
-  %error = call i32 @GetLastError()
-  %eof = icmp eq i32 %error, 109 ; ERROR_BROKEN_PIPE
-  br i1 %eof, label %close_rd, label %capture_failed
-capture_failed:
-  store i32 0, ptr %cap_ok
-  br label %close_rd
-push_cap:
-  %co_cur = load i32, ptr %cap_ok, align 4
-  %co_live = icmp ne i32 %co_cur, 0
-  br i1 %co_live, label %push_cap_do, label %read_loop
-push_cap_do:
-  %pb = call i32 @lml_buf_push_bytes(ptr %capture_buf, ptr %chunk, i32 %n)
-  %pb_ok = icmp ne i32 %pb, 0
-  br i1 %pb_ok, label %read_loop, label %push_cap_oom
-push_cap_oom:
-  store i32 0, ptr %cap_ok, align 4
-  br label %read_loop
-close_rd:
-  %rd_h3 = load ptr, ptr %h_rd, align 8
-  %crd = call i32 @CloseHandle(ptr %rd_h3)
-  store ptr null, ptr %h_rd, align 8
-  br label %wait_proc
-wait_proc:
-  %hproc = load ptr, ptr %pi, align 8
-  %p8 = getelementptr i8, ptr %pi, i64 8
-  %hthr = load ptr, ptr %p8, align 8
-  %wf = call i32 @WaitForSingleObject(ptr %hproc, i32 -1) ; INFINITE
-  store i32 0, ptr %ec, align 4
-  %gec = call i32 @GetExitCodeProcess(ptr %hproc, ptr %ec)
-  %c_p = call i32 @CloseHandle(ptr %hproc)
-  %c_t = call i32 @CloseHandle(ptr %hthr)
-  %wf_ok = icmp eq i32 %wf, 0 ; WAIT_OBJECT_0
-  %gec_ok = icmp ne i32 %gec, 0
-  %w_good = and i1 %wf_ok, %gec_ok
-  br i1 %w_good, label %chk_st_ec, label %fail_free
-chk_st_ec:
-  br i1 %has_ec, label %st_ec, label %ok_free
-st_ec:
-  %ecv = load i32, ptr %ec, align 4
-  store i32 %ecv, ptr %out_exit_code, align 4
-  br label %ok_free
-ok_free:
-  call void @lml_free(ptr %cmd_w)
-  call void @lml_free(ptr %cwd_w)
-  %co_fin = load i32, ptr %cap_ok, align 4
-  %co_fin_ok = icmp ne i32 %co_fin, 0
-  br i1 %co_fin_ok, label %ret1, label %ret0
-ret1:
-  ret i32 1
-fail_pipe:
-  %rd_f = load ptr, ptr %h_rd, align 8
-  %has_rdf = icmp ne ptr %rd_f, null
-  br i1 %has_rdf, label %cl_rdf, label %fail_free
-cl_rdf:
-  %crdf = call i32 @CloseHandle(ptr %rd_f)
-  br label %fail_free
-fail_free:
-  call void @lml_free(ptr %cmd_w)
-  call void @lml_free(ptr %cwd_w)
-  br label %ret0
-fail_wide:
-  call void @lml_free(ptr %cmd_w)
-  br label %ret0
-fail_cbuf:
-  call void @lml_buf_free(ptr %cmd_buf)
-  br label %ret0
-ret0:
-  ret i32 0
-}
-
-; Only the single-threaded compiler driver owns this dense wait set. Its
-; 64-job cap is also Windows MAXIMUM_WAIT_OBJECTS. Return opaque positive
-; tokens, not array indices: moving the last handle must not rename a job.
-@children = internal global [64 x ptr] zeroinitializer, align 8
-@child_count = internal global i32 0, align 4
-
-define dso_local i32 @cli_supports_parallel() nounwind memory(none) {
-entry:
-  ret i32 1
-}
-
-define dso_local i32 @cli_cpu_count() nounwind {
-entry:
-  %cpus = call i32 @lml_win_cpu_count()
-  ret i32 %cpus
-}
-
-define dso_local i64 @cli_spawn_argv(ptr %argv_list, ptr %cwd_u8) nounwind {
-entry:
-  %n = load i32, ptr @child_count
-  %room = icmp ult i32 %n, 64
-  br i1 %room, label %launch, label %fail
-launch:
-  %slot = getelementptr ptr, ptr @children, i32 %n
-  %r = call i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr null, ptr null, i1 false, ptr %slot)
-  %ok = icmp ne i32 %r, 0
-  br i1 %ok, label %started, label %fail
-started:
-  %count = add i32 %n, 1
-  store i32 %count, ptr @child_count
-  %h = load ptr, ptr %slot
-  ; Win32 interoperable handles have 32 significant bits, even on Win64.
-  %token = ptrtoaddr ptr %h to i64
-  %id = and i64 %token, 4294967295
-  ret i64 %id
-fail:
-  ret i64 0
-}
-
-define dso_local i64 @cli_wait_any(ptr %out_exit_code) nounwind {
-entry:
-  %ec = alloca i32, align 4
-  %n = load i32, ptr @child_count
-  %empty = icmp eq i32 %n, 0
-  br i1 %empty, label %fail, label %wait
-wait:
-  %index = call i32 @WaitForMultipleObjects(i32 %n, ptr @children, i32 0, i32 -1)
-  %signalled = icmp ult i32 %index, %n ; WAIT_OBJECT_0 + index
-  br i1 %signalled, label %read_exit, label %drain_one
-read_exit:
-  %slot = getelementptr ptr, ptr @children, i32 %index
-  %process = load ptr, ptr %slot
-  store i32 -1, ptr %ec
-  %got = call i32 @GetExitCodeProcess(ptr %process, ptr %ec)
-  %ok = icmp ne i32 %got, 0
-  %code = load i32, ptr %ec
-  %exit = select i1 %ok, i32 %code, i32 -1
-  br label %remove
-drain_one:
-  ; Don't leave the same failed wait set in place. Drain one child and
-  ; report it as failed so the driver stops scheduling and drains the rest.
-  %first = load ptr, ptr @children
-  %waited = call i32 @WaitForSingleObject(ptr %first, i32 -1)
-  br label %remove
-remove:
-  %pos = phi ptr [ %slot, %read_exit ], [ @children, %drain_one ]
-  %h = phi ptr [ %process, %read_exit ], [ %first, %drain_one ]
-  %result = phi i32 [ %exit, %read_exit ], [ -1, %drain_one ]
-  %token = ptrtoaddr ptr %h to i64
-  %id = and i64 %token, 4294967295
-  %closed = call i32 @CloseHandle(ptr %h)
-  %last = sub i32 %n, 1
-  %tail = getelementptr ptr, ptr @children, i32 %last
-  %other = load ptr, ptr %tail
-  store ptr %other, ptr %pos
-  store ptr null, ptr %tail
-  store i32 %last, ptr @child_count
-  %has_ec = icmp ne ptr %out_exit_code, null
-  br i1 %has_ec, label %save, label %done
-save:
-  store i32 %result, ptr %out_exit_code
-  br label %done
-done:
-  ret i64 %id
-fail:
-  ret i64 0
 }
 
 ; ============================================================================
@@ -1875,5 +1361,11 @@ done:
   call void @cli_err(ptr @m_path)
   call void @cli_err(ptr %path)
   call void @cli_err(ptr @m_eol)
+  ret void
+}
+
+define hidden void @cli_report_launch_error(ptr %exe, i32 %err) nounwind {
+entry:
+  call void @win_report(ptr @m_create, ptr %exe, i32 %err)
   ret void
 }

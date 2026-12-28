@@ -38,6 +38,8 @@ case "$OS" in
         ;;
     esac
     FS_OS="fs/fs_linux.ll"
+    THREAD_OS="thread/thread_linux.ll"
+    PROCESS_OS="process/run_linux.ll"
     set -- clang llvm-readobj
     ;;
   Darwin)
@@ -55,6 +57,8 @@ case "$OS" in
         ;;
     esac
     FS_OS="fs/fs_macos.ll"
+    THREAD_OS="thread/thread_macos.ll"
+    PROCESS_OS="process/run_macos.ll"
     set -- clang otool
     ;;
   *)
@@ -91,7 +95,7 @@ if [ -z "$STD_DIR" ]; then
 import json, re, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     packages = json.load(f)["packages"]
-pins = {packages[name]["commit"] for name in ("lml/core", "lml/json", "lml/fs", "lml/cli")}
+pins = {packages[name]["commit"] for name in ("lml/core", "lml/json", "lml/fs", "lml/cli", "lml/collections", "lml/thread", "lml/process")}
 if len(pins) != 1 or not re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", next(iter(pins))):
     sys.exit("bootstrap: missing or inconsistent lml-std commit in lml.lock")
 print(pins.pop().lower())
@@ -121,23 +125,28 @@ OBJ_DIR="$ROOT_DIR/build/bootstrap-obj"
 OUT_BIN="$ROOT_DIR/build/lml"
 mkdir -p "$OBJ_DIR"
 
-# Match self-hosted link order: package sources followed by project sources,
-# with platform-specific modules after portable ones in each group.
-set -- "$STD_DIR/core/core.ll"
-for opt_mod in core/fmt.ll core/arena.ll core/hash.ll core/rng.ll; do
-  if [ -f "$STD_DIR/$opt_mod" ]; then
-    set -- "$@" "$STD_DIR/$opt_mod"
-  fi
-done
+# Bootstrap the standard library modules used by the driver before its own IR.
+set -- "$STD_DIR/core/core.ll" \
+  "$STD_DIR/core/fmt.ll" "$STD_DIR/core/arena.ll" \
+  "$STD_DIR/core/hash.ll" "$STD_DIR/core/rng.ll" \
+  "$STD_DIR/core/slice.ll" "$STD_DIR/core/strings.ll" \
+  "$STD_DIR/$CORE_OS" "$STD_DIR/$CORE_ARCH"
+if [ "$OS" = Linux ]; then
+  set -- "$@" "$STD_DIR/core/io_linux_${CORE_ARCH##*_}"
+fi
 set -- "$@" \
-  "$STD_DIR/$CORE_OS" \
-  "$STD_DIR/$CORE_ARCH" \
   "$STD_DIR/json/json.ll" \
-  "$STD_DIR/fs/path.ll" \
-  "$STD_DIR/$FS_OS" \
-  "$STD_DIR/fs/path_posix.ll" \
-  "$STD_DIR/cli/cli.ll" \
-  "$STD_DIR/cli/argv.ll" \
+  "$STD_DIR/fs/path.ll" "$STD_DIR/fs/metadata.ll" "$STD_DIR/fs/stream.ll" \
+  "$STD_DIR/$FS_OS" "$STD_DIR/fs/path_posix.ll" \
+  "$STD_DIR/cli/cli.ll" "$STD_DIR/cli/argv.ll" \
+  "$STD_DIR/collections/vec.ll" "$STD_DIR/collections/collections.ll" \
+  "$STD_DIR/$THREAD_OS"
+if [ "$OS" = Linux ]; then
+  set -- "$@" "$STD_DIR/thread/thread_linux_${CORE_ARCH##*_}"
+fi
+set -- "$@" \
+  "$STD_DIR/process/command.ll" "$STD_DIR/process/command_posix.ll" \
+  "$STD_DIR/$PROCESS_OS" \
   "$ROOT_DIR/cli/os_common.ll" \
   "$ROOT_DIR/cli/options.ll" \
   "$ROOT_DIR/cli/manifest_lock.ll" \

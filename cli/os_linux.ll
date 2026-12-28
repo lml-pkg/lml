@@ -1,15 +1,11 @@
-; cli/os_linux.ll -- Linux OS, filesystem, path, process runner
-; (clone + execve + pipe2 + wait4), and toolchain discovery (arch-independent;
-; uses @lml_linux_syscall{1..6}_by_id from lml/core).
+; cli/os_linux.ll -- Linux filesystem operations and executable lookup.
 
 %struct.LmlByteBuf = type { ptr, i32, i32 }
 %struct.LmlStrList = type { ptr, i32, i32 }
 
+declare i32 @cli_path_kind_nofollow(ptr)
+
 ; lml/core imports
-declare ptr @memcpy(ptr, ptr, i64)
-declare ptr @lml_alloc_zero(i64)
-declare void @lml_free(ptr)
-declare i32 @lml_buf_push_bytes(ptr, ptr, i32)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
@@ -21,9 +17,7 @@ declare void @lml_exit(i32)
 declare ptr @lml_arch_linux_triple()
 declare i32 @lml_sys_o_directory()
 declare void @lml_linux_save_startup(i64, ptr, ptr)
-declare ptr @lml_os_envp()
 declare i64 @lml_linux_syscall1_by_id(i32, i64)
-declare i64 @lml_linux_syscall2_by_id(i32, i64, i64)
 declare i64 @lml_linux_syscall3_by_id(i32, i64, i64, i64)
 declare i64 @lml_linux_syscall4_by_id(i32, i64, i64, i64, i64)
 declare i64 @lml_linux_syscall5_by_id(i32, i64, i64, i64, i64, i64)
@@ -32,8 +26,6 @@ declare i64 @lml_linux_syscall5_by_id(i32, i64, i64, i64, i64, i64)
 declare i32 @cli_linux_o_nofollow()
 declare i64 @cli_linux_faccessat(i64, ptr, i64)
 declare i32 @cli_linux_getpid()
-declare i64 @cli_linux_clear_cloexec(i64)
-declare i64 @cli_linux_sched_getaffinity(ptr, i64)
 
 ; Shared CLI imports
 declare void @cli_path_norm_slashes(ptr)
@@ -42,11 +34,9 @@ declare i32 @cli_file_exists(ptr)
 declare i32 @cli_mkdir_p(ptr)
 declare i32 @cli_write_all(i64, ptr, i32)
 declare i1 @cli_posix_valid_child(ptr)
-declare i32 @cli_find_tool(ptr, ptr, i32)
-declare i32 @cli_slist_push(ptr, ptr)
-declare ptr @cli_slist_get(ptr, i32)
+declare i32 @lml_str_list_push_dup(ptr, ptr)
 declare i32 @cli_should_skip_dir(ptr)
-declare void @cli_slist_rollback(ptr, i32)
+declare void @lml_str_list_truncate(ptr, i32)
 declare void @cli_temp_name(ptr)
 declare i1 @cli_child_fits(ptr, ptr)
 
@@ -54,7 +44,6 @@ declare i1 @cli_child_fits(ptr, ptr)
 declare i32 @lml_entry()
 
 ; String constants
-@s_null = private constant [10 x i8] c"/dev/null\00"
 @s_host_os = private unnamed_addr constant [6 x i8] c"linux\00", align 1
 @s_dot = private unnamed_addr constant [2 x i8] c".\00", align 1
 @s_dotdot = private unnamed_addr constant [3 x i8] c"..\00", align 1
@@ -102,102 +91,9 @@ entry:
 ; File & Directory Operations (Linux Syscalls via @lml_linux_syscall1_by_id..5)
 ; ============================================================================
 
-; statx(AT_FDCWD=-100, path, flags=0, mask=STATX_BASIC_STATS(2047), stx_256)
-define internal i32 @cli_statx(ptr %path_u8, ptr %stx_buf) nounwind {
-entry:
-  %pi = ptrtoint ptr %path_u8 to i64
-  %bi = ptrtoint ptr %stx_buf to i64
-  ; sys id 19 = statx
-  %r = call i64 @lml_linux_syscall5_by_id(i32 19, i64 -100, i64 %pi, i64 0, i64 2047, i64 %bi)
-  %ok = icmp eq i64 %r, 0
-  %res = zext i1 %ok to i32
-  ret i32 %res
-}
-
 define dso_local i32 @cli_dir_is_case_insensitive(ptr %dir) nounwind {
 entry:
   ret i32 0
-}
-
-; Strip trailing separators before no-follow lookup, without modifying the caller.
-define dso_local i32 @cli_path_kind_nofollow(ptr %p) nounwind {
-entry:
-  %path = alloca [4096 x i8], align 1
-  %st = alloca [256 x i8], align 8
-  %len = call i32 @lml_str_len(ptr %p)
-  %fits = icmp ult i32 %len, 4096
-  br i1 %fits, label %copy, label %fail
-copy:
-  %n = call i32 @lml_str_copy(ptr %path, i32 4096, ptr %p)
-  call void @cli_path_norm_slashes(ptr %path)
-  %pi = ptrtoint ptr %path to i64
-  %si = ptrtoint ptr %st to i64
-  %r = call i64 @lml_linux_syscall5_by_id(i32 19, i64 -100, i64 %pi, i64 256, i64 2047, i64 %si)
-  %ok = icmp eq i64 %r, 0
-  br i1 %ok, label %classify, label %error
-error:
-  %errno = sub i64 0, %r
-  %e = trunc i64 %errno to i32
-  %missing = icmp eq i32 %e, 2
-  %notdir = icmp eq i32 %e, 20
-  %absent = or i1 %missing, %notdir
-  %status = select i1 %absent, i32 0, i32 -1
-  ret i32 %status
-classify:
-  %mp = getelementptr i8, ptr %st, i64 28
-  %mode = load i16, ptr %mp
-  %ft = and i16 %mode, -4096
-  switch i16 %ft, label %other [
-    i16 -32768, label %file
-    i16 16384, label %dir
-    i16 -24576, label %link
-  ]
-file:
-  ret i32 1
-dir:
-  ret i32 2
-link:
-  ret i32 3
-other:
-  ret i32 4
-fail:
-  ret i32 -1
-}
-
-; Returns mtime in nanoseconds since Unix epoch (at least 1 if exists), or 0 if missing.
-define dso_local i64 @cli_file_mtime(ptr %path_u8) nounwind {
-entry:
-  %stx = alloca [256 x i8], align 8
-  %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
-  %is_ok = icmp ne i32 %ok, 0
-  br i1 %is_ok, label %pack, label %ret0
-pack:
-  %sp = getelementptr i8, ptr %stx, i64 112
-  %np = getelementptr i8, ptr %stx, i64 120
-  %sec = load i64, ptr %sp, align 8
-  %nsec = load i32, ptr %np, align 4
-  %ns64 = zext i32 %nsec to i64
-  %s_ns = mul i64 %sec, 1000000000
-  %tot = add i64 %s_ns, %ns64
-  %is_z = icmp eq i64 %tot, 0
-  %res = select i1 %is_z, i64 1, i64 %tot
-  ret i64 %res
-ret0:
-  ret i64 0
-}
-
-define dso_local i64 @cli_file_size(ptr %path_u8) nounwind {
-entry:
-  %stx = alloca [256 x i8], align 8
-  %ok = call i32 @cli_statx(ptr %path_u8, ptr %stx)
-  %is_ok = icmp ne i32 %ok, 0
-  br i1 %is_ok, label %load_sz, label %ret0
-load_sz:
-  %psz = getelementptr i8, ptr %stx, i64 40
-  %sz64 = load i64, ptr %psz, align 8
-  ret i64 %sz64
-ret0:
-  ret i64 0
 }
 
 declare i64 @cli_linux_sigmask(i64, ptr, ptr)
@@ -456,7 +352,7 @@ on_file:
   %match = icmp ne i32 %ew, 0
   br i1 %match, label %push_f, label %enext
 push_f:
-  %ps = call i32 @cli_slist_push(ptr %out_slist, ptr %child)
+  %ps = call i32 @lml_str_list_push_dup(ptr %out_slist, ptr %child)
   %pushed = icmp ne i32 %ps, 0
   br i1 %pushed, label %enext, label %fail
 enext:
@@ -603,7 +499,7 @@ entry:
   %ok = call i1 @cli_scan_files_ext_depth(i32 -100, ptr %dir, ptr %dir, ptr %ext, i32 %recursive, ptr %out_list, i32 0)
   br i1 %ok, label %done, label %fail
 fail:
-  call void @cli_slist_rollback(ptr %out_list, i32 %start)
+  call void @lml_str_list_truncate(ptr %out_list, i32 %start)
   ret i32 0
 done:
   ret i32 1
@@ -627,436 +523,4 @@ entry:
   %xok = icmp eq i64 %ar, 0
   %res = zext i1 %xok to i32
   ret i32 %res
-}
-
-; ============================================================================
-; Process Runner (clone + execve + pipe2 + wait4, direct argv array)
-; ============================================================================
-
-define dso_local i32 @cli_run_argv(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code) nounwind {
-entry:
-  %r = call i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 false)
-  ret i32 %r
-}
-
-define dso_local i32 @cli_run_argv_stdout(ptr %argv, ptr %cwd, ptr %out_stdout, ptr %out_exit) nounwind {
-entry:
-  %valid = icmp ne ptr %out_stdout, null
-  br i1 %valid, label %run, label %fail
-run:
-  %r = call i32 @run_child(ptr %argv, ptr %cwd, ptr %out_stdout, ptr %out_exit, i1 true)
-  ret i32 %r
-fail:
-  ret i32 0
-}
-
-define internal i1 @redirect_fd(i64 %from, i64 %to) nounwind {
-entry:
-  %same = icmp eq i64 %from, %to
-  br i1 %same, label %clear, label %dup
-clear:
-  %fc = call i64 @cli_linux_clear_cloexec(i64 %from)
-  %ok = icmp eq i64 %fc, 0
-  ret i1 %ok
-dup:
-  %d = call i64 @lml_linux_syscall3_by_id(i32 16, i64 %from, i64 %to, i64 0)
-  %good = icmp eq i64 %d, %to
-  ret i1 %good
-}
-
-define internal i32 @run_child(ptr %argv_list, ptr %cwd_u8, ptr %capture_buf, ptr %out_exit_code, i1 %stdout_only) nounwind {
-entry:
-  %exe_path = alloca [4096 x i8], align 1
-  ; A successful exec closes the status writer without sending a byte.
-  ; This distinguishes setup failure from a real child exit code of 127.
-  %status_pipe = alloca [2 x i32], align 4
-  %pipefds = alloca [2 x i32], align 4
-  %chunk = alloca [4096 x i8], align 1
-  %wstatus = alloca i32, align 4
-  %cap_ok = alloca i32, align 4
-  store i32 1, ptr %cap_ok, align 4
-
-  %has_ec = icmp ne ptr %out_exit_code, null
-  br i1 %has_ec, label %z_ec, label %chk_args
-z_ec:
-  store i32 -1, ptr %out_exit_code, align 4
-  br label %chk_args
-chk_args:
-  %not_null = icmp ne ptr %argv_list, null
-  br i1 %not_null, label %read_argc, label %ret0
-read_argc:
-  %lp = getelementptr %struct.LmlStrList, ptr %argv_list, i64 0, i32 1
-  %argc = load i32, ptr %lp, align 4
-  %has_args = icmp sgt i32 %argc, 0
-  br i1 %has_args, label %resolve_exe, label %ret0
-resolve_exe:
-  %prog0 = call ptr @cli_slist_get(ptr %argv_list, i32 0)
-  %found = call i32 @cli_find_tool(ptr %prog0, ptr %exe_path, i32 4096)
-  %ok_exe = icmp ne i32 %found, 0
-  br i1 %ok_exe, label %build_argv, label %ret0
-build_argv:
-  %argc_ok = icmp slt i32 %argc, 268435456
-  br i1 %argc_ok, label %alloc_argv, label %ret0
-alloc_argv:
-  %n1 = add i32 %argc, 1
-  %n64 = zext i32 %n1 to i64
-  %bytes = shl i64 %n64, 3
-  %argv_arr = call ptr @lml_alloc_zero(i64 %bytes)
-  %av_ok = icmp ne ptr %argv_arr, null
-  br i1 %av_ok, label %fill_argv, label %ret0
-fill_argv:
-  %ip = getelementptr %struct.LmlStrList, ptr %argv_list, i64 0, i32 0
-  %items = load ptr, ptr %ip, align 8
-  %cnt64 = zext i32 %argc to i64
-  %cp_bytes = shl i64 %cnt64, 3
-  %mc = call ptr @memcpy(ptr %argv_arr, ptr %items, i64 %cp_bytes)
-  %end_slot = getelementptr ptr, ptr %argv_arr, i64 %cnt64
-  store ptr null, ptr %end_slot, align 8
-
-  %do_cap = icmp ne ptr %capture_buf, null
-  br i1 %do_cap, label %mk_pipe, label %status_open
-mk_pipe:
-  %pfi = ptrtoint ptr %pipefds to i64
-  ; sys id 17 = pipe2(pipefds, O_CLOEXEC=524288)
-  %pr = call i64 @lml_linux_syscall2_by_id(i32 17, i64 %pfi, i64 524288)
-  %pok = icmp eq i64 %pr, 0
-  br i1 %pok, label %status_open, label %fail_argv
-status_open:
-  %status_w = getelementptr i32, ptr %status_pipe, i64 1
-  %spi = ptrtoint ptr %status_pipe to i64
-  %sr = call i64 @lml_linux_syscall2_by_id(i32 17, i64 %spi, i64 524288)
-  %sok = icmp eq i64 %sr, 0
-  br i1 %sok, label %status_ready, label %fail_pipe
-status_ready:
-  %err_rd = load i32, ptr %status_pipe
-  %err_wr = load i32, ptr %status_w
-  %ew = sext i32 %err_wr to i64
-  %erfd = sext i32 %err_rd to i64
-  br label %do_clone
-fail_status:
-  %sr1 = call i1 @close_fd(i32 %err_rd)
-  %sr2 = call i1 @close_fd(i32 %err_wr)
-  br label %fail_pipe
-do_clone:
-  ; sys id 6 = clone(SIGCHLD=17, 0, 0, 0, 0) -- portable across x86_64 & aarch64
-  %pid = call i64 @lml_linux_syscall5_by_id(i32 6, i64 17, i64 0, i64 0, i64 0, i64 0)
-  %is_err = icmp slt i64 %pid, 0
-  br i1 %is_err, label %fail_status, label %chk_child
-chk_child:
-  %is_child = icmp eq i64 %pid, 0
-  br i1 %is_child, label %child_proc, label %parent_proc
-
-child_proc:
-  %discard = call i1 @close_fd(i32 %err_rd)
-  %has_cwd = icmp ne ptr %cwd_u8, null
-  br i1 %has_cwd, label %child_chdir, label %child_redir
-child_chdir:
-  %cwdi = ptrtoint ptr %cwd_u8 to i64
-  ; sys id 10 = chdir(cwd_u8)
-  %cdr = call i64 @lml_linux_syscall1_by_id(i32 10, i64 %cwdi)
-  %cd_bad = icmp slt i64 %cdr, 0
-  br i1 %cd_bad, label %child_fail_cd, label %child_redir
-child_fail_cd:
-  br label %child_error
-child_redir:
-  br i1 %do_cap, label %child_dup, label %child_exec
-child_dup:
-  %rd_p = getelementptr [2 x i32], ptr %pipefds, i64 0, i64 0
-  %wr_p = getelementptr [2 x i32], ptr %pipefds, i64 0, i64 1
-  %rdfd = load i32, ptr %rd_p, align 4
-  %wrfd = load i32, ptr %wr_p, align 4
-  %rdfd64 = sext i32 %rdfd to i64
-  %wrfd64 = sext i32 %wrfd to i64
-  %c_rd = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %rdfd64)
-  %out_ok = call i1 @redirect_fd(i64 %wrfd64, i64 1)
-  br i1 %out_ok, label %stderr, label %child_error
-stderr:
-  br i1 %stdout_only, label %devnull, label %merge
-devnull:
-  %ni = ptrtoint ptr @s_null to i64
-  %nullfd = call i64 @lml_linux_syscall4_by_id(i32 13, i64 -100, i64 %ni, i64 524289, i64 0)
-  %valid = icmp sge i64 %nullfd, 0
-  br i1 %valid, label %redirect, label %child_error
-merge:
-  br label %redirect
-redirect:
-  %source = phi i64 [ %nullfd, %devnull ], [ %wrfd64, %merge ]
-  %err_ok = call i1 @redirect_fd(i64 %source, i64 2)
-  br i1 %err_ok, label %check_wr, label %child_error
-check_wr:
-  %gt2 = icmp sgt i32 %wrfd, 2
-  br i1 %gt2, label %close_wr_c, label %child_exec
-close_wr_c:
-  %cw_c = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %wrfd64)
-  br label %child_exec
-child_exec:
-  %exi = ptrtoint ptr %exe_path to i64
-  %avi = ptrtoint ptr %argv_arr to i64
-  %envp = call ptr @lml_os_envp()
-  %evi = ptrtoint ptr %envp to i64
-  ; sys id 7 = execve(exe_path, argv_arr, envp)
-  %er = call i64 @lml_linux_syscall3_by_id(i32 7, i64 %exi, i64 %avi, i64 %evi)
-  br label %child_error
-child_error:
-  %exit_status = phi i32 [ 126, %child_fail_cd ], [ 127, %child_dup ], [ 127, %devnull ], [ 127, %redirect ], [ 127, %child_exec ]
-  %reported = call i32 @cli_write_all(i64 %ew, ptr @s_null, i32 1)
-  call void @lml_exit(i32 %exit_status)
-  unreachable
-
-parent_proc:
-  %discard_wr = call i1 @close_fd(i32 %err_wr)
-  br label %read_status
-read_status:
-  %buf_i = ptrtoint ptr %chunk to i64
-  %nr = call i64 @lml_linux_syscall3_by_id(i32 0, i64 %erfd, i64 %buf_i, i64 1)
-  %again = icmp eq i64 %nr, -4
-  %exec_ok = icmp eq i64 %nr, 0
-  br i1 %again, label %read_status, label %status_done
-status_done:
-  %discard_rd = call i1 @close_fd(i32 %err_rd)
-  %started = zext i1 %exec_ok to i32
-  store i32 %started, ptr %cap_ok
-  br i1 %do_cap, label %parent_cap, label %wait_loop
-parent_cap:
-  %prd_p = getelementptr [2 x i32], ptr %pipefds, i64 0, i64 0
-  %pwr_p = getelementptr [2 x i32], ptr %pipefds, i64 0, i64 1
-  %prdfd = load i32, ptr %prd_p, align 4
-  %pwrfd = load i32, ptr %pwr_p, align 4
-  %prdfd64 = sext i32 %prdfd to i64
-  %pwrfd64 = sext i32 %pwrfd to i64
-  %cpw = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %pwrfd64)
-  br label %cap_loop
-cap_loop:
-  %chi = ptrtoint ptr %chunk to i64
-  %rn = call i64 @lml_linux_syscall3_by_id(i32 0, i64 %prdfd64, i64 %chi, i64 4096)
-  %reintr = icmp eq i64 %rn, -4
-  br i1 %reintr, label %cap_loop, label %cap_chk
-cap_chk:
-  %rpos = icmp sgt i64 %rn, 0
-  br i1 %rpos, label %cap_push, label %cap_close
-cap_push:
-  %co_cur = load i32, ptr %cap_ok, align 4
-  %co_live = icmp ne i32 %co_cur, 0
-  br i1 %co_live, label %cap_push_do, label %cap_loop
-cap_push_do:
-  %rn32 = trunc i64 %rn to i32
-  %pb = call i32 @lml_buf_push_bytes(ptr %capture_buf, ptr %chunk, i32 %rn32)
-  %pb_ok = icmp ne i32 %pb, 0
-  br i1 %pb_ok, label %cap_loop, label %cap_oom
-cap_oom:
-  store i32 0, ptr %cap_ok, align 4
-  br label %cap_loop
-cap_close:
-  %clean = icmp eq i64 %rn, 0
-  br i1 %clean, label %close_reader, label %read_error
-read_error:
-  store i32 0, ptr %cap_ok
-  br label %close_reader
-close_reader:
-  %cpr = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %prdfd64)
-  br label %wait_loop
-wait_loop:
-  store i32 0, ptr %wstatus, align 4
-  %wsi = ptrtoint ptr %wstatus to i64
-  ; sys id 8 = wait4(pid, &wstatus, 0, NULL)
-  %wr = call i64 @lml_linux_syscall4_by_id(i32 8, i64 %pid, i64 %wsi, i64 0, i64 0)
-  %weintr = icmp eq i64 %wr, -4
-  br i1 %weintr, label %wait_loop, label %chk_wait
-chk_wait:
-  %werr = icmp slt i64 %wr, 0
-  br i1 %werr, label %fail_argv, label %decode_st
-decode_st:
-  br i1 %has_ec, label %st_ec, label %ok_free
-st_ec:
-  %ws = load i32, ptr %wstatus, align 4
-  %sig = and i32 %ws, 127
-  %exited = icmp eq i32 %sig, 0
-  %code_sh = lshr i32 %ws, 8
-  %code_norm = and i32 %code_sh, 255
-  %code_sig = add i32 %sig, 128
-  %final_ec = select i1 %exited, i32 %code_norm, i32 %code_sig
-  store i32 %final_ec, ptr %out_exit_code, align 4
-  br label %ok_free
-ok_free:
-  call void @lml_free(ptr %argv_arr)
-  %co_fin = load i32, ptr %cap_ok, align 4
-  %co_fin_ok = icmp ne i32 %co_fin, 0
-  br i1 %co_fin_ok, label %ret1, label %ret0
-ret1:
-  ret i32 1
-
-fail_pipe:
-  br i1 %do_cap, label %cl_pf, label %fail_argv
-cl_pf:
-  %frd_p = getelementptr [2 x i32], ptr %pipefds, i64 0, i64 0
-  %fwr_p = getelementptr [2 x i32], ptr %pipefds, i64 0, i64 1
-  %frd = load i32, ptr %frd_p, align 4
-  %fwr = load i32, ptr %fwr_p, align 4
-  %frd64 = sext i32 %frd to i64
-  %fwr64 = sext i32 %fwr to i64
-  %cf1 = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %frd64)
-  %cf2 = call i64 @lml_linux_syscall1_by_id(i32 2, i64 %fwr64)
-  br label %fail_argv
-fail_argv:
-  call void @lml_free(ptr %argv_arr)
-  br label %ret0
-ret0:
-  ret i32 0
-}
-
-; ============================================================================
-; Parallel Process Execution & CPU Count (clone + execve + wait4(-1))
-; ============================================================================
-
-define dso_local i32 @cli_supports_parallel() nounwind memory(none) {
-entry:
-  ret i32 1
-}
-
-define dso_local i32 @cli_cpu_count() nounwind {
-entry:
-  %mask = alloca [128 x i8], align 8
-  %n = call i64 @cli_linux_sched_getaffinity(ptr %mask, i64 128)
-  %ok = icmp sgt i64 %n, 0
-  br i1 %ok, label %clamp, label %fallback
-clamp:
-  %gt128 = icmp sgt i64 %n, 128
-  %lim = select i1 %gt128, i64 128, i64 %n
-  br label %bloop
-bloop:
-  %i = phi i64 [ 0, %clamp ], [ %i1, %bnext ]
-  %cnt = phi i32 [ 0, %clamp ], [ %cnt_b, %bnext ]
-  %done = icmp sge i64 %i, %lim
-  br i1 %done, label %fin, label %load_b
-load_b:
-  %bp = getelementptr i8, ptr %mask, i64 %i
-  %b0 = load i8, ptr %bp, align 1
-  br label %pop_loop
-pop_loop:
-  %b = phi i8 [ %b0, %load_b ], [ %b_next, %pop_step ]
-  %c = phi i32 [ %cnt, %load_b ], [ %c1, %pop_step ]
-  %nz = icmp ne i8 %b, 0
-  br i1 %nz, label %pop_step, label %bnext
-pop_step:
-  %bm1 = sub i8 %b, 1
-  %b_next = and i8 %b, %bm1
-  %c1 = add i32 %c, 1
-  br label %pop_loop
-bnext:
-  %cnt_b = phi i32 [ %c, %pop_loop ]
-  %i1 = add nuw i64 %i, 1
-  br label %bloop
-fin:
-  %pos = icmp sgt i32 %cnt, 0
-  %res = select i1 %pos, i32 %cnt, i32 1
-  ret i32 %res
-fallback:
-  ret i32 4
-}
-
-; Spawns a child process without waiting. Returns child pid (>0) on success, 0 on failure.
-define dso_local i64 @cli_spawn_argv(ptr %argv_list, ptr %cwd_u8) nounwind {
-entry:
-  %exe_path = alloca [4096 x i8], align 1
-  %not_null = icmp ne ptr %argv_list, null
-  br i1 %not_null, label %read_argc, label %ret0
-read_argc:
-  %lp = getelementptr %struct.LmlStrList, ptr %argv_list, i64 0, i32 1
-  %argc = load i32, ptr %lp, align 4
-  %has_args = icmp sgt i32 %argc, 0
-  br i1 %has_args, label %resolve_exe, label %ret0
-resolve_exe:
-  %prog0 = call ptr @cli_slist_get(ptr %argv_list, i32 0)
-  %found = call i32 @cli_find_tool(ptr %prog0, ptr %exe_path, i32 4096)
-  %ok_exe = icmp ne i32 %found, 0
-  br i1 %ok_exe, label %build_argv, label %ret0
-build_argv:
-  %argc_ok = icmp slt i32 %argc, 268435456
-  br i1 %argc_ok, label %alloc_argv, label %ret0
-alloc_argv:
-  %n1 = add i32 %argc, 1
-  %n64 = zext i32 %n1 to i64
-  %bytes = shl i64 %n64, 3
-  %argv_arr = call ptr @lml_alloc_zero(i64 %bytes)
-  %av_ok = icmp ne ptr %argv_arr, null
-  br i1 %av_ok, label %fill_argv, label %ret0
-fill_argv:
-  %ip = getelementptr %struct.LmlStrList, ptr %argv_list, i64 0, i32 0
-  %items = load ptr, ptr %ip, align 8
-  %cnt64 = zext i32 %argc to i64
-  %cp_bytes = shl i64 %cnt64, 3
-  %mc = call ptr @memcpy(ptr %argv_arr, ptr %items, i64 %cp_bytes)
-  %end_slot = getelementptr ptr, ptr %argv_arr, i64 %cnt64
-  store ptr null, ptr %end_slot, align 8
-  ; sys id 6 = clone(SIGCHLD=17, 0, 0, 0, 0)
-  %pid = call i64 @lml_linux_syscall5_by_id(i32 6, i64 17, i64 0, i64 0, i64 0, i64 0)
-  %is_err = icmp slt i64 %pid, 0
-  br i1 %is_err, label %fail_argv, label %chk_child
-chk_child:
-  %is_child = icmp eq i64 %pid, 0
-  br i1 %is_child, label %child_proc, label %parent_ok
-child_proc:
-  %has_cwd = icmp ne ptr %cwd_u8, null
-  br i1 %has_cwd, label %child_chdir, label %child_exec
-child_chdir:
-  %cwdi = ptrtoint ptr %cwd_u8 to i64
-  %cdr = call i64 @lml_linux_syscall1_by_id(i32 10, i64 %cwdi)
-  %cd_bad = icmp slt i64 %cdr, 0
-  br i1 %cd_bad, label %child_fail_cd, label %child_exec
-child_fail_cd:
-  call void @lml_exit(i32 126)
-  unreachable
-child_exec:
-  %exi = ptrtoint ptr %exe_path to i64
-  %avi = ptrtoint ptr %argv_arr to i64
-  %envp = call ptr @lml_os_envp()
-  %evi = ptrtoint ptr %envp to i64
-  %er = call i64 @lml_linux_syscall3_by_id(i32 7, i64 %exi, i64 %avi, i64 %evi)
-  call void @lml_exit(i32 127)
-  unreachable
-parent_ok:
-  call void @lml_free(ptr %argv_arr)
-  ret i64 %pid
-fail_argv:
-  call void @lml_free(ptr %argv_arr)
-  br label %ret0
-ret0:
-  ret i64 0
-}
-
-; Waits for any child process (wait4(-1)). Returns reaped pid (>0), or 0 on error.
-define dso_local i64 @cli_wait_any(ptr %out_exit_code) nounwind {
-entry:
-  %wstatus = alloca i32, align 4
-  %has_ec = icmp ne ptr %out_exit_code, null
-  br i1 %has_ec, label %z_ec, label %wait_loop
-z_ec:
-  store i32 -1, ptr %out_exit_code, align 4
-  br label %wait_loop
-wait_loop:
-  store i32 0, ptr %wstatus, align 4
-  %wsi = ptrtoint ptr %wstatus to i64
-  ; sys id 8 = wait4(-1, &wstatus, 0, NULL)
-  %wr = call i64 @lml_linux_syscall4_by_id(i32 8, i64 -1, i64 %wsi, i64 0, i64 0)
-  %weintr = icmp eq i64 %wr, -4
-  br i1 %weintr, label %wait_loop, label %chk_wait
-chk_wait:
-  %ok = icmp sgt i64 %wr, 0
-  br i1 %ok, label %decode_st, label %ret0
-decode_st:
-  br i1 %has_ec, label %st_ec, label %done
-st_ec:
-  %ws = load i32, ptr %wstatus, align 4
-  %sig = and i32 %ws, 127
-  %exited = icmp eq i32 %sig, 0
-  %code_sh = lshr i32 %ws, 8
-  %code_norm = and i32 %code_sh, 255
-  %code_sig = add i32 %sig, 128
-  %final_ec = select i1 %exited, i32 %code_norm, i32 %code_sig
-  store i32 %final_ec, ptr %out_exit_code, align 4
-  br label %done
-done:
-  ret i64 %wr
-ret0:
-  ret i64 0
 }

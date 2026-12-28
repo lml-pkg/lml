@@ -111,6 +111,7 @@ entry:
   call void @test_remove_relative(ptr %dir)
   call void @test_parallel(ptr @yes, ptr @no, ptr @t_lin_pr)
   call void @test_large_stdout()
+  call void @test_launch_status()
   ret void
 }
 
@@ -230,5 +231,36 @@ finish:
   %ok = phi i32 [ 0, %entry ], [ 0, %loop ], [ 1, %advance ]
   call void @lml_buf_free(ptr %buf)
   call void @lml_test_record(ptr @t_large, i32 %ok)
+  ret void
+}
+
+@t_status = private constant [20 x i8] c"linux/launch_status\00"
+@exit_127 = private constant [9 x i8] c"exit 127\00"
+@terminate = private constant [14 x i8] c"kill -TERM $$\00"
+@exit_items = private constant [3 x ptr] [ptr @sh, ptr @dash_c, ptr @exit_127]
+@signal_items = private constant [3 x ptr] [ptr @sh, ptr @dash_c, ptr @terminate]
+@exit_args = private constant %struct.LmlStrList { ptr @exit_items, i32 3, i32 3 }
+@signal_args = private constant %struct.LmlStrList { ptr @signal_items, i32 3, i32 3 }
+
+define internal void @test_launch_status() nounwind {
+entry:
+  %ec = alloca i32, align 4
+  ; The working directory is a device. exec must never run in this case.
+  %bad = call i32 @cli_run_argv(ptr @exit_args, ptr @devnull, ptr null, ptr %ec)
+  %failed = load i32, ptr %ec, align 4
+  %run = call i32 @cli_run_argv(ptr @exit_args, ptr null, ptr null, ptr %ec)
+  %exit = load i32, ptr %ec, align 4
+  %sig = call i32 @cli_run_argv(ptr @signal_args, ptr null, ptr null, ptr %ec)
+  %killed = load i32, ptr %ec, align 4
+  %a = icmp eq i32 %bad, 0
+  %b = icmp eq i32 %failed, -1
+  %c = icmp eq i32 %exit, 127
+  %d = icmp eq i32 %killed, 143
+  %ab = and i1 %a, %b
+  %cd = and i1 %c, %d
+  %codes = and i1 %ab, %cd
+  %both = and i32 %run, %sig
+  %ok = select i1 %codes, i32 %both, i32 0
+  call void @lml_test_record(ptr @t_status, i32 %ok)
   ret void
 }

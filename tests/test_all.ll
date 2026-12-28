@@ -46,16 +46,16 @@ declare hidden i32 @cli_parse_options(ptr, i32, ptr, ptr)
 declare hidden i32 @cli_split_cmdline_checked(ptr, ptr)
 
 ; cli/os_common.ll
-declare void @cli_slist_init(ptr)
-declare void @cli_slist_free(ptr)
-declare i32 @cli_slist_push(ptr, ptr)
-declare ptr @cli_slist_get(ptr, i32)
-declare i32 @cli_slist_push_unique(ptr, ptr, i32)
+declare void @lml_str_list_init(ptr)
+declare void @lml_str_list_free(ptr)
+declare i32 @lml_str_list_push_dup(ptr, ptr)
+declare ptr @lml_str_list_get(ptr, i32)
+declare i32 @lml_str_list_push_unique(ptr, ptr, i32)
 declare i64 @cli_hash_cstr(ptr)
 declare void @cli_path_basename(ptr, ptr, i32)
 declare void @cli_path_stem(ptr, ptr, i32)
 declare void @cli_path_sanitize_id(ptr, ptr, i32)
-declare i32 @cli_win_quote_argv(ptr, ptr)
+declare i32 @lml_cli_quote_windows(i32, ptr, ptr)
 declare void @cli_split_cmdline(ptr, ptr)
 declare i32 @cli_validate_cpu_arg(ptr)
 declare i32 @cli_validate_entry_sym(ptr)
@@ -73,7 +73,7 @@ declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
 declare i32 @cli_file_exists(ptr)
 declare i32 @cli_is_symlink(ptr)
-declare i64 @cli_file_mtime(ptr)
+declare i128 @cli_file_time_key(ptr)
 declare i64 @cli_file_size(ptr)
 declare i32 @cli_path_kind_nofollow(ptr)
 declare void @cli_path_dirname(ptr, ptr, i32)
@@ -116,10 +116,9 @@ declare i32 @cli_doc_extract_buffer(ptr, i32, ptr)
 
 ; Platform-specific CLI OS backend tests
 declare i32 @test_mkdir_exclusive(ptr)
-declare i32 @cli_supports_parallel()
-declare i32 @cli_cpu_count()
+declare i32 @lml_thread_affinity_cpu_count()
 declare i64 @cli_spawn_argv(ptr, ptr)
-declare i64 @cli_wait_any(ptr)
+declare hidden i64 @cli_wait_any(ptr, i32, ptr)
 declare void @test_platform_extra(ptr)
 
 ; Test names
@@ -497,12 +496,12 @@ entry:
   %s1c0 = load i8, ptr %san1, align 1
   %h1 = call i64 @cli_hash_cstr(ptr @d_url_h1)
   %h2 = call i64 @cli_hash_cstr(ptr @d_url_h2)
-  call void @cli_slist_init(ptr %sl)
-  %p1 = call i32 @cli_slist_push_unique(ptr %sl, ptr @d_stem_ex, i32 1)
-  %p2 = call i32 @cli_slist_push_unique(ptr %sl, ptr @d_stem_ex, i32 1)
+  call void @lml_str_list_init(ptr %sl)
+  %p1 = call i32 @lml_str_list_push_unique(ptr %sl, ptr @d_stem_ex, i32 1)
+  %p2 = call i32 @lml_str_list_push_unique(ptr %sl, ptr @d_stem_ex, i32 1)
   %sllp = getelementptr %struct.LmlStrList, ptr %sl, i64 0, i32 1
   %slcnt = load i32, ptr %sllp, align 4
-  call void @cli_slist_free(ptr %sl)
+  call void @lml_str_list_free(ptr %sl)
   %e1 = call i32 @lml_str_eq(ptr %base, ptr @d_base_ex)
   %e2 = call i32 @lml_str_eq(ptr %base2, ptr @d_trail_ex)
   %e3 = call i32 @lml_str_eq(ptr %stem, ptr @d_stem_ex)
@@ -524,26 +523,29 @@ entry:
   call void @lml_test_record(ptr @t_cli_pth, i32 %ok1i)
 
   ; H4/D1: Win32 CommandLineToArgvW quote + cli_split_cmdline round-trip
-  call void @cli_slist_init(ptr %qa)
+  call void @lml_str_list_init(ptr %qa)
   call void @lml_buf_init(ptr %qb)
-  %qp0 = call i32 @cli_slist_push(ptr %qa, ptr @d_qa0)
-  %qp1 = call i32 @cli_slist_push(ptr %qa, ptr @d_qa1)
-  %qp2 = call i32 @cli_slist_push(ptr %qa, ptr @d_qa2)
-  %qr = call i32 @cli_win_quote_argv(ptr %qa, ptr %qb)
+  %qp0 = call i32 @lml_str_list_push_dup(ptr %qa, ptr @d_qa0)
+  %qp1 = call i32 @lml_str_list_push_dup(ptr %qa, ptr @d_qa1)
+  %qp2 = call i32 @lml_str_list_push_dup(ptr %qa, ptr @d_qa2)
+  %qitems = load ptr, ptr %qa, align 8
+  %qnp = getelementptr %struct.LmlStrList, ptr %qa, i32 0, i32 1
+  %qn = load i32, ptr %qnp, align 4
+  %qr = call i32 @lml_cli_quote_windows(i32 %qn, ptr %qitems, ptr %qb)
   %qdp = getelementptr %struct.LmlByteBuf, ptr %qb, i64 0, i32 0
   %qstr = load ptr, ptr %qdp, align 8
   call void @cli_split_cmdline(ptr %qstr, ptr %qc)
   %qclp = getelementptr %struct.LmlStrList, ptr %qc, i64 0, i32 1
   %qcc = load i32, ptr %qclp, align 4
-  %g0 = call ptr @cli_slist_get(ptr %qc, i32 0)
-  %g1 = call ptr @cli_slist_get(ptr %qc, i32 1)
-  %g2 = call ptr @cli_slist_get(ptr %qc, i32 2)
+  %g0 = call ptr @lml_str_list_get(ptr %qc, i32 0)
+  %g1 = call ptr @lml_str_list_get(ptr %qc, i32 1)
+  %g2 = call ptr @lml_str_list_get(ptr %qc, i32 2)
   %qe0 = call i32 @lml_str_eq(ptr %g0, ptr @d_qa0)
   %qe1 = call i32 @lml_str_eq(ptr %g1, ptr @d_qa1)
   %qe2 = call i32 @lml_str_eq(ptr %g2, ptr @d_qa2)
-  call void @cli_slist_free(ptr %qc)
+  call void @lml_str_list_free(ptr %qc)
   call void @lml_buf_free(ptr %qb)
-  call void @cli_slist_free(ptr %qa)
+  call void @lml_str_list_free(ptr %qa)
   %qb0 = icmp ne i32 %qr, 0
   %qb1 = icmp eq i32 %qcc, 3
   %qb2 = icmp ne i32 %qe0, 0
@@ -678,7 +680,7 @@ entry:
   store ptr null, ptr %bad
   %split = call i32 @cli_split_cmdline_checked(ptr %line, ptr %args)
   %rc = call i32 @cli_parse_options(ptr %args, i32 %cmd, ptr %opts, ptr %bad)
-  %word = call ptr @cli_slist_get(ptr %args, i32 %position)
+  %word = call ptr @lml_str_list_get(ptr %args, i32 %position)
   %actual = load ptr, ptr %bad
   %same = icmp eq ptr %word, %actual
   %success = icmp eq i32 %expected, 0
@@ -686,7 +688,7 @@ entry:
   %right_rc = icmp eq i32 %rc, %expected
   %ok = and i1 %right_word, %right_rc
   %result = select i1 %ok, i32 %split, i32 0
-  call void @cli_slist_free(ptr %args)
+  call void @lml_str_list_free(ptr %args)
   call void @lml_test_record(ptr %line, i32 %result)
   ret void
 }
@@ -735,7 +737,7 @@ values:
   br label %finish
 finish:
   %passed = phi i32 [ 0, %entry ], [ %result, %values ]
-  call void @cli_slist_free(ptr %args)
+  call void @lml_str_list_free(ptr %args)
   call void @lml_test_record(ptr @t_options, i32 %passed)
   call void @check_option_case(ptr @cmd_case0, i32 1, i32 -1, i32 2)
   call void @check_option_case(ptr @cmd_case1, i32 1, i32 -1, i32 2)
@@ -767,29 +769,29 @@ entry:
   %o2 = call i32 @cli_parse_opt_mode(ptr @d_o9)
 
   ; Windows libs
-  call void @cli_slist_init(ptr %sl)
-  %w1 = call i32 @cli_slist_push(ptr %sl, ptr @d_lib_w_ok)
+  call void @lml_str_list_init(ptr %sl)
+  %w1 = call i32 @lml_str_list_push_dup(ptr %sl, ptr @d_lib_w_ok)
   %lw_ok = call i32 @cli_validate_lib_entries(ptr %sl, i32 0)
-  %w2 = call i32 @cli_slist_push(ptr %sl, ptr @d_lib_w_bad)
+  %w2 = call i32 @lml_str_list_push_dup(ptr %sl, ptr @d_lib_w_bad)
   %lw_bad = call i32 @cli_validate_lib_entries(ptr %sl, i32 0)
-  call void @cli_slist_free(ptr %sl)
+  call void @lml_str_list_free(ptr %sl)
 
   ; Linux libs
-  call void @cli_slist_init(ptr %sl)
-  %l1 = call i32 @cli_slist_push(ptr %sl, ptr @d_lib_l_ok)
+  call void @lml_str_list_init(ptr %sl)
+  %l1 = call i32 @lml_str_list_push_dup(ptr %sl, ptr @d_lib_l_ok)
   %ll_ok = call i32 @cli_validate_lib_entries(ptr %sl, i32 1)
-  %l2 = call i32 @cli_slist_push(ptr %sl, ptr @d_lib_l_bad)
+  %l2 = call i32 @lml_str_list_push_dup(ptr %sl, ptr @d_lib_l_bad)
   %ll_bad = call i32 @cli_validate_lib_entries(ptr %sl, i32 1)
-  call void @cli_slist_free(ptr %sl)
+  call void @lml_str_list_free(ptr %sl)
 
   ; macOS libs (-framework Cocoa valid, -Wl,-evil rejected)
-  call void @cli_slist_init(ptr %sl)
-  %m1 = call i32 @cli_slist_push(ptr %sl, ptr @d_lib_m_fw)
-  %m2 = call i32 @cli_slist_push(ptr %sl, ptr @d_lib_m_cc)
+  call void @lml_str_list_init(ptr %sl)
+  %m1 = call i32 @lml_str_list_push_dup(ptr %sl, ptr @d_lib_m_fw)
+  %m2 = call i32 @lml_str_list_push_dup(ptr %sl, ptr @d_lib_m_cc)
   %lm_ok = call i32 @cli_validate_lib_entries(ptr %sl, i32 2)
-  %m3 = call i32 @cli_slist_push(ptr %sl, ptr @d_lib_m_bad)
+  %m3 = call i32 @lml_str_list_push_dup(ptr %sl, ptr @d_lib_m_bad)
   %lm_bad = call i32 @cli_validate_lib_entries(ptr %sl, i32 2)
-  call void @cli_slist_free(ptr %sl)
+  call void @lml_str_list_free(ptr %sl)
 
   %b1 = icmp ne i32 %c1, 0
   %b2 = icmp eq i32 %c2, 0
@@ -1064,7 +1066,7 @@ entry:
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8
   %decls = alloca %struct.LmlByteBuf, align 8
-  call void @cli_slist_init(ptr %seen)
+  call void @lml_str_list_init(ptr %seen)
   call void @lml_buf_init(ptr %types)
   call void @lml_buf_init(ptr %decls)
   %din_n = call i32 @lml_str_len(ptr @ir_decls_in)
@@ -1080,7 +1082,7 @@ entry:
   %f5 = call i32 @lml_str_find(ptr %ds, ptr @d_decl_pln)
   %f6 = call i32 @lml_str_find(ptr %ds, ptr @d_decl_mlf)
   %f7 = call i32 @lml_str_find(ptr %ds, ptr @d_decl_prv)
-  call void @cli_slist_free(ptr %seen)
+  call void @lml_str_list_free(ptr %seen)
   call void @lml_buf_free(ptr %types)
   call void @lml_buf_free(ptr %decls)
   %b1 = icmp sge i32 %f1, 0
@@ -1202,12 +1204,12 @@ entry:
   %rlp = getelementptr %struct.LmlStrList, ptr %rlibs, i64 0, i32 1
   %rlcnt = load i32, ptr %rlp, align 4
   %lv = call i32 @cli_validate_lib_entries(ptr %rlibs, i32 2)
-  %g2 = call ptr @cli_slist_get(ptr %rlibs, i32 2)
-  %g3 = call ptr @cli_slist_get(ptr %rlibs, i32 3)
+  %g2 = call ptr @lml_str_list_get(ptr %rlibs, i32 2)
+  %g3 = call ptr @lml_str_list_get(ptr %rlibs, i32 3)
   %eq_fw = call i32 @lml_str_eq(ptr %g2, ptr @d_lib_m_fw)
   %eq_cf = call i32 @lml_str_eq(ptr %g3, ptr @d_fw_cf)
-  %first_flag = call ptr @cli_slist_get(ptr %rlibs, i32 0)
-  %first_name = call ptr @cli_slist_get(ptr %rlibs, i32 1)
+  %first_flag = call ptr @lml_str_list_get(ptr %rlibs, i32 0)
+  %first_name = call ptr @lml_str_list_get(ptr %rlibs, i32 1)
   %flag_ok = call i32 @lml_str_eq(ptr %first_flag, ptr @d_lib_m_fw)
   %cocoa_ok = call i32 @lml_str_eq(ptr %first_name, ptr @d_lib_m_cc)
   %mac_entry = getelementptr %struct.LmlManifest, ptr %mfw, i64 0, i32 2
@@ -1398,7 +1400,7 @@ entry:
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8
   %decls = alloca %struct.LmlByteBuf, align 8
-  call void @cli_slist_init(ptr %seen)
+  call void @lml_str_list_init(ptr %seen)
   call void @lml_buf_init(ptr %types)
   call void @lml_buf_init(ptr %decls)
   %n = call i32 @lml_str_len(ptr @a_ir_m7_in)
@@ -1410,7 +1412,7 @@ entry:
   %f1 = call i32 @lml_str_find(ptr %ds, ptr @a_m7_ok1)
   %f2 = call i32 @lml_str_find(ptr %ts, ptr @a_m7_ok2)
   %f3 = call i32 @lml_str_find(ptr %ts, ptr @a_m7_no1)
-  call void @cli_slist_free(ptr %seen)
+  call void @lml_str_list_free(ptr %seen)
   call void @lml_buf_free(ptr %types)
   call void @lml_buf_free(ptr %decls)
   %b1 = icmp sge i32 %f1, 0
@@ -1442,15 +1444,15 @@ entry:
   %o2 = call i32 @cli_validate_git_url(ptr @a_u_ok2)
 
   ; LML-L6: UCRT doubled "" inside quotes
-  call void @cli_slist_init(ptr %sl)
+  call void @lml_str_list_init(ptr %sl)
   call void @cli_split_cmdline(ptr @a_q_cmd, ptr %sl)
   %slp = getelementptr %struct.LmlStrList, ptr %sl, i64 0, i32 1
   %scnt = load i32, ptr %slp, align 4
-  %s1 = call ptr @cli_slist_get(ptr %sl, i32 1)
-  %s2 = call ptr @cli_slist_get(ptr %sl, i32 2)
+  %s1 = call ptr @lml_str_list_get(ptr %sl, i32 1)
+  %s2 = call ptr @lml_str_list_get(ptr %sl, i32 2)
   %qe1 = call i32 @lml_str_eq(ptr %s1, ptr @a_q_ex1)
   %qe2 = call i32 @lml_str_eq(ptr %s2, ptr @a_q_ex2)
-  call void @cli_slist_free(ptr %sl)
+  call void @lml_str_list_free(ptr %sl)
 
   ; LML-L1: cli_join_confined with trailing slash in base_dir
   call void @fixture_path(ptr %base, ptr %dir, ptr @a_jc_base)
@@ -1834,10 +1836,10 @@ entry:
 define internal i32 @reject_darwin_option(ptr %option) nounwind {
 entry:
   %list = alloca %struct.LmlStrList, align 8
-  call void @cli_slist_init(ptr %list)
-  %added = call i32 @cli_slist_push(ptr %list, ptr %option)
+  call void @lml_str_list_init(ptr %list)
+  %added = call i32 @lml_str_list_push_dup(ptr %list, ptr %option)
   %index = call i32 @cli_validate_lib_entries(ptr %list, i32 2)
-  call void @cli_slist_free(ptr %list)
+  call void @lml_str_list_free(ptr %list)
   %invalid = icmp eq i32 %index, 0
   %ok = select i1 %invalid, i32 %added, i32 0
   ret i32 %ok
@@ -1979,7 +1981,7 @@ entry:
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8
   %decls = alloca %struct.LmlByteBuf, align 8
-  call void @cli_slist_init(ptr %seen)
+  call void @lml_str_list_init(ptr %seen)
   call void @lml_buf_init(ptr %types)
   call void @lml_buf_init(ptr %decls)
   %n1 = call i32 @lml_str_len(ptr @opaque)
@@ -1996,7 +1998,7 @@ entry:
   %signature = icmp sge i32 %pos, 0
   %abi = call i32 @cli_decls_extract_buffer(ptr @conflict, i32 %n4, ptr %seen, ptr %types, ptr %decls)
   %nul = call i32 @cli_decls_extract_buffer(ptr @ir_nul, i32 73, ptr %seen, ptr %types, ptr %decls)
-  call void @cli_slist_free(ptr %seen)
+  call void @lml_str_list_free(ptr %seen)
   call void @lml_buf_free(ptr %types)
   call void @lml_buf_free(ptr %decls)
   %accepted = or i32 %abi, %nul
@@ -2076,22 +2078,22 @@ entry:
   %exists = call i32 @cli_file_exists(ptr %file)
   %link = call i32 @cli_is_symlink(ptr %file)
   %size = call i64 @cli_file_size(ptr %file)
-  %mtime = call i64 @cli_file_mtime(ptr %file)
+  %mtime = call i128 @cli_file_time_key(ptr %file)
   call void @lml_buf_init(ptr %buf)
   %read = call i32 @cli_read_file(ptr %file, ptr %buf)
   %data = load ptr, ptr %buf
   %same = call i32 @lml_str_eq(ptr %data, ptr @payload)
   call void @lml_buf_free(ptr %buf)
 
-  call void @cli_slist_init(ptr %files)
+  call void @lml_str_list_init(ptr %files)
   %scan = call i32 @cli_scan_files_ext_checked(ptr %dir, ptr @tmp_ext, i32 0, ptr %files)
   %countp = getelementptr %struct.LmlStrList, ptr %files, i32 0, i32 1
   %count = load i32, ptr %countp
   %bad = call i32 @cli_scan_files_ext_checked(ptr %file, ptr @tmp_ext, i32 0, ptr %files)
   %after = load i32, ptr %countp
-  %first = call ptr @cli_slist_get(ptr %files, i32 0)
+  %first = call ptr @lml_str_list_get(ptr %files, i32 0)
   %found = call i32 @lml_str_ends_with(ptr %first, ptr @tmp_name)
-  call void @cli_slist_free(ptr %files)
+  call void @lml_str_list_free(ptr %files)
   %deleted = call i32 @cli_delete_file(ptr %file)
   %gone = call i32 @cli_file_exists(ptr %file)
 
@@ -2101,7 +2103,7 @@ entry:
   %refused = icmp eq i32 %overwrite, 0
   %plain = icmp eq i32 %link, 0
   %length = icmp eq i64 %size, 14
-  %time = icmp ne i64 %mtime, 0
+  %time = icmp ne i128 %mtime, 0
   %one = icmp eq i32 %count, 1
   %invalid = icmp eq i32 %bad, 0
   %unchanged = icmp eq i32 %after, 1
@@ -2132,21 +2134,27 @@ define hidden void @test_parallel(ptr %yes, ptr %no, ptr %name) nounwind {
 entry:
   %ec = alloca i32, align 4
   store i32 -1, ptr %ec
-  %supported = call i32 @cli_supports_parallel()
-  %cpus = call i32 @cli_cpu_count()
+  %tokens = alloca [2 x i64], align 8
+  %second_slot = getelementptr i64, ptr %tokens, i32 1
+  %cpus = call i32 @lml_thread_affinity_cpu_count()
   %p1 = call i64 @cli_spawn_argv(ptr %yes, ptr null)
   %p2 = call i64 @cli_spawn_argv(ptr %no, ptr null)
-  %w1 = call i64 @cli_wait_any(ptr %ec)
+  store i64 %p1, ptr %tokens, align 8
+  store i64 %p2, ptr %second_slot, align 8
+  %w1 = call i64 @cli_wait_any(ptr %tokens, i32 2, ptr %ec)
+  %is_first = icmp eq i64 %w1, %p1
+  %slot = select i1 %is_first, ptr %tokens, ptr %second_slot
+  store i64 0, ptr %slot, align 8
   %ec1 = load i32, ptr %ec
   store i32 -1, ptr %ec
-  %w2 = call i64 @cli_wait_any(ptr %ec)
+  %w2 = call i64 @cli_wait_any(ptr %tokens, i32 2, ptr %ec)
   %ec2 = load i32, ptr %ec
   %first = icmp eq i64 %w1, %p1
   %true_pid = select i1 %first, i64 %w1, i64 %w2
   %false_pid = select i1 %first, i64 %w2, i64 %w1
   %true_ec = select i1 %first, i32 %ec1, i32 %ec2
   %false_ec = select i1 %first, i32 %ec2, i32 %ec1
-  %a = icmp eq i32 %supported, 1
+  %a = icmp sgt i64 %w1, 0
   %b = icmp sge i32 %cpus, 1
   %c = icmp sgt i64 %p1, 0
   %d = icmp sgt i64 %p2, 0
