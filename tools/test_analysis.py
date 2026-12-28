@@ -135,6 +135,21 @@ class Analysis(unittest.TestCase):
         self.app.write_text('declare i32 @"0"()\n')
         self.assertIn('@"0"', self.cli('lint', '--abi', status=1))
 
+    def test_documented_function_address_space(self):
+        for types, arg in [('', 'ptr addrspace(1) %p'), ('%0 = type { i32 }\n', '%0 %0')]:
+            for modifier in ('', 'unnamed_addr', 'local_unnamed_addr'):
+                with self.subTest(arg=arg, modifier=modifier):
+                    self.dep.write_text(types + f'define i32 @read({arg}) {modifier}\n'
+                                        '  addrspace(3) nounwind { ret i32 7 }\n')
+                    proto, = (s.strip() for s in self.cli('doc').splitlines() if '@read(' in s)
+                    self.assertEqual(proto, f'declare i32 @read({arg}) addrspace(3)')
+                    self.assertIn(') addrspace(3)', self.cli('decls'))
+                    value = 'ptr addrspace(1) null' if not types else '%0 zeroinitializer'
+                    caller = (types + proto + '\ndefine i32 @caller() {\n'
+                              f'  %r = call addrspace(3) i32 @read({value})\n  ret i32 %r\n}}\n')
+                    subprocess.run(['opt', '-passes=verify', '-disable-output', '-'],
+                                   input=caller, text=True, check=True)
+
     def test_numbered_dependency_declarations(self):
         pkg = self.dep.parent
         manifest = pkg / 'lml-pkg.json'

@@ -3003,6 +3003,17 @@ entry:
   %kw_ok = icmp ne i32 %kw, 0
   br i1 %kw_ok, label %kw_done, label %fail
 kw_done:
+  ; Preserve the spelling of named parameters when no slots need mapping.
+  ; All paths must include any function address space after the arguments.
+  %plain = icmp eq ptr %map, null
+  %verbatim = and i1 %plain, %doc
+  br i1 %verbatim, label %original, label %format
+original:
+  %end_args = extractvalue %Tok %rp, 1
+  %body = call i32 @emit_slice(ptr %out, %Tok %first, ptr %end_args, ptr null, i32 0)
+  %body_ok = icmp ne i32 %body, 0
+  br i1 %body_ok, label %suffix, label %fail
+format:
   %stop = extractvalue %Tok %name, 1
   %prefix = call i32 @emit_slice(ptr %out, %Tok %first, ptr %stop, ptr %map, i32 0)
   %ok = icmp ne i32 %prefix, 0
@@ -3047,8 +3058,6 @@ close:
   %right_ok = icmp ne i32 %right, 0
   br i1 %right_ok, label %suffix, label %fail
 suffix:
-  br i1 %doc, label %success, label %right_done
-right_done:
   %tail = call %Tok @next(%Tok %rp, ptr %limit)
   %unnamed_0 = call i1 @tok_eq(%Tok %tail, ptr @kw_unnamed)
   %unnamed_1 = call i1 @tok_eq(%Tok %tail, ptr @kw_loc_unnamed)
@@ -3250,7 +3259,7 @@ done:
 
 ; Keep dependency text in indented Markdown code, not raw HTML or links.
 ; Preserve argument names here even though `decls` strips them for merging.
-define internal i1 @append_api_doc(ptr %out, ptr %base, %Tok %def, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %map) nounwind {
+define internal i1 @append_api_doc(ptr %out, ptr %base, %Tok %def, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %limit, ptr %map) nounwind {
 entry:
   %begin = extractvalue %Tok %def, 0
   %line = call ptr @line_start(ptr %base, ptr %begin)
@@ -3281,19 +3290,7 @@ comment:
   %ok = icmp ne i32 %b, 0
   br i1 %ok, label %signature, label %fail
 signature:
-  %stop = extractvalue %Tok %rp, 1
-  %plain = icmp eq ptr %map, null
-  br i1 %plain, label %original, label %numbered
-original:
-  %indent = call i32 @lml_buf_push_cstr(ptr %out, ptr @doc_declare)
-  %body = call i32 @emit_slice(ptr %out, %Tok %word, ptr %stop, ptr null, i32 0)
-  %simple = and i32 %indent, %body
-  br label %gap
-numbered:
-  %mapped = call i32 @emit_signature(ptr %out, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %stop, ptr %map, i1 true)
-  br label %gap
-gap:
-  %x = phi i32 [ %simple, %original ], [ %mapped, %numbered ]
+  %x = call i32 @emit_signature(ptr %out, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %limit, ptr %map, i1 true)
   %blank = call i32 @lml_buf_push_cstr(ptr %out, ptr @doc_gap)
   %y = and i32 %x, %blank
   %success = icmp ne i32 %y, 0
@@ -3523,7 +3520,7 @@ check_doc:
   %publish = and i1 %doc, %added
   br i1 %publish, label %document, label %advance
 document:
-  %written = call i1 @append_api_doc(ptr %docs, ptr %data, %Tok %t, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %map)
+  %written = call i1 @append_api_doc(ptr %docs, ptr %data, %Tok %t, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %limit, ptr %map)
   br i1 %written, label %advance, label %fail
 skip:
   %end = call %Tok @group_end(%Tok %t, ptr %limit)

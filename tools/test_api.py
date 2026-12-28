@@ -76,6 +76,18 @@ class Checker(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'declaration'):
             self.run_check(write=True)
 
+    def test_function_address_space(self):
+        self.src.write_text(SOURCE.replace('nounwind', 'local_unnamed_addr\n  addrspace(3) nounwind'))
+        with self.assertRaisesRegex(ValueError, 'declaration'):
+            self.run_check(write=True)
+        self.test.write_text(TEST.replace('demo(i32)', 'demo(i32) addrspace(03)')
+                             .replace('call i32', 'call addrspace(3) i32'))
+        self.run_check(write=True)
+        self.assertIn('declare i32 @lml_demo(i32 %n) addrspace(3)', self.page.read_text())
+        self.src.write_text(SOURCE.replace('nounwind', 'addrspace(0) nounwind'))
+        self.test.write_text(TEST)
+        self.run_check(write=True)
+
     def test_platform_abi(self):
         self.man.write_text(json.dumps({'platforms': ['linux', 'windows'], 'targets': {
             'linux': {'sources': ['demo.ll']}, 'windows': {'sources': ['win.ll']}}}))

@@ -20,7 +20,8 @@ import sys
 # scalar types, literal aggregates and at most one layer of parameter attributes.
 HEADER = re.compile(
     r'^(define|declare)\s+([^@;\n]*?)@(lml_[\w.$-]+)\s*'
-    r'\(((?:[^()]|\([^()]*\))*)\)([^\n{]*)', re.M)
+    r'\(((?:[^()]|\([^()]*\))*)\)'
+    r'(?:\s*(?:(?:local_)?unnamed_addr\s+)?addrspace\s*\(\s*([0-9]+)\s*\))?([^\n{]*)', re.M)
 PUBLIC = re.compile(r'^define\s+(?!internal\b|private\b|hidden\b)[^@;\n]*@(lml_[\w.$-]+)\s*\(', re.M)
 CALL = re.compile(r'\b(?:call|invoke|callbr)\b[^@;\n]*?@(lml_[\w.$-]+)\s*\(')
 TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|;[^\n]*')
@@ -100,10 +101,14 @@ class Index:
         lines = text.splitlines()
         expected = collections.Counter(PUBLIC.findall(code)) if mod else collections.Counter()
         for m in HEADER.finditer(code):
-            kind, prefix, name, args, attrs = m.groups()
+            kind, prefix, name, args, space, attrs = m.groups()
             line = code.count('\n', 0, m.start()) + 1
             where = f'{path}#L{line}'
-            abi = signature(prefix, args)
+            # A function address space follows the arguments. An explicit
+            # zero names the default space in these portable modules.
+            space_id = int(space or 0)
+            suffix = f' addrspace({space_id})' if space else ''
+            abi = signature(prefix, args) + (suffix if space_id else '')
             if kind == 'declare':
                 self.decls.append((name, abi, where))
                 continue
@@ -117,7 +122,7 @@ class Index:
             require(line >= 2 and lines[line-2].startswith('; API: '), f'{where}: missing ; API: for {name}')
             contract = lines[line-2][7:].strip()
             require(len(contract) >= 20, f'{where}: incomplete contract {name}')
-            proto = flat('declare ' + prefix.replace('dso_local ', '') + '@' + name + '(' + args + ')')
+            proto = flat('declare ' + prefix.replace('dso_local ', '') + '@' + name + '(' + args + ')' + suffix)
             entry = self.entries.setdefault(name, Entry(mod, proto, abi, contract, {}))
             require(entry.module == mod and entry.abi == abi, f'{where}: conflicting ABI for {name}: {abi} != {entry.abi}')
             require(entry.contract == contract, f'{where}: inconsistent ; API: for {name}')
