@@ -2445,9 +2445,10 @@ entry:
 ; Owned record, raw token length, decoded hash, concrete layout offset/size,
 ; one-based record offset and cached layout ID for file-local resolution.
 %NameSlot = type { ptr, i32, i32, i32, i32, i32, i32 }
-; Full structural keys live for one ABI run. The stack tracks open braces
-; in the current normalized record, with the same limit as group_end.
-%AbiLayouts = type { %NameIndex, %struct.LmlStrList, %struct.LmlByteBuf, i32, [256 x i32] }
+; Full structural keys live for one command. The stack tracks open braces
+; in the current normalized record. Limit recursive type references separately
+; since chains of aliases can have no braces at all.
+%AbiLayouts = type { %NameIndex, %struct.LmlStrList, %struct.LmlByteBuf, i32, [256 x i32], i32 }
 
 declare ptr @lml_alloc_zero(i64)
 declare void @lml_free(ptr)
@@ -2826,11 +2827,84 @@ ret0:
   ret i32 0
 }
 
-; Normalize gaps only between tokens. Keep quoted names and attributes
-; byte-for-byte, even when they contain whitespace or comment characters.
-define internal i32 @emit_normalized_slice(ptr %out, %Tok %first, ptr %limit) nounwind {
+; Map module-local type numbers to a common output namespace. The local
+; declaration table is complete before any references are rendered.
+%SlotMap = type { ptr, ptr, ptr } ; local index, definitions, shared layout pool
+
+; Skip the collection pass for ordinary, entirely named IR. An SSA value
+; or a comment containing %0 only triggers an unnecessary collection.
+declare i1 @llvm.vector.reduce.or.v16i1(<16 x i1>)
+
+define internal i1 @may_have_slots(ptr captures(none) %data, i32 %len) nounwind memory(argmem: read) {
+entry:
+  ; Each block checks 16 adjacent pairs. Overlap the final block to
+  ; keep both loads in bounds. Tiny inputs go straight to the lexer.
+  %last = sub i32 %len, 17
+  %short = icmp slt i32 %len, 17
+  br i1 %short, label %yes, label %scan
+scan:
+  %i = phi i32 [ 0, %entry ], [ %next, %advance ]
+  %p = getelementptr i8, ptr %data, i32 %i
+  %q = getelementptr i8, ptr %p, i32 1
+  %a = load <16 x i8>, ptr %p, align 1
+  %b = load <16 x i8>, ptr %q, align 1
+  %percent = icmp eq <16 x i8> %a, splat (i8 37)
+  %v = sub <16 x i8> %b, splat (i8 48)
+  %digit = icmp ult <16 x i8> %v, splat (i8 10)
+  %both = and <16 x i1> %percent, %digit
+  %match = call i1 @llvm.vector.reduce.or.v16i1(<16 x i1> %both)
+  br i1 %match, label %yes, label %advance
+advance:
+  %inc = add i32 %i, 16
+  %full = icmp ult i32 %inc, %last
+  %next = select i1 %full, i32 %inc, i32 %last
+  %more = icmp ult i32 %i, %last
+  br i1 %more, label %scan, label %no
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+
+define internal i32 @write_number(ptr %out, i32 %id) nounwind {
+entry:
+  %a = call i32 @lml_buf_push_u8(ptr %out, i8 37)
+  %b = call i32 @lml_buf_push_u32_dec(ptr %out, i32 %id)
+  %ok = and i32 %a, %b
+  ret i32 %ok
+}
+
+define internal i1 @write_slot(ptr %out, %Tok %name, ptr %map) nounwind {
+entry:
+  %fields = load %SlotMap, ptr %map
+  %index = extractvalue %SlotMap %fields, 0
+  %types = extractvalue %SlotMap %fields, 1
+  %pool = extractvalue %SlotMap %fields, 2
+  %ok = call i1 @expand_slot(ptr %out, ptr %index, ptr %types, %Tok %name, ptr %pool, ptr %map)
+  ret i1 %ok
+}
+
+; Length-prefix arbitrary bytes in structural keys, including escaped
+; identifiers with embedded punctuation and whitespace.
+define internal i32 @key_token(ptr %key, ptr %src, i32 %n) nounwind {
+entry:
+  %count = call i32 @lml_buf_push_u32_dec(ptr %key, i32 %n)
+  %colon = call i32 @lml_buf_push_u8(ptr %key, i8 58)
+  %data = call i32 @lml_buf_push_bytes(ptr %key, ptr %src, i32 %n)
+  %c = and i32 %count, %colon
+  %d = and i32 %c, %data
+  ret i32 %d
+}
+
+; Mode 0 normalizes signature whitespace, 1 preserves type definitions
+; verbatim except for slots, 2 separates every token in a layout key.
+; Quoted names and attributes keep their original spelling in output.
+define internal i32 @emit_slice(ptr %out, %Tok %first, ptr %limit, ptr %map, i32 %mode) nounwind {
 entry:
   %begin = extractvalue %Tok %first, 0
+  %raw = icmp eq i32 %mode, 1
+  %key = icmp eq i32 %mode, 2
+  %remap = icmp ne ptr %map, null
   br label %loop
 loop:
   %t = phi %Tok [ %first, %entry ], [ %next, %write_done ]
@@ -2840,14 +2914,47 @@ loop:
   br i1 %done, label %success, label %gap
 gap:
   %space = icmp ne ptr %p, %prev
-  br i1 %space, label %separate, label %append
+  %separator = or i1 %key, %space
+  br i1 %separator, label %separate, label %append
 separate:
+  br i1 %raw, label %copy_gap, label %single
+copy_gap:
+  %distance = call i32 @distance(ptr %prev, ptr %p)
+  %gap_written = call i32 @lml_buf_push_bytes(ptr %out, ptr %prev, i32 %distance)
+  br label %check_gap
+single:
   %sp = call i32 @lml_buf_push_u8(ptr %out, i8 32)
-  %sp_ok = icmp ne i32 %sp, 0
-  br i1 %sp_ok, label %sp_done, label %fail
-sp_done:
-  br label %append
+  br label %check_gap
+check_gap:
+  %result = phi i32 [ %gap_written, %copy_gap ], [ %sp, %single ]
+  %sp_ok = icmp ne i32 %result, 0
+  br i1 %sp_ok, label %append, label %fail
 append:
+  %k = extractvalue %Tok %t, 3
+  %type = icmp eq i8 %k, 37
+  %check = and i1 %remap, %type
+  br i1 %check, label %id, label %copy
+id:
+  %numbered = call i1 @numbered_id(%Tok %t)
+  br i1 %numbered, label %rewrite, label %named
+named:
+  br i1 %key, label %normalize, label %copy
+normalize:
+  %poolp = getelementptr %SlotMap, ptr %map, i32 0, i32 2
+  %pool = load ptr, ptr %poolp
+  %tmp = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 2
+  %decoded = call i1 @dup_name(ptr %tmp, %Tok %t, i1 false)
+  br i1 %decoded, label %key_name, label %fail
+key_name:
+  %data = load ptr, ptr %tmp
+  %len = call i32 @buf_len(ptr %tmp)
+  %name = call i32 @key_token(ptr %out, ptr %data, i32 %len)
+  %valid = icmp ne i32 %name, 0
+  br i1 %valid, label %write_done, label %fail
+rewrite:
+  %mapped = call i1 @write_slot(ptr %out, %Tok %t, ptr %map)
+  br i1 %mapped, label %write_done, label %fail
+copy:
   %n = call i32 @tok_size(%Tok %t)
   %write = call i32 @lml_buf_push_bytes(ptr %out, ptr %p, i32 %n)
   %write_ok = icmp ne i32 %write, 0
@@ -2864,7 +2971,7 @@ fail:
 
 ; A lone %T denotes a type. Only a subsequent, final, top-level local
 ; token can be a parameter name. Groups have already been balanced.
-define internal i32 @emit_param_type(ptr %out, %Tok %first, %Tok %last) nounwind {
+define internal i32 @emit_param_type(ptr %out, %Tok %first, %Tok %last, ptr %map, i1 %doc) nounwind {
 entry:
   %a = extractvalue %Tok %first, 0
   %b = extractvalue %Tok %last, 0
@@ -2874,18 +2981,30 @@ entry:
   %multiple = icmp ne ptr %a, %b
   %strip = and i1 %multiple, %local
   %stop = select i1 %strip, ptr %b, ptr %end
-  %ok = call i32 @emit_normalized_slice(ptr %out, %Tok %first, ptr %stop)
+  %ok = call i32 @emit_slice(ptr %out, %Tok %first, ptr %stop, ptr %map, i32 0)
+  ; Parameter numbers use a separate namespace from type numbers.
+  %keep = and i1 %doc, %strip
+  br i1 %keep, label %identifier, label %done
+identifier:
+  %space = call i32 @lml_buf_push_u8(ptr %out, i8 32)
+  %n = call i32 @tok_size(%Tok %last)
+  %copied = call i32 @lml_buf_push_bytes(ptr %out, ptr %b, i32 %n)
+  %a_ok = and i32 %ok, %space
+  %all_ok = and i32 %a_ok, %copied
+  ret i32 %all_ok
+done:
   ret i32 %ok
 }
 
-define internal i32 @emit_signature(ptr %out, %Tok %first, %Tok %name, %Tok %lp, %Tok %rp, ptr %limit) nounwind {
+define internal i32 @emit_signature(ptr %out, %Tok %first, %Tok %name, %Tok %lp, %Tok %rp, ptr %limit, ptr %map, i1 %doc) nounwind {
 entry:
-  %kw = call i32 @lml_buf_push_cstr(ptr %out, ptr @s_declare)
+  %prefix_text = select i1 %doc, ptr @doc_declare, ptr @s_declare
+  %kw = call i32 @lml_buf_push_cstr(ptr %out, ptr %prefix_text)
   %kw_ok = icmp ne i32 %kw, 0
   br i1 %kw_ok, label %kw_done, label %fail
 kw_done:
   %stop = extractvalue %Tok %name, 1
-  %prefix = call i32 @emit_normalized_slice(ptr %out, %Tok %first, ptr %stop)
+  %prefix = call i32 @emit_slice(ptr %out, %Tok %first, ptr %stop, ptr %map, i32 0)
   %ok = icmp ne i32 %prefix, 0
   br i1 %ok, label %open, label %fail
 open:
@@ -2910,7 +3029,7 @@ scan:
     i8 41, label %param
   ]
 param:
-  %emit = call i32 @emit_param_type(ptr %out, %Tok %begin, %Tok %last)
+  %emit = call i32 @emit_param_type(ptr %out, %Tok %begin, %Tok %last, ptr %map, i1 %doc)
   %good = icmp ne i32 %emit, 0
   br i1 %good, label %delimiter, label %fail
 delimiter:
@@ -2926,7 +3045,9 @@ sep_done:
 close:
   %right = call i32 @lml_buf_push_u8(ptr %out, i8 41)
   %right_ok = icmp ne i32 %right, 0
-  br i1 %right_ok, label %right_done, label %fail
+  br i1 %right_ok, label %suffix, label %fail
+suffix:
+  br i1 %doc, label %success, label %right_done
 right_done:
   %tail = call %Tok @next(%Tok %rp, ptr %limit)
   %unnamed_0 = call i1 @tok_eq(%Tok %tail, ptr @kw_unnamed)
@@ -3014,13 +3135,98 @@ invalid:
 
 ; Public buffer API retains the five arguments. The command also supplies
 ; the source path for diagnostics and cross-file provenance.
-define dso_local i32 @cli_decls_extract_buffer(ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls) nounwind {
+define internal void @layout_init(ptr %pool) nounwind {
+entry:
+  %keys = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 1
+  %tmp = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 2
+  %nesting = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 3
+  store %NameIndex zeroinitializer, ptr %pool
+  call void @cli_slist_init(ptr %keys)
+  call void @lml_buf_init(ptr %tmp)
+  store i32 0, ptr %nesting
+  %depth = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 5
+  store i32 0, ptr %depth
+  ret void
+}
+
+define internal void @layout_free(ptr %pool) nounwind {
+entry:
+  %keys = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 1
+  %tmp = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 2
+  %slots = load ptr, ptr %pool
+  call void @lml_free(ptr %slots)
+  call void @cli_slist_free(ptr %keys)
+  call void @lml_buf_free(ptr %tmp)
+  ret void
+}
+
+; A buffer caller can accumulate definitions across independent calls.
+; Replay the earlier dense output slots in ID order to restore their keys.
+define internal i1 @restore_slots(ptr %index, ptr %seen, ptr %types, ptr %pool) nounwind {
+entry:
+  %map = alloca %SlotMap, align 8
+  %tmp = alloca %struct.LmlByteBuf, align 8
+  call void @lml_buf_init(ptr %tmp)
+  %x = insertvalue %SlotMap poison, ptr %index, 0
+  %y = insertvalue %SlotMap %x, ptr %types, 1
+  %z = insertvalue %SlotMap %y, ptr %pool, 2
+  store %SlotMap %z, ptr %map
+  %n = call i32 @buf_len(ptr %types)
+  %empty = icmp eq i32 %n, 0
+  br i1 %empty, label %done, label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %inc, %restore ]
+  call void @lml_buf_clear(ptr %tmp)
+  %made = call i32 @write_number(ptr %tmp, i32 %i)
+  %ok = icmp ne i32 %made, 0
+  br i1 %ok, label %find, label %fail
+find:
+  %data = load ptr, ptr %tmp
+  %len = call i32 @buf_len(ptr %tmp)
+  %end = getelementptr i8, ptr %data, i32 %len
+  %name = call %Tok @lex(ptr %data, ptr %end, i32 1)
+  %hash = call i32 @name_hash(%Tok %name)
+  %slot = call ptr @lookup_name(ptr %index, ptr %seen, %Tok %name, i32 %hash)
+  %oom = icmp eq ptr %slot, null
+  br i1 %oom, label %fail, label %check
+check:
+  %prior = load ptr, ptr %slot
+  %missing = icmp eq ptr %prior, null
+  br i1 %missing, label %done, label %restore
+restore:
+  %added = call i1 @write_slot(ptr %tmp, %Tok %name, ptr %map)
+  %inc = add i32 %i, 1
+  br i1 %added, label %loop, label %fail
+done:
+  call void @lml_buf_free(ptr %tmp)
+  ret i1 true
+fail:
+  call void @lml_buf_free(ptr %tmp)
+  ret i1 false
+}
+
+define internal i32 @extract_buffer(ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr %docs) nounwind {
 entry:
   %index = alloca %NameIndex, align 8
+  %pool = alloca %AbiLayouts, align 8
   store %NameIndex zeroinitializer, ptr %index
-  %ok = call i32 @extract_file(ptr %index, ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls, ptr @m_buffer, ptr null, i32 0, ptr null)
+  call void @layout_init(ptr %pool)
+  %ready = call i1 @restore_slots(ptr %index, ptr %seen, ptr %types, ptr %pool)
+  br i1 %ready, label %extract, label %cleanup
+extract:
+  %ok = call i32 @extract_file(ptr %index, ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr @m_buffer, ptr %docs, i32 0, ptr %pool)
+  br label %cleanup
+cleanup:
+  %rc = phi i32 [ 0, %entry ], [ %ok, %extract ]
+  call void @layout_free(ptr %pool)
   %slots = load ptr, ptr %index
   call void @lml_free(ptr %slots)
+  ret i32 %rc
+}
+
+define dso_local i32 @cli_decls_extract_buffer(ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls) nounwind {
+entry:
+  %ok = call i32 @extract_buffer(ptr %data, i32 %len, ptr %seen_types, ptr %out_types, ptr %out_decls, ptr null)
   ret i32 %ok
 }
 
@@ -3044,7 +3250,7 @@ done:
 
 ; Keep dependency text in indented Markdown code, not raw HTML or links.
 ; Preserve argument names here even though `decls` strips them for merging.
-define internal i1 @append_api_doc(ptr %out, ptr %base, %Tok %def, %Tok %word, %Tok %rp) nounwind {
+define internal i1 @append_api_doc(ptr %out, ptr %base, %Tok %def, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %map) nounwind {
 entry:
   %begin = extractvalue %Tok %def, 0
   %line = call ptr @line_start(ptr %base, ptr %begin)
@@ -3075,11 +3281,20 @@ comment:
   %ok = icmp ne i32 %b, 0
   br i1 %ok, label %signature, label %fail
 signature:
-  %indent = call i32 @lml_buf_push_cstr(ptr %out, ptr @doc_declare)
   %stop = extractvalue %Tok %rp, 1
-  %body = call i32 @emit_normalized_slice(ptr %out, %Tok %word, ptr %stop)
+  %plain = icmp eq ptr %map, null
+  br i1 %plain, label %original, label %numbered
+original:
+  %indent = call i32 @lml_buf_push_cstr(ptr %out, ptr @doc_declare)
+  %body = call i32 @emit_slice(ptr %out, %Tok %word, ptr %stop, ptr null, i32 0)
+  %simple = and i32 %indent, %body
+  br label %gap
+numbered:
+  %mapped = call i32 @emit_signature(ptr %out, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %stop, ptr %map, i1 true)
+  br label %gap
+gap:
+  %x = phi i32 [ %simple, %original ], [ %mapped, %numbered ]
   %blank = call i32 @lml_buf_push_cstr(ptr %out, ptr @doc_gap)
-  %x = and i32 %indent, %body
   %y = and i32 %x, %blank
   %success = icmp ne i32 %y, 0
   ret i1 %success
@@ -3089,26 +3304,23 @@ fail:
 
 define dso_local i32 @cli_doc_extract_buffer(ptr %data, i32 %len, ptr %docs) nounwind {
 entry:
-  %index = alloca %NameIndex, align 8
-  store %NameIndex zeroinitializer, ptr %index
   %seen = alloca %struct.LmlStrList, align 8
   %types = alloca %struct.LmlByteBuf, align 8
   %decls = alloca %struct.LmlByteBuf, align 8
   call void @cli_slist_init(ptr %seen)
   call void @lml_buf_init(ptr %types)
   call void @lml_buf_init(ptr %decls)
-  %ok = call i32 @extract_file(ptr %index, ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr @m_buffer, ptr %docs, i32 0, ptr null)
+  %ok = call i32 @extract_buffer(ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr %docs)
   call void @cli_slist_free(ptr %seen)
   call void @lml_buf_free(ptr %types)
   call void @lml_buf_free(ptr %decls)
-  %slots = load ptr, ptr %index
-  call void @lml_free(ptr %slots)
   ret i32 %ok
 }
 
 define internal i32 @extract_file(ptr %index, ptr %data, i32 %len, ptr %seen, ptr %types, ptr %decls, ptr %file, ptr %docs, i32 %mode, ptr %pool) nounwind {
 entry:
   %type_index = alloca %NameIndex, align 8
+  %mapping = alloca %SlotMap, align 8
   %type_names = alloca %struct.LmlStrList, align 8
   %slot_types = alloca %struct.LmlByteBuf, align 8
   %buf = alloca %struct.LmlByteBuf, align 8
@@ -3121,12 +3333,23 @@ entry:
   %doc = icmp ne ptr %docs, null
   %abi = icmp eq i32 %mode, 1
   %duplicates = icmp eq i32 %mode, 2
-  %scan = or i1 %duplicates, %abi
+  %output = icmp eq i32 %mode, 0
+  %mx = insertvalue %SlotMap poison, ptr %type_index, 0
+  %my = insertvalue %SlotMap %mx, ptr %slot_types, 1
+  %mz = insertvalue %SlotMap %my, ptr %pool, 2
+  store %SlotMap %mz, ptr %mapping
+  br i1 %output, label %check_slots, label %phase
+check_slots:
+  %scan = call i1 @may_have_slots(ptr %data, i32 %len)
   br label %phase
 phase:
-  ; Collect file-local types before their first use, including forward
-  ; references. Duplicate lint needs names, ABI lint needs complete layouts.
-  %collect = phi i1 [ %scan, %entry ], [ false, %eof ]
+  ; Collect before resolving forward references. Duplicate lint needs
+  ; names, ABI lint all definitions, and output only numbered definitions.
+  %collect = phi i1 [ true, %entry ], [ %scan, %check_slots ], [ false, %eof ]
+  %local_size = call i32 @buf_len(ptr %slot_types)
+  %has_slots = icmp ne i32 %local_size, 0
+  %remap = and i1 %has_slots, %output
+  %map = select i1 %remap, ptr %mapping, ptr null
   br label %loop
 loop:
   %t = phi %Tok [ %first, %phase ], [ %next, %advance ]
@@ -3159,7 +3382,8 @@ type_scope:
   %numbered = call i1 @numbered_id(%Tok %t)
   %file_slot = and i1 %abi, %numbered
   %shared = xor i1 %file_slot, true
-  %wanted = or i1 %collect, %shared
+  %needed = or i1 %abi, %numbered
+  %wanted = select i1 %collect, i1 %needed, i1 %shared
   br i1 %wanted, label %emit_type, label %advance
 scan_type:
   br i1 %collect, label %remember_type, label %advance
@@ -3194,19 +3418,30 @@ layout_next:
   %complete = icmp eq i8 %following_kind, 0
   br i1 %complete, label %copy_done, label %layout
 verbatim:
+  br i1 %remap, label %rewrite, label %original
+rewrite:
+  %printed = call i32 @emit_slice(ptr %buf, %Tok %t, ptr %q, ptr %map, i32 1)
+  %printed_ok = icmp ne i32 %printed, 0
+  br i1 %printed_ok, label %renamed, label %fail
+renamed:
+  %rendered = load ptr, ptr %buf
+  %size = call i32 @buf_len(ptr %buf)
+  %stop = getelementptr i8, ptr %rendered, i32 %size
+  %key = call %Tok @lex(ptr %rendered, ptr %stop, i32 %line)
+  br label %copy_done
+original:
   %p = extractvalue %Tok %t, 0
   %n = call i32 @distance(ptr %p, ptr %q)
   %copy = call i32 @lml_buf_push_bytes(ptr %buf, ptr %p, i32 %n)
   %copy_ok = icmp ne i32 %copy, 0
   br i1 %copy_ok, label %copy_done, label %fail
 copy_done:
+  %type_key = phi %Tok [ %key, %renamed ], [ %t, %original ], [ %t, %layout_next ]
   %opaque = call i1 @tok_eq(%Tok %rhs, ptr @kw_opaque)
-  ; Keep all local definitions for forward references. Only named types
-  ; participate in the second, project-wide comparison.
   %table = select i1 %collect, ptr %type_index, ptr %index
   %names = select i1 %collect, ptr %type_names, ptr %seen
   %layouts = select i1 %collect, ptr %slot_types, ptr %types
-  %merged = call i32 @merge_decl(ptr %table, ptr %names, ptr %layouts, ptr %buf, %Tok %t, i1 %opaque, i1 false, ptr %file)
+  %merged = call i32 @merge_decl(ptr %table, ptr %names, ptr %layouts, ptr %buf, %Tok %type_key, i1 %opaque, i1 false, ptr %file)
   %ok = icmp ne i32 %merged, 0
   br i1 %ok, label %advance, label %fail
 keyword:
@@ -3267,11 +3502,10 @@ emit_fn:
   %tail = phi %Tok [ %rp, %external_decl ], [ %close, %visibility ]
   ; An unnamed global has no cross-module name, even with external linkage.
   %unnamed = call i1 @numbered_id(%Tok %name)
-  %skip_abi = and i1 %abi, %unnamed
-  br i1 %skip_abi, label %advance, label %render_fn
+  br i1 %unnamed, label %advance, label %render_fn
 render_fn:
   call void @lml_buf_clear(ptr %buf)
-  %emit = call i32 @emit_signature(ptr %buf, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %limit)
+  %emit = call i32 @emit_signature(ptr %buf, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %limit, ptr %map, i1 false)
   %emitted = icmp ne i32 %emit, 0
   br i1 %emitted, label %check_mode, label %fail
 check_mode:
@@ -3289,7 +3523,7 @@ check_doc:
   %publish = and i1 %doc, %added
   br i1 %publish, label %document, label %advance
 document:
-  %written = call i1 @append_api_doc(ptr %docs, ptr %data, %Tok %t, %Tok %word, %Tok %rp)
+  %written = call i1 @append_api_doc(ptr %docs, ptr %data, %Tok %t, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %map)
   br i1 %written, label %advance, label %fail
 skip:
   %end = call %Tok @group_end(%Tok %t, ptr %limit)
@@ -3339,14 +3573,8 @@ entry:
   %decls = alloca %struct.LmlByteBuf, align 8
   %fbuf = alloca %struct.LmlByteBuf, align 8
   %pool = alloca %AbiLayouts, align 8
-  %keys = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 1
-  %tmp = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 2
-  %nesting = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 3
   %final = alloca %struct.LmlByteBuf, align 8
-  store %NameIndex zeroinitializer, ptr %pool
-  call void @cli_slist_init(ptr %keys)
-  call void @lml_buf_init(ptr %tmp)
-  store i32 0, ptr %nesting
+  call void @layout_init(ptr %pool)
   call void @cli_slist_init(ptr %seen)
   call void @lml_buf_init(ptr %types)
   call void @lml_buf_init(ptr %decls)
@@ -3473,10 +3701,7 @@ cleanup:
   call void @lml_buf_free(ptr %decls)
   call void @lml_buf_free(ptr %fbuf)
   call void @lml_buf_free(ptr %final)
-  %layout_slots = load ptr, ptr %pool
-  call void @lml_free(ptr %layout_slots)
-  call void @cli_slist_free(ptr %keys)
-  call void @lml_buf_free(ptr %tmp)
+  call void @layout_free(ptr %pool)
   %slots = load ptr, ptr %index
   call void @lml_free(ptr %slots)
   ret i32 %ret_v
@@ -3570,10 +3795,8 @@ read:
   %b = extractvalue %Tok %end, 1
   %offset = call i32 @distance(ptr %p, ptr %a)
   %size = call i32 @distance(ptr %a, ptr %b)
-  %opaque = call i1 @tok_eq(%Tok %rhs, ptr @kw_opaque)
-  %bytes = select i1 %opaque, i32 0, i32 %size
   store i32 %offset, ptr %off
-  store i32 %bytes, ptr %len
+  store i32 %size, ptr %len
   %following = call %Tok @next(%Tok %end, ptr %limit)
   br label %loop
 finish:
@@ -3583,14 +3806,15 @@ done:
   ret void
 }
 
-define internal %Tok @known_layout(ptr %index, ptr %types, %Tok %name) nounwind {
+; A real RHS can start with another % identifier. Return the record itself
+; so an alias can never be confused with an unknown type.
+define internal ptr @layout_slot(ptr %index, ptr %types, %Tok %name) nounwind {
 entry:
   %n = call i32 @buf_len(ptr %types)
   %empty = icmp eq i32 %n, 0
   br i1 %empty, label %unknown, label %lookup
 lookup:
   call void @index_records(ptr %index, ptr %types, i1 false)
-  %p = load ptr, ptr %types
   %slots = load ptr, ptr %index
   %cp = getelementptr %NameIndex, ptr %index, i32 0, i32 1
   %cap = load i32, ptr %cp
@@ -3599,19 +3823,10 @@ lookup:
   %lp = getelementptr %NameSlot, ptr %found, i32 0, i32 4
   %length = load i32, ptr %lp
   %missing = icmp eq i32 %length, 0
-  br i1 %missing, label %unknown, label %concrete
-concrete:
-  %op = getelementptr %NameSlot, ptr %found, i32 0, i32 3
-  %at = load i32, ptr %op
-  %src = getelementptr i8, ptr %p, i32 %at
-  %stop = getelementptr i8, ptr %src, i32 %length
-  %kind = load i8, ptr %src
-  %x = insertvalue %Tok %name, ptr %src, 0
-  %y = insertvalue %Tok %x, ptr %stop, 1
-  %layout = insertvalue %Tok %y, i8 %kind, 3
-  ret %Tok %layout
+  %result = select i1 %missing, ptr null, ptr %found
+  ret ptr %result
 unknown:
-  ret %Tok %name
+  ret ptr null
 }
 
 ; Drop leading zeroes without parsing a potentially wide decimal into a host
@@ -3720,13 +3935,28 @@ fail:
 ; Memoize each local slot by the canonical tokens it emits. A reference
 ; to a shared subtree then costs one lookup, even for a deep type graph.
 ; The file-local table is complete and cannot grow during resolution.
-define internal i1 @expand_slot(ptr %out, ptr %index, ptr %types, %Tok %name, ptr %pool) nounwind {
+define internal i1 @expand_slot(ptr %out, ptr %index, ptr %types, %Tok %name, ptr %pool, ptr %map) nounwind {
 entry:
   %keys = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 1
-  %layout = call %Tok @known_layout(ptr %index, ptr %types, %Tok %name)
-  %kind = extractvalue %Tok %layout, 3
-  %unknown = icmp eq i8 %kind, 37
-  br i1 %unknown, label %opaque, label %lookup
+  %slot = call ptr @layout_slot(ptr %index, ptr %types, %Tok %name)
+  %printing = icmp ne ptr %map, null
+  %missing = icmp eq ptr %slot, null
+  br i1 %missing, label %undefined, label %inspect
+undefined:
+  br i1 %printing, label %fail, label %opaque
+inspect:
+  %data = load ptr, ptr %types
+  %op = getelementptr %NameSlot, ptr %slot, i32 0, i32 3
+  %lp = getelementptr %NameSlot, ptr %slot, i32 0, i32 4
+  %at = load i32, ptr %op
+  %length = load i32, ptr %lp
+  %begin = getelementptr i8, ptr %data, i32 %at
+  %limit = getelementptr i8, ptr %begin, i32 %length
+  br i1 %printing, label %lookup, label %named
+named:
+  %match = call i32 @slice_eq_cstr(ptr %begin, i32 %length, ptr @kw_opaque)
+  %is_opaque = icmp ne i32 %match, 0
+  br i1 %is_opaque, label %opaque, label %lookup
 opaque:
   ; Leave an opaque reference as a name, including inside an aggregate.
   %tmp = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 2
@@ -3738,31 +3968,39 @@ intern:
   %copied = call i1 @abi_emit_id(ptr %out, i8 78, i32 %symbol)
   ret i1 %copied
 lookup:
-  %slots = load ptr, ptr %index
-  %cp = getelementptr %NameIndex, ptr %index, i32 0, i32 1
-  %cap = load i32, ptr %cp
-  %hash = call i32 @name_hash(%Tok %name)
-  %slot = call ptr @name_slot(ptr %slots, i32 %cap, %Tok %name, i32 %hash)
   %cache = getelementptr %NameSlot, ptr %slot, i32 0, i32 6
   %cached = load i32, ptr %cache
   switch i32 %cached, label %reuse [ i32 0, label %start
                                      i32 -1, label %fail ]
 reuse:
   %id = sub i32 %cached, 1
+  br i1 %printing, label %number, label %text_key
+text_key:
   %s = call ptr @cli_slist_get(ptr %keys, i32 %id)
   %ok = call i32 @lml_buf_push_cstr(ptr %out, ptr %s)
   %success = icmp ne i32 %ok, 0
   ret i1 %success
 start:
-  ; Mark an active expansion so malformed cyclic definitions terminate.
+  ; Limit reference depth and detect cycles even for non-struct aliases.
+  %dp = getelementptr %AbiLayouts, ptr %pool, i32 0, i32 5
+  %depth = load i32, ptr %dp
+  %room = icmp ult i32 %depth, 256
+  br i1 %room, label %expand, label %fail
+expand:
+  %inc = add i32 %depth, 1
+  store i32 %inc, ptr %dp
   store i32 -1, ptr %cache
   %offset = call i32 @buf_len(ptr %out)
-  %begin = extractvalue %Tok %layout, 0
-  %limit = extractvalue %Tok %layout, 1
   %first = call %Tok @lex(ptr %begin, ptr %limit, i32 1)
-  br label %loop
+  br i1 %printing, label %output_key, label %loop
+output_key:
+  ; Output keys preserve named fields and refer to numbered children by
+  ; their output IDs. Equal definitions share one ID across modules.
+  %made_key = call i32 @emit_slice(ptr %out, %Tok %first, ptr %limit, ptr %map, i32 2)
+  %valid_key = icmp ne i32 %made_key, 0
+  br i1 %valid_key, label %save, label %fail
 loop:
-  %t = phi %Tok [ %first, %start ], [ %next, %advance ]
+  %t = phi %Tok [ %first, %expand ], [ %next, %advance ]
   %k = extractvalue %Tok %t, 3
   switch i8 %k, label %emit [ i8 0, label %save
                               i8 1, label %fail ]
@@ -3775,12 +4013,26 @@ advance:
   %next = call %Tok @next(%Tok %end, ptr %limit)
   br label %loop
 save:
+  store i32 %depth, ptr %dp
   %base = load ptr, ptr %out
   %key = getelementptr i8, ptr %base, i32 %offset
   %added = call i32 @dup_intern(ptr %pool, ptr %keys, ptr %key, i32 1)
   %encoded = add i32 %added, 1
   store i32 %encoded, ptr %cache
   %saved = icmp sge i32 %added, 0
+  %replace = and i1 %printing, %saved
+  br i1 %replace, label %truncate, label %done
+truncate:
+  %out_len = getelementptr %struct.LmlByteBuf, ptr %out, i32 0, i32 1
+  store i32 %offset, ptr %out_len
+  store i8 0, ptr %key
+  br label %number
+number:
+  %slot_id = phi i32 [ %id, %reuse ], [ %added, %truncate ]
+  %result = call i32 @write_number(ptr %out, i32 %slot_id)
+  %written_id = icmp ne i32 %result, 0
+  ret i1 %written_id
+done:
   ret i1 %saved
 fail:
   ret i1 false
@@ -3826,7 +4078,7 @@ collapse:
   %structure = call i1 @abi_emit_id(ptr %buf, i8 83, i32 %layout)
   br i1 %structure, label %done, label %fail
 type:
-  %ok = call i1 @expand_slot(ptr %buf, ptr %index, ptr %types, %Tok %piece, ptr %pool)
+  %ok = call i1 @expand_slot(ptr %buf, ptr %index, ptr %types, %Tok %piece, ptr %pool, ptr null)
   br i1 %ok, label %done, label %fail
 plain:
   %consumed = call %Tok @abi_append(ptr %buf, %Tok %piece, %Tok %cursor, ptr %limit)
@@ -4397,11 +4649,7 @@ indexed:
 raw:
   %src = phi ptr [ %p, %classify ], [ %spelling, %literal ]
   %n = phi i32 [ %size, %classify ], [ %length, %literal ]
-  %count = call i32 @lml_buf_push_u32_dec(ptr %key, i32 %n)
-  %colon = call i32 @lml_buf_push_u8(ptr %key, i8 58)
-  %data = call i32 @lml_buf_push_bytes(ptr %key, ptr %src, i32 %n)
-  %c = and i32 %count, %colon
-  %d = and i32 %c, %data
+  %d = call i32 @key_token(ptr %key, ptr %src, i32 %n)
   br label %written
 written:
   %result = phi i32 [ %b, %indexed ], [ %d, %raw ]

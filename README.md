@@ -145,6 +145,9 @@ stdout. For example, `lml doc --dev --target linux-x64 -o build/deps.md`
 includes development dependencies. It documents functions in resolved dependencies,
 not the application's own sources. It omits internal, private and hidden functions,
 preserves parameter names and emits only the first matching public definition.
+Both `lml decls` and `lml doc` omit unnamed functions such as `@0` and assign
+consistent output numbers to module-local types. Quoted identifiers such as
+`@"0"` and `%"0"` retain their names.
 
 A package can provide a one-line `; API: ` contract immediately before `define`.
 Older packages without the comment still show signatures. For instance:

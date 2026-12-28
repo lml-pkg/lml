@@ -135,6 +135,75 @@ class Analysis(unittest.TestCase):
         self.app.write_text('declare i32 @"0"()\n')
         self.assertIn('@"0"', self.cli('lint', '--abi', status=1))
 
+    def test_numbered_dependency_declarations(self):
+        pkg = self.dep.parent
+        manifest = pkg / 'lml-pkg.json'
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()),
+                                        'sources': ['lib.ll', 'other.ll']}))
+        self.dep.write_text('%0 = type { %2, [3 x %02] }\n%2 = type { i32 }\n'
+                            '%Record = type { %0, %2 }\n; API: Keep %0.\n'
+                            'define %0 @first(ptr byval(%0) align 8 %0, %2 %1, %Record %v) '
+                            '{ ret %0 zeroinitializer }\n'
+                            'define i32 @0() { ret i32 42 }\n'
+                            'define i32 @"0"() { ret i32 2 }\n')
+        other = pkg / 'other.ll'
+        other.write_text('%"0" = type { i64 }\n%0 = type <{ i16, %1 }>\n%1 = type { i8 }\n'
+                         'define %0 @second(%0 %0, ptr byval(%00) align 8 %1, %"0" %"2") '
+                         '{ ret %0 %0 }\ndefine i64 @0() { ret i64 0 }\n')
+        decls = self.cli('decls')
+        docs = self.cli('doc')
+        for text in (decls, docs):
+            self.assertIn('declare i32 @"0"()', text)
+            self.assertNotIn('@0(', text)
+        self.assertIn('%1 = type { %0, [3 x %0] }', decls)
+        self.assertIn('%0 = type { i32 }', decls)
+        self.assertIn('%Record = type { %1, %0 }', decls)
+        self.assertIn('%3 = type <{ i16, %2 }>', decls)
+        self.assertIn('%2 = type { i8 }', decls)
+        self.assertIn('declare %1 @first(ptr byval(%1) align 8, %0, %Record)', decls)
+        self.assertIn('declare %3 @second(%3, ptr byval(%3) align 8, %"0")', decls)
+        self.assertIn('; Keep %0.', docs)
+        self.assertIn('@first(ptr byval(%1) align 8 %0, %0 %1, %Record %v)', docs)
+        self.assertIn('@second(%3 %0, ptr byval(%3) align 8 %1, %"0" %"2")', docs)
+        for ir in (self.dep.read_text(), other.read_text(), decls):
+            subprocess.run(['opt', '-passes=verify', '-disable-output', '-'],
+                           input=ir, text=True, check=True, timeout=20)
+
+        # Equivalent slots can be renumbered in a second definition.
+        # A layout change must still fail on the shared public symbol.
+        self.dep.write_text('%0 = type { i8 }\n'
+                            'define linkonce_odr %0 @get() { ret %0 zeroinitializer }\n')
+        other.write_text('%7 = type {i8}\n'
+                         'define linkonce_odr %7 @get() { ret %7 zeroinitializer }\n')
+        for cmd in ('decls', 'doc'):
+            self.assertEqual(self.cli(cmd).count('@get('), 1)
+        other.write_text(other.read_text().replace('i8', 'i64'))
+        for cmd in ('decls', 'doc'):
+            self.assertIn('@get', self.cli(cmd, status=1))
+        self.dep.write_text('%Tag = type { i8 }\n%0 = type { %Tag }\n'
+                            'define linkonce_odr %0 @get() { ret %0 zeroinitializer }\n')
+        other.write_text(self.dep.read_text().replace('%Tag', r'%"\54ag"').replace('%0', '%5'))
+        self.assertEqual(self.cli('decls').count('@get('), 1)
+
+    def test_chained_type_aliases(self):
+        for first, alias in [('%1', '%0'), ('%Word', '%0'), ('%1', '%Word'),
+                             ('%Word', '%Result')]:
+            with self.subTest(first=first, alias=alias):
+                self.dep.write_text(f'{first} = type i32\n{alias} = type {first}\n'
+                                    f'define {alias} @echo({alias} %0) {{ ret {alias} %0 }}\n')
+                self.app.write_text('declare i32 @echo(i32)\n')
+                self.cli('lint', '--abi')
+                for ir in (self.dep.read_text(), self.cli('decls')):
+                    subprocess.run(['opt', '-passes=verify', '-disable-output', '-'],
+                                   input=ir, text=True, check=True, timeout=20)
+                self.assertIn('@echo(', self.cli('doc'))
+                self.app.write_text('declare i32 @echo(i64)\n')
+                self.assertIn('@echo', self.cli('lint', '--abi', status=1))
+
+        # Never treat a cycle as an unresolved external type.
+        self.dep.write_text('%A = type %B\n%B = type %A\ndeclare void @use(%A)\n')
+        self.cli('lint', '--abi', status=1)
+
     def test_nested_abi_slots(self):
         # References can precede their definitions. The same slot may
         # have different numbers on the two sides of a named signature.
