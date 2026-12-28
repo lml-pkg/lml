@@ -158,6 +158,24 @@ class Analysis(unittest.TestCase):
         self.dep.write_text(graph(10))
         self.cli('lint', '--abi')
 
+    def test_shared_and_expanded_abi_layouts(self):
+        # Reusing a child is equivalent to defining it twice or spelling
+        # both fields literally. Compare actual layouts independent of IDs.
+        self.app.write_text('%0 = type { %1, %1 }\n%1 = type { i32 }\n'
+                            'declare void @take(ptr byval(%0) align 4)\n')
+        for ty, definitions in [
+            ('%Pair', '%Pair = type { %Item, %Item }\n%Item = type { i32 }\n'),
+            ('%Pair', '%Pair = type { %2, %3 }\n%2 = type { i32 }\n%3 = type { i32 }\n'),
+            ('{ %Item, %Item }', '%Item = type { i32 }\n'),
+            ('{ { i32 }, { i32 } }', ''),
+        ]:
+            with self.subTest(ty=ty, definitions=definitions):
+                self.dep.write_text(definitions + f'declare void @take(ptr byval({ty}) align 4)\n')
+                self.cli('lint', '--abi')
+        for other in ('{ { i32 }, { i64 } }', '{ { i32 }, <{ i32 }> }', '[2 x { i32 }]'):
+            self.dep.write_text(f'declare void @take(ptr byval({other}) align 4)\n')
+            self.assertIn('@take', self.cli('lint', '--abi', status=1))
+
     def test_layout_index_growth_and_promotion(self):
         # Cache an offset after an opaque type, then promote it and grow both
         # the type buffer and the name table. Match aliases, not just names.

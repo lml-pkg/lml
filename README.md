@@ -110,9 +110,9 @@ backends. Normal `lint [path]` remains a file-level IR check.
   local names and optimizer promises such as `captures` and `nonnull`. Conflicting
   concrete layouts of the same named type fail. Numbered types and functions
   such as `%0` and `@0` are local to a module. Quoted names such as `%"0"` and
-  `@"0"` are compared across modules. For by-value aggregates it can compare
-  known outer layouts even when the names differ. Put type declarations
-  before functions. This is not an LLVM verifier: it does not infer pointee types,
+  `@"0"` are compared across modules. The checker follows forward references
+  and compares nested by-value layouts even when a field is declared inline
+  in one file and shared by name in another. It does not infer pointee types,
   resolve missing symbols, or check individual call instructions.
 * `--duplicates` compares complete token sequences, ignoring whitespace, comments,
   function names and local SSA/label spellings. It prints matching locations without
