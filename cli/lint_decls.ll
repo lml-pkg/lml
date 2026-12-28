@@ -1440,7 +1440,24 @@ error:
 define internal %Tok @name_content(%Tok %t) nounwind memory(read) {
 entry:
   %content = call %Tok @identifier_content(%Tok %t, i32 1)
+  %kind = extractvalue %Tok %content, 3
+  %slot = icmp eq i8 %kind, 35
+  br i1 %slot, label %digits, label %named
+digits:
+  ; %01 and %1 denote the same slot. Quoted digits are ordinary names.
+  %number = call %Tok @abi_decimal(%Tok %content)
+  %canonical = insertvalue %Tok %number, i8 35, 3
+  ret %Tok %canonical
+named:
   ret %Tok %content
+}
+
+define internal i1 @numbered_id(%Tok %t) nounwind memory(read) {
+entry:
+  %content = call %Tok @identifier_content(%Tok %t, i32 1)
+  %kind = extractvalue %Tok %content, 3
+  %numbered = icmp eq i8 %kind, 35
+  ret i1 %numbered
 }
 
 define internal %Tok @identifier_content(%Tok %t, i32 %sigil) nounwind memory(read) {
@@ -3101,7 +3118,9 @@ define internal i32 @extract_file(ptr %index, ptr %data, i32 %len, ptr %seen, pt
 entry:
   %type_index = alloca %NameIndex, align 8
   %type_names = alloca %struct.LmlStrList, align 8
+  %slot_types = alloca %struct.LmlByteBuf, align 8
   %buf = alloca %struct.LmlByteBuf, align 8
+  call void @lml_buf_init(ptr %slot_types)
   store %NameIndex zeroinitializer, ptr %type_index
   call void @cli_slist_init(ptr %type_names)
   call void @lml_buf_init(ptr %buf)
@@ -3110,11 +3129,12 @@ entry:
   %doc = icmp ne ptr %docs, null
   %abi = icmp eq i32 %mode, 1
   %duplicates = icmp eq i32 %mode, 2
+  %scan = or i1 %duplicates, %abi
   br label %phase
 phase:
-  ; Only duplicate scanning needs a preliminary pass. Skip whole groups
-  ; while collecting file-local type names, including forward references.
-  %collect = phi i1 [ %duplicates, %entry ], [ false, %eof ]
+  ; Collect file-local types before their first use, including forward
+  ; references. Duplicate lint needs names, ABI lint needs numbered layouts.
+  %collect = phi i1 [ %scan, %entry ], [ false, %eof ]
   br label %loop
 loop:
   %t = phi %Tok [ %first, %phase ], [ %next, %advance ]
@@ -3142,7 +3162,12 @@ type_rhs:
   %bad = icmp ult i8 %tag, 2
   br i1 %bad, label %parse_error, label %type_mode
 type_mode:
-  br i1 %duplicates, label %scan_type, label %emit_type
+  br i1 %duplicates, label %scan_type, label %type_scope
+type_scope:
+  %numbered = call i1 @numbered_id(%Tok %t)
+  %file_slot = and i1 %abi, %numbered
+  %wanted = icmp eq i1 %file_slot, %collect
+  br i1 %wanted, label %emit_type, label %advance
 scan_type:
   br i1 %collect, label %remember_type, label %advance
 remember_type:
@@ -3161,7 +3186,12 @@ emit_type:
 layout:
   ; Index canonical layouts so named and literal byval types agree.
   %field = phi %Tok [ %t, %emit_type ], [ %following, %layout_next ]
-  %field_written = call %Tok @abi_append(ptr %buf, %Tok %field, %Tok %field, ptr %q)
+  ; Never expand the name on the left or a reference during collection.
+  %pos = extractvalue %Tok %field, 0
+  %lhs = extractvalue %Tok %t, 0
+  %is_lhs = icmp eq ptr %pos, %lhs
+  %raw = or i1 %is_lhs, %collect
+  %field_written = call %Tok @abi_type_piece(ptr %buf, %Tok %field, %Tok %field, ptr %q, ptr %type_index, ptr %slot_types, i1 %raw)
   %written_kind = extractvalue %Tok %field_written, 3
   %copied = icmp ugt i8 %written_kind, 1
   br i1 %copied, label %layout_next, label %fail
@@ -3178,7 +3208,12 @@ verbatim:
   br i1 %copy_ok, label %copy_done, label %fail
 copy_done:
   %opaque = call i1 @tok_eq(%Tok %rhs, ptr @kw_opaque)
-  %merged = call i32 @merge_decl(ptr %index, ptr %seen, ptr %types, ptr %buf, %Tok %t, i1 %opaque, i1 false, ptr %file)
+  ; ABI lint shares named types across files. LLVM assigns each module
+  ; its own numbered slots, so keep their layouts in the file-local table.
+  %table = select i1 %file_slot, ptr %type_index, ptr %index
+  %names = select i1 %file_slot, ptr %type_names, ptr %seen
+  %layouts = select i1 %file_slot, ptr %slot_types, ptr %types
+  %merged = call i32 @merge_decl(ptr %table, ptr %names, ptr %layouts, ptr %buf, %Tok %t, i1 %opaque, i1 false, ptr %file)
   %ok = icmp ne i32 %merged, 0
   br i1 %ok, label %advance, label %fail
 keyword:
@@ -3237,6 +3272,11 @@ visibility:
   br i1 %private, label %advance, label %emit_fn
 emit_fn:
   %tail = phi %Tok [ %rp, %external_decl ], [ %close, %visibility ]
+  ; An unnamed global has no cross-module name, even with external linkage.
+  %unnamed = call i1 @numbered_id(%Tok %name)
+  %skip_abi = and i1 %abi, %unnamed
+  br i1 %skip_abi, label %advance, label %render_fn
+render_fn:
   call void @lml_buf_clear(ptr %buf)
   %emit = call i32 @emit_signature(ptr %buf, %Tok %word, %Tok %name, %Tok %lp, %Tok %rp, ptr %limit)
   %emitted = icmp ne i32 %emit, 0
@@ -3244,7 +3284,7 @@ emit_fn:
 check_mode:
   br i1 %abi, label %compare_abi, label %register
 compare_abi:
-  %compatible = call i1 @check_signature(ptr %index, ptr %seen, ptr %types, ptr %decls, ptr %buf, %Tok %name, ptr %file)
+  %compatible = call i1 @check_signature(ptr %index, ptr %seen, ptr %types, ptr %type_index, ptr %slot_types, ptr %decls, ptr %buf, %Tok %name, ptr %file)
   br i1 %compatible, label %advance, label %fail
 register:
   ; Hidden definitions still participate in cross-file signature checks.
@@ -3264,7 +3304,7 @@ skip:
   %invalid = icmp eq i8 %invalid_kind, 1
   br i1 %invalid, label %parse_error, label %advance
 advance:
-  %final = phi %Tok [ %end, %skip ], [ %last, %copy_done ], [ %last, %scan_type ], [ %last, %save_type ], [ %rp, %external_decl ], [ %close, %fingerprint ], [ %tail, %compare_abi ], [ %close, %visibility ], [ %tail, %check_doc ], [ %tail, %document ]
+  %final = phi %Tok [ %end, %skip ], [ %last, %copy_done ], [ %last, %type_scope ], [ %last, %scan_type ], [ %last, %save_type ], [ %rp, %external_decl ], [ %close, %fingerprint ], [ %tail, %compare_abi ], [ %tail, %emit_fn ], [ %close, %visibility ], [ %tail, %check_doc ], [ %tail, %document ]
   %next = call %Tok @next(%Tok %final, ptr %limit)
   br label %loop
 parse_error:
@@ -3279,6 +3319,7 @@ release:
   %type_slots = load ptr, ptr %type_index, align 8
   call void @lml_free(ptr %type_slots)
   call void @cli_slist_free(ptr %type_names)
+  call void @lml_buf_free(ptr %slot_types)
   call void @lml_buf_free(ptr %buf)
   ret i32 %rc
 }
@@ -3611,6 +3652,103 @@ fail:
   ret %Tok zeroinitializer
 }
 
+; Expand a numbered layout in first-use order. Later references within
+; this expansion use a traversal-local number, so shared subtrees cost
+; linear space even for types such as %2 = type { %1, %1 }.
+define internal i1 @expand_slot(ptr %out, ptr %index, ptr %types, %Tok %name, ptr %visited, ptr %names, ptr %key, i32 %depth) nounwind {
+entry:
+  %made = call i1 @dup_name(ptr %key, %Tok %name, i1 false)
+  br i1 %made, label %intern, label %fail
+intern:
+  %np = getelementptr %struct.LmlStrList, ptr %names, i32 0, i32 1
+  %count = load i32, ptr %np
+  %s = load ptr, ptr %key
+  %id = call i32 @dup_intern(ptr %visited, ptr %names, ptr %s, i32 1)
+  %ok = icmp sge i32 %id, 0
+  br i1 %ok, label %test, label %fail
+test:
+  %new = icmp eq i32 %id, %count
+  br i1 %new, label %find, label %reference
+find:
+  %layout = call %Tok @known_layout(ptr %index, ptr %types, %Tok %name)
+  %kind = extractvalue %Tok %layout, 3
+  %unknown = icmp eq i8 %kind, 37
+  br i1 %unknown, label %reference, label %start
+reference:
+  %a = call i32 @lml_buf_push_u8(ptr %out, i8 37)
+  %b = call i32 @lml_buf_push_u32_dec(ptr %out, i32 %id)
+  %c = call i32 @lml_buf_push_u8(ptr %out, i8 32)
+  %ab = and i32 %a, %b
+  %abc = and i32 %ab, %c
+  %written = icmp ne i32 %abc, 0
+  ret i1 %written
+start:
+  %p = extractvalue %Tok %layout, 0
+  %limit = extractvalue %Tok %layout, 1
+  %first = call %Tok @lex(ptr %p, ptr %limit, i32 1)
+  %less = sub i32 %depth, 1
+  %room = icmp ne i32 %depth, 0
+  br i1 %room, label %loop, label %fail
+loop:
+  %t = phi %Tok [ %first, %start ], [ %next, %advance ]
+  %k = extractvalue %Tok %t, 3
+  switch i8 %k, label %copy [ i8 0, label %done
+                              i8 1, label %fail
+                              i8 37, label %type ]
+type:
+  %slot = call i1 @numbered_id(%Tok %t)
+  br i1 %slot, label %recurse, label %copy
+recurse:
+  %expanded = call i1 @expand_slot(ptr %out, ptr %index, ptr %types, %Tok %t, ptr %visited, ptr %names, ptr %key, i32 %less)
+  br i1 %expanded, label %advance, label %fail
+copy:
+  ; Collection already normalized the spelling of every field.
+  %ptr = extractvalue %Tok %t, 0
+  %len = call i32 @tok_size(%Tok %t)
+  %word = call i32 @lml_buf_push_bytes(ptr %out, ptr %ptr, i32 %len)
+  %space = call i32 @lml_buf_push_u8(ptr %out, i8 32)
+  %result = and i32 %word, %space
+  %copied = icmp ne i32 %result, 0
+  br i1 %copied, label %advance, label %fail
+advance:
+  %next = call %Tok @next(%Tok %t, ptr %limit)
+  br label %loop
+done:
+  ret i1 true
+fail:
+  ret i1 false
+}
+
+; A definition and a function signature use the same slot resolution.
+define internal %Tok @abi_type_piece(ptr %buf, %Tok %piece, %Tok %cursor, ptr %limit, ptr %index, ptr %types, i1 %raw) nounwind {
+entry:
+  %visited = alloca %NameIndex, align 8
+  %names = alloca %struct.LmlStrList, align 8
+  %key = alloca %struct.LmlByteBuf, align 8
+  %k = extractvalue %Tok %piece, 3
+  %local = icmp eq i8 %k, 37
+  %allow = xor i1 %raw, true
+  %check = and i1 %local, %allow
+  br i1 %check, label %test, label %plain
+test:
+  %numbered = call i1 @numbered_id(%Tok %piece)
+  br i1 %numbered, label %expand, label %plain
+expand:
+  store %NameIndex zeroinitializer, ptr %visited
+  call void @cli_slist_init(ptr %names)
+  call void @lml_buf_init(ptr %key)
+  %ok = call i1 @expand_slot(ptr %buf, ptr %index, ptr %types, %Tok %piece, ptr %visited, ptr %names, ptr %key, i32 256)
+  %slots = load ptr, ptr %visited
+  call void @lml_free(ptr %slots)
+  call void @cli_slist_free(ptr %names)
+  call void @lml_buf_free(ptr %key)
+  %result = select i1 %ok, %Tok %cursor, %Tok zeroinitializer
+  ret %Tok %result
+plain:
+  %consumed = call %Tok @abi_append(ptr %buf, %Tok %piece, %Tok %cursor, ptr %limit)
+  ret %Tok %consumed
+}
+
 ; Numeric conventions are the uncommon case. Keep unassigned IDs distinct.
 define internal %Tok @abi_convention(%Tok %digits) nounwind memory(read) {
 entry:
@@ -3690,7 +3828,7 @@ fail:
 
 ; Strip optimizer-only promises, not calling conventions or ABI attributes.
 ; Keep typed attributes, varargs and non-default address spaces.
-define internal i1 @check_signature(ptr %index, ptr %seen, ptr %types, ptr %decls, ptr %sig, %Tok %name, ptr %file) nounwind {
+define internal i1 @check_signature(ptr %index, ptr %seen, ptr %types, ptr %type_index, ptr %slot_types, ptr %decls, ptr %sig, %Tok %name, ptr %file) nounwind {
 entry:
   %buf = alloca %struct.LmlByteBuf, align 8
   call void @lml_buf_init(ptr %buf)
@@ -3792,7 +3930,7 @@ plain:
 copy:
   %piece = phi %Tok [ %layout, %resolve ], [ %t, %plain ], [ %convention, %map_cc ]
   %cursor = phi %Tok [ %t, %resolve ], [ %t, %plain ], [ %digits, %map_cc ]
-  %consumed = call %Tok @abi_append(ptr %buf, %Tok %piece, %Tok %cursor, ptr %limit)
+  %consumed = call %Tok @abi_type_piece(ptr %buf, %Tok %piece, %Tok %cursor, ptr %limit, ptr %type_index, ptr %slot_types, i1 false)
   %tag = extractvalue %Tok %consumed, 3
   %wrote = icmp ugt i8 %tag, 1
   br i1 %wrote, label %advance, label %fail

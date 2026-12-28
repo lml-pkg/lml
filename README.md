@@ -108,8 +108,10 @@ backends. Normal `lint [path]` remains a file-level IR check.
   argument flags are normalized. Explicit `byval` alignment is significant;
   an omitted alignment is not inferred from the target. The check ignores
   local names and optimizer promises such as `captures` and `nonnull`. Conflicting
-  concrete layouts of the same named type fail. For by-value aggregates it can
-  compare known outer layouts even when the names differ. Put type declarations
+  concrete layouts of the same named type fail. Numbered types and functions
+  such as `%0` and `@0` are local to a module. Quoted names such as `%"0"` and
+  `@"0"` are compared across modules. For by-value aggregates it can compare
+  known outer layouts even when the names differ. Put type declarations
   before functions. This is not an LLVM verifier: it does not infer pointee types,
   resolve missing symbols, or check individual call instructions.
 * `--duplicates` compares complete token sequences, ignoring whitespace, comments,

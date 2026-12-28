@@ -115,6 +115,49 @@ class Analysis(unittest.TestCase):
         self.dep.write_text('declare void @f(ptr byval({ptr, [4 x i32]}) align 8)\n')
         self.cli('lint', '--abi')
 
+    def test_module_local_abi_slots(self):
+        self.app.write_text('%0 = type { i32 }\n'
+                            'declare void @pass(ptr byval(%0) align 4)\n'
+                            'define i32 @0() { ret i32 0 }\n')
+        other = ('%0 = type { i64 }\n%1 = type { i32 }\n'
+                 'define i64 @0() { ret i64 0 }\n')
+        for arg, status in [('%1', 0), ('%01', 0), ('{i32}', 0), ('%0', 1)]:
+            with self.subTest(arg=arg):
+                self.dep.write_text(other + f'declare void @pass(ptr byval({arg}) align 4)\n')
+                out = self.cli('lint', '--abi', status=status)
+                if status:
+                    self.assertIn('@pass', out)
+        # Quoting digits makes them ordinary names, independent of the slots.
+        self.dep.write_text('%"0" = type { i64 }\ndeclare i64 @"0"()\n')
+        self.cli('lint', '--abi')
+        self.app.write_text('%"0" = type { i32 }\n')
+        self.assertIn('%"0"', self.cli('lint', '--abi', status=1))
+        self.app.write_text('declare i32 @"0"()\n')
+        self.assertIn('@"0"', self.cli('lint', '--abi', status=1))
+
+    def test_nested_abi_slots(self):
+        # References can precede their definitions. The same slot may
+        # have different numbers on the two sides of a named signature.
+        for name in ('%Record', '%0'):
+            with self.subTest(name=name):
+                self.app.write_text(f'{name} = type {{ %1, i16 }}\n%1 = type {{ i32 }}\n'
+                                    f'declare void @use({name})\n')
+                self.dep.write_text(f'{name} = type {{ %4, i16 }}\n%4 = type {{ i32 }}\n'
+                                    f'declare void @use({name})\n')
+                self.cli('lint', '--abi')
+                self.dep.write_text(f'{name} = type {{ %1, i16 }}\n%1 = type {{ i64 }}\n'
+                                    f'declare void @use({name})\n')
+                self.cli('lint', '--abi', status=1)
+
+        # Expanding every repeated field as a literal would take 2**30 leaves.
+        def graph(start):
+            return (''.join(f'%{i} = type {{ %{i+1}, %{i+1} }}\n'
+                            for i in range(start, start + 30))
+                    + f'%{start+30} = type {{ i32 }}\ndeclare void @use(%{start})\n')
+        self.app.write_text(graph(0))
+        self.dep.write_text(graph(10))
+        self.cli('lint', '--abi')
+
     def test_layout_index_growth_and_promotion(self):
         # Cache an offset after an opaque type, then promote it and grow both
         # the type buffer and the name table. Match aliases, not just names.
