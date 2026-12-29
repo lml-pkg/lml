@@ -190,6 +190,7 @@ declare hidden i32 @cli_shared(ptr, i1)
 @m_bad_elf = private unnamed_addr constant [62 x i8] c"lml: incomplete ELF report or invalid executable entry point\0A\00", align 1
 @m_old_kept = private unnamed_addr constant [44 x i8] c"lml: could not remove previous executable: \00", align 1
 @s_link_stamp = private unnamed_addr constant [12 x i8] c".link.stamp\00", align 1
+@s_short_leaf = private unnamed_addr constant [6 x i8] c".lml-\00", align 1
 @s_stamp_hdr = private unnamed_addr constant [13 x i8] c"lml-link-v2\0A\00", align 1
 @s_st_bcs = private unnamed_addr constant [6 x i8] c"bcs:\0A\00", align 1
 @s_st_libs = private unnamed_addr constant [7 x i8] c"libs:\0A\00", align 1
@@ -2331,9 +2332,36 @@ define internal i32 @confined_sibling(ptr %path, ptr %suffix, ptr %out, i1 %fres
 entry:
   %dir = alloca [1024 x i8], align 1
   %leaf = alloca [1088 x i8], align 1
+  %digest = alloca %struct.LmlByteBuf, align 8
   call void @cli_path_dirname(ptr %path, ptr %dir, i32 1024)
   call void @cli_path_basename(ptr %path, ptr %leaf, i32 1088)
   %n = call i32 @lml_str_append(ptr %leaf, i32 1088, ptr %suffix)
+  ; Reserve room below the 255-byte component limit for the linker's own
+  ; temporary suffix. Only shorten generated names, never the destination.
+  %long = icmp ugt i32 %n, 224
+  br i1 %long, label %check_previous, label %validate
+check_previous:
+  ; Windows startup looks up the previous executable by its exact name.
+  %prev = call i32 @lml_str_eq(ptr %suffix, ptr @s_previous_image)
+  %fixed = icmp ne i32 %prev, 0
+  br i1 %fixed, label %validate, label %compact
+compact:
+  %hash = call i64 @cli_hash64(ptr %leaf, i32 %n)
+  call void @lml_buf_init(ptr %digest)
+  %hex = call i32 @lml_buf_push_u64_hex16(ptr %digest, i64 %hash)
+  %written = icmp ne i32 %hex, 0
+  br i1 %written, label %short_name, label %fail
+fail:
+  call void @lml_buf_free(ptr %digest)
+  ret i32 0
+short_name:
+  %digits = load ptr, ptr %digest, align 8
+  call i32 @lml_str_copy(ptr %leaf, i32 1088, ptr @s_short_leaf)
+  call i32 @lml_str_append(ptr %leaf, i32 1088, ptr %digits)
+  call i32 @lml_str_append(ptr %leaf, i32 1088, ptr %suffix)
+  call void @lml_buf_free(ptr %digest)
+  br label %validate
+validate:
   %ok = call i32 @confined_file(ptr %dir, ptr %leaf, ptr %out, i32 1024)
   %valid = icmp ne i32 %ok, 0
   %check = and i1 %valid, %fresh

@@ -28,6 +28,8 @@ Both `lml build` and `lml test` verify staged binaries before installation or ex
 
 Generated directories, objects, resources, runners, output paths (including `--out`), and stamp files must remain inside the project. Use relative output paths. Compilation publishes objects by renaming per-job temporary files. Object keys include source and profile content hashes, code generation settings, Clang version, native CPU expansion when requested, and macOS `SDKROOT`. A link cache hit also requires a matching output digest. The 64-bit hashes detect stale data and do not authenticate artifacts. Windows resources are compiled afresh so changes to included icons and headers take effect.
 
+The driver normally writes `<output>.link.stamp` beside the executable. Long generated names use a compact `.lml-<hash>` prefix to leave space for staging suffixes within the filesystem component limit. The executable keeps its requested name, and the stamp records the full output path. Windows self-rebuilds still require room for the fixed `.lml-previous` suffix.
+
 ## LLVM 23+ Compatibility Rules (`lml lint`)
 
 `lml` targets **LLVM/Clang 23+** exclusively (no LLVM 18 backward compatibility). `lml lint` enforces:

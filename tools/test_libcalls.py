@@ -91,6 +91,22 @@ entry:
         (self.path / 'lml.json').write_text(json.dumps(manifest))
         return host, exe
 
+    def test_full_length_output_names(self):
+        # Neither the driver's own suffixes nor the linker's private suffix
+        # should limit the final file name. Keep the two link stamps distinct.
+        run(LML, 'init', 'long-output', cwd=self.path)
+        root = self.path / 'long-output'
+        suffix = '.exe' if os.name == 'nt' else ''
+        names = ['x' * (254 - len(suffix)) + last + suffix for last in 'ab']
+        for name in names:
+            run(LML, 'build', '-o', 'bin/' + name, cwd=root)
+            self.assertTrue((root / 'bin' / name).is_file())
+        for name in names:
+            log = run(LML, 'build', '-o', 'bin/' + name, cwd=root)
+            self.assertIn('up-to-date', log)
+        self.assertEqual(len(list((root / 'bin').glob('*.link.stamp'))), 2)
+        self.assertEqual(len(list((root / 'bin').iterdir())), 4)
+
     def test_timestamp_order_across_epoch(self):
         # Distinguish a missing timestamp from Unix epoch, and keep signed
         # seconds ordered even when the object crosses the epoch boundary.
