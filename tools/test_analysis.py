@@ -36,6 +36,20 @@ class Analysis(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stdout)
         return result.stdout
 
+    def test_lint_suggests_native_binary32(self):
+        cases = {'0.1': 'f0x3DCCCCCD', '-0.1': 'f0xBDCCCCCD',
+                 '1.4e-45': 'f0x00000001', '0x3FB999999999999A': 'f0x3DCCCCCD',
+                 '1.000000059604644775390625': 'f0x3F800000',
+                 '1.000000059604644775390626': 'f0x3F800001'}
+        for literal, expected in cases.items():
+            with self.subTest(literal=literal):
+                code = 'define float @f() nounwind { ret float ' + literal + ' }\n'
+                self.app.write_text(code)
+                out = self.cli('lint', 'app.ll', status=1)
+                self.assertIn(f'{literal} -> use {expected}\n', out)
+                self.app.write_text(code.replace(literal, expected))
+                self.cli('lint', 'app.ll')
+
     @unittest.skipUnless(os.name == 'posix', 'POSIX signal handling')
     def test_decls_closed_pipe(self):
         # Close the only reader before launch, with the default SIGPIPE disposition.

@@ -14,7 +14,6 @@ declare i32 @lml_buf_push_u8(ptr, i8)
 declare i32 @lml_buf_push_bytes(ptr, ptr, i32)
 declare i32 @lml_buf_push_cstr(ptr, ptr)
 declare i32 @lml_buf_push_u32_dec(ptr, i32)
-declare i32 @lml_buf_push_u64_hex16(ptr, i64)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
 
@@ -85,7 +84,8 @@ declare i32 @cli_dir_exists(ptr)
 
 @m_err_alloca = private unnamed_addr constant [43 x i8] c": error: alloca outside entry basic block\0A\00", align 1
 @m_err_float1 = private unnamed_addr constant [46 x i8] c": error: non-exact float literal (LLVM 23+): \00", align 1
-@m_err_float2 = private unnamed_addr constant [11 x i8] c" -> use 0x\00", align 1
+@m_err_float2 = private unnamed_addr constant [12 x i8] c" -> use f0x\00", align 1
+@hex_digits = private unnamed_addr constant [16 x i8] c"0123456789ABCDEF", align 1
 @m_err_float_oor = private unnamed_addr constant [38 x i8] c": error: out-of-range float literal: \00", align 1
 @m_err_dec_bad = private unnamed_addr constant [49 x i8] c": error: invalid LLVM 23 decimal float literal: \00", align 1
 @m_err_hex1 = private unnamed_addr constant [45 x i8] c": error: invalid hex float literal for f32: \00", align 1
@@ -858,7 +858,6 @@ define internal i32 @lint_check_float_tok(ptr %filename, i32 %line_no, ptr captu
 entry:
   %dval = alloca i32, align 8
   %tok = alloca [128 x i8], align 1
-  %hex_buf = alloca %struct.LmlByteBuf, align 8
   %ok1 = icmp sgt i32 %tlen, 0
   br i1 %ok1, label %inspect, label %ret0
 inspect:
@@ -1013,9 +1012,10 @@ chk_hex_fin:
   %bad_h = icmp ne i64 %hval, %hfix_i
   br i1 %bad_h, label %hex_range, label %ret0
 hex_range:
-  %abs = and i64 %hfix_i, 9223372036854775807
-  %under = icmp eq i64 %abs, 0
-  %over = icmp eq i64 %abs, 9218868437227405312
+  %hex_bits = bitcast float %hf_r to i32
+  %abs = and i32 %hex_bits, 2147483647
+  %under = icmp eq i32 %abs, 0
+  %over = icmp eq i32 %abs, 2139095040
   %outside = or i1 %under, %over
   br i1 %outside, label %range, label %suggest
 bad_special:
@@ -1036,12 +1036,9 @@ range:
   ret i32 1
 inexact:
   %bits = load i32, ptr %dval, align 4
-  %rounded = bitcast i32 %bits to float
-  %ext = fpext float %rounded to double
-  %dfix = bitcast double %ext to i64
   br label %suggest
 suggest:
-  %fix = phi i64 [ %dfix, %inexact ], [ %hfix_i, %hex_range ]
+  %fix = phi i32 [ %bits, %inexact ], [ %hex_bits, %hex_range ]
   %msg = phi ptr [ @m_err_float1, %inexact ], [ @m_err_hex1, %hex_range ]
   %silent = icmp ne i32 %quiet, 0
   br i1 %silent, label %ret1, label %print
@@ -1054,17 +1051,25 @@ print:
   %z = getelementptr i8, ptr %tok, i64 %n
   store i8 0, ptr %z, align 1
   call void @cli_err(ptr %tok)
-  call void @lml_buf_init(ptr %hex_buf)
-  %w = call i32 @lml_buf_push_u64_hex16(ptr %hex_buf, i64 %fix)
-  %wrote = icmp ne i32 %w, 0
-  br i1 %wrote, label %hex, label %free
+  ; Reuse the token buffer for exactly eight digits, including leading zeros.
+  %end = getelementptr i8, ptr %tok, i64 8
+  store i8 0, ptr %end, align 1
+  br label %hex
 hex:
+  %pos = phi i32 [ 8, %print ], [ %prev, %hex ]
+  %rest = phi i32 [ %fix, %print ], [ %shifted, %hex ]
+  %prev = sub i32 %pos, 1
+  %index = and i32 %rest, 15
+  %src = getelementptr i8, ptr @hex_digits, i32 %index
+  %digit = load i8, ptr %src, align 1
+  %dst = getelementptr i8, ptr %tok, i32 %prev
+  store i8 %digit, ptr %dst, align 1
+  %shifted = lshr i32 %rest, 4
+  %last = icmp eq i32 %prev, 0
+  br i1 %last, label %emit, label %hex
+emit:
   call void @cli_err(ptr @m_err_float2)
-  %str = load ptr, ptr %hex_buf, align 8
-  call void @cli_err(ptr %str)
-  br label %free
-free:
-  call void @lml_buf_free(ptr %hex_buf)
+  call void @cli_err(ptr %tok)
   call void @cli_err(ptr @m_nl)
   br label %ret1
 ret1:
