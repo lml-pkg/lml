@@ -12,6 +12,10 @@
   - Write `float` constants using exact dyadic decimals, LLVM 23 `f0x<8 hex>`, exact C99 hex floats (`0x...p...`), or LLVM 23 signed specials (`+inf`/`-inf`/`+qnan`/`-qnan`/`+nan(0x...)`/`+snan(0x...)`).
 - Portable `.ll` modules must omit hardcoded `target datalayout` and `target triple` headers so `lml` can cross-compile across all 5 supported targets (`windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`).
 
+## Intentional Design Invariants (Do Not Revert Without Approval)
+
+- **`cli/os_macos.ll` `cli_dir_is_case_insensitive` fail-closed `0`**: when `pathconf(dir, _PC_CASE_SENSITIVE)` returns `-1` (error/unsupported), returning `0` (treat as case-sensitive) is an intentional fail-closed invariant matching Windows `os_win.ll` and `manifest_lock.ll` `@same_package_path` so distinct paths on unknown or network filesystems are never conflated.
+
 ## Verification Checklist
 
 Before finishing any IR or CLI change, put LLVM 23 (`~/.local/llvm-23/bin` on Linux, Homebrew `llvm` on macOS, or `C:\llvm-23\bin` on Windows) first on `PATH` and run:
