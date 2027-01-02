@@ -14,11 +14,11 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout lml
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # LLVM 23.1.8 has no official Windows x64 host archive.
       - name: Cache LLVM 23.1.7 (Windows x64)
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:\llvm-23
           key: llvm-23.1.7-win-x64
@@ -29,10 +29,16 @@ jobs:
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
           if (-not (Test-Path "C:\llvm-23\bin\clang.exe")) {
-            New-Item -ItemType Directory -Force -Path "C:\llvm-23" | Out-Null
             $archive = Join-Path $env:RUNNER_TEMP "llvm-23.1.7-win-x64.tar.xz"
             curl.exe -fsSL --retry 5 --retry-all-errors -o $archive "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz"
             if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM 23.1.7" }
+            $expectedSha256 = "3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0"
+            $actualSha256 = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha256 -ne $expectedSha256) {
+              Remove-Item -Force -ErrorAction SilentlyContinue $archive
+              throw "SHA-256 mismatch for LLVM 23.1.7 archive: expected $expectedSha256, got $actualSha256"
+            }
+            New-Item -ItemType Directory -Force -Path "C:\llvm-23" | Out-Null
             tar.exe -xf $archive --strip-components=1 -C "C:\llvm-23"
             if ($LASTEXITCODE -ne 0) { throw "Failed to extract LLVM 23.1.7" }
             Remove-Item -Force $archive
@@ -179,10 +185,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout lml
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache LLVM 23.1.8 (Linux x64)
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/llvm-23
           key: llvm-23.1.8-linux-x64
@@ -191,10 +197,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -x "$HOME/.local/llvm-23/bin/clang" ]; then
-            mkdir -p "$HOME/.local/llvm-23"
             ARCHIVE="$RUNNER_TEMP/llvm-23.1.8-linux-x64.tar.xz"
+            trap 'rm -f "$ARCHIVE"' EXIT
             curl -fsSL --retry 5 --retry-all-errors -o "$ARCHIVE" \
               "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-X64.tar.xz"
+            echo "086f7f95f2273575072ad9adaabb5336eaa81ea3a9636543c08ef956de4e3d9e  $ARCHIVE" | sha256sum -c -
+            mkdir -p "$HOME/.local/llvm-23"
             tar -xJf "$ARCHIVE" --strip-components=1 -C "$HOME/.local/llvm-23"
             rm -f "$ARCHIVE"
           fi
