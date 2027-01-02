@@ -407,7 +407,7 @@ declare void @test_platform_extra(ptr)
 @a_jc_base = private unnamed_addr constant [2 x i8] c"/\00"
 @a_jc_rel = private unnamed_addr constant [12 x i8] c"sub/file.ll\00", align 1
 @a_j_man_tr = private unnamed_addr constant [23 x i8] c"{\22name\22:\22ok\22} trailing\00", align 1
-@a_j_lk_tr = private unnamed_addr constant [24 x i8] c"{\22packages\22:{}} garbage\00", align 1
+@a_j_lk_tr = private unnamed_addr constant [36 x i8] c"{\22version\22:1,\22packages\22:{}} garbage\00", align 1
 @a_j_f = private unnamed_addr constant [14 x i8] c"/invalid.json\00"
 @a_lk_mf = private unnamed_addr constant [10 x i8] c"/lml.json\00"
 @a_lk_lf = private unnamed_addr constant [10 x i8] c"/lml.lock\00"
@@ -416,7 +416,7 @@ declare void @test_platform_extra(ptr)
 @stale_sha = private unnamed_addr constant [41 x i8] c"fedcba9876543210fedcba9876543210fedcba98\00"
 @a_lk_mj = private unnamed_addr constant [88 x i8] c"{\22name\22:\22app\22,\22targets\22:{\22windows\22:{\22dependencies\22:{\22winpkg\22:\22github:org/winpkg#v1\22}}}}\00", align 1
 @a_lk_bad = private unnamed_addr constant [24 x i8] c"{ \22packages\22: { CORRUPT\00", align 1
-@a_lk_ok = private unnamed_addr constant [282 x i8] c"{\22packages\22:{\22winpkg\22:{\22spec\22:\22github:org/winpkg#v1\22,\22commit\22:\220123456789abcdef0123456789abcdef01234567\22,\22url\22:\22https://github.com/org/winpkg.git\22},\22stale\22:{\22spec\22:\22github:org/stale#v1\22,\22commit\22:\22fedcba9876543210fedcba9876543210fedcba98\22,\22url\22:\22https://github.com/org/stale.git\22}}}\00", align 1
+@a_lk_ok = private unnamed_addr constant [294 x i8] c"{\22version\22:1,\22packages\22:{\22winpkg\22:{\22spec\22:\22github:org/winpkg#v1\22,\22commit\22:\220123456789abcdef0123456789abcdef01234567\22,\22url\22:\22https://github.com/org/winpkg.git\22},\22stale\22:{\22spec\22:\22github:org/stale#v1\22,\22commit\22:\22fedcba9876543210fedcba9876543210fedcba98\22,\22url\22:\22https://github.com/org/stale.git\22}}}\00", align 1
 @a_lk_kwin = private unnamed_addr constant [7 x i8] c"winpkg\00", align 1
 @a_lk_kstale = private unnamed_addr constant [6 x i8] c"stale\00", align 1
 
@@ -1728,6 +1728,9 @@ entry:
 @t_lock_read = private unnamed_addr constant [23 x i8] c"cli/lock_read_variants\00"
 @dup_keys = private unnamed_addr constant [88 x i8] c"{\22version\22:1,\22packages\22:{\22core\22:{\22spec\22:\22a\22},\22img\22:{\22spec\22:\22a\22},\22core\22:[{\22spec\22:\22b\22}]}}\00"
 @dup_specs = private unnamed_addr constant [153 x i8] c"{\22version\22:1,\22packages\22:{\22core\22:[{\22spec\22:\22a\22},{\22spec\22:\22b\22},{\22spec\22:\22c\22},{\22spec\22:\22d\22},{\22spec\22:\22e\22},{\22spec\22:\22f\22},{\22spec\22:\22g\22},{\22spec\22:\22h\22},{\22spec\22:\22a\22}]}}\00"
+@empty_lock = private unnamed_addr constant [3 x i8] c"{}\00"
+@ver_only_lock = private unnamed_addr constant [14 x i8] c"{\22version\22:1}\00"
+@pkgs_only_lock = private unnamed_addr constant [16 x i8] c"{\22packages\22:{}}\00"
 
 ; A rejected load must discard both its temporary index and partial entries.
 define internal i32 @reject_lock(ptr %path, ptr %json) nounwind {
@@ -1756,10 +1759,13 @@ entry:
 define internal void @test_lock_reader(ptr %path) nounwind {
 entry:
   %lock = alloca %struct.LmlLockFile, align 8
-  ; Reject a repeated key even with disjoint specs, and a repeated spec
-  ; after growing past eight entries. Different packages may share specs.
+  ; Reject a repeated key even with disjoint specs, a repeated spec after
+  ; growing past eight entries, and missing version/packages fields.
   %keys = call i32 @reject_lock(ptr %path, ptr @dup_keys)
   %specs = call i32 @reject_lock(ptr %path, ptr @dup_specs)
+  %miss_both = call i32 @reject_lock(ptr %path, ptr @empty_lock)
+  %miss_pkgs = call i32 @reject_lock(ptr %path, ptr @ver_only_lock)
+  %miss_ver = call i32 @reject_lock(ptr %path, ptr @pkgs_only_lock)
   %size = call i32 @lml_str_len(ptr @lock_variants)
   %written = call i32 @cli_write_file(ptr %path, ptr @lock_variants, i32 %size)
   %loaded = call i32 @cli_lock_load(ptr %path, ptr %lock)
@@ -1775,10 +1781,13 @@ done:
   %active = phi i32 [ 0, %entry ], [ %first, %check ]
   call void @cli_lock_free(ptr %lock)
   %dups = and i32 %keys, %specs
+  %req0 = and i32 %miss_both, %miss_pkgs
+  %req1 = and i32 %req0, %miss_ver
+  %rejects = and i32 %dups, %req1
   %io = and i32 %written, %loaded
   %order = and i32 %same, %active
   %valid = and i32 %io, %order
-  %ok = and i32 %valid, %dups
+  %ok = and i32 %valid, %rejects
   call void @lml_test_record(ptr @t_lock_read, i32 %ok)
   ret void
 }
@@ -1831,6 +1840,9 @@ entry:
 @lazy_lib = private unnamed_addr constant [14 x i8] c"-lazy_library\00"
 @lazy_fw = private unnamed_addr constant [16 x i8] c"-lazy_framework\00"
 @hidden_lib = private unnamed_addr constant [13 x i8] c"-load_hidden\00"
+@lto_o2 = private unnamed_addr constant [8 x i8] c"-lto-O2\00"
+@lto_cgo0 = private unnamed_addr constant [10 x i8] c"-lto-CGO0\00"
+@ld64_opt = private unnamed_addr constant [10 x i8] c"-ld64_alt\00"
 @sentinel = private unnamed_addr constant [6 x i8] c"a/b.c\00"
 
 define internal i32 @reject_darwin_option(ptr %option) nounwind {
@@ -1860,8 +1872,14 @@ entry:
   %lib = call i32 @reject_darwin_option(ptr @lazy_lib)
   %fw = call i32 @reject_darwin_option(ptr @lazy_fw)
   %hidden = call i32 @reject_darwin_option(ptr @hidden_lib)
+  %lto1 = call i32 @reject_darwin_option(ptr @lto_o2)
+  %lto2 = call i32 @reject_darwin_option(ptr @lto_cgo0)
+  %ld64 = call i32 @reject_darwin_option(ptr @ld64_opt)
   %lazy = and i32 %lib, %fw
-  %options = and i32 %lazy, %hidden
+  %opt0 = and i32 %lazy, %hidden
+  %opt1 = and i32 %lto1, %lto2
+  %opt2 = and i32 %opt0, %opt1
+  %options = and i32 %opt2, %ld64
   %valid = select i1 %none, i32 %options, i32 0
   call void @lml_test_record(ptr @t_bad_names, i32 %valid)
   ret void
@@ -1898,6 +1916,11 @@ entry:
 @ir_fcmp_vector = private unnamed_addr constant [28 x i8] c"fcmp oeq <4 x float> %a, %b\00"
 @ir_fcmp_invalid = private unnamed_addr constant [27 x i8] c"fcmp invalid float %a, 0.1\00"
 @ir_phi_flags = private unnamed_addr constant [46 x i8] c"phi reassoc nsz float [ %x, %a ], [ 0.1, %b ]\00"
+@ir_ok_nan0 = private unnamed_addr constant [25 x i8] c"fadd float %a, +nan(0x0)\00"
+@ir_bad_snan0 = private unnamed_addr constant [26 x i8] c"fadd float %a, +snan(0x0)\00"
+@ir_bad_nan_ov = private unnamed_addr constant [30 x i8] c"fadd float %a, +nan(0x400000)\00"
+@ir_bad_snan_ov = private unnamed_addr constant [31 x i8] c"fadd float %a, -snan(0x400000)\00"
+@ir_bad_c99_huge = private unnamed_addr constant [36 x i8] c"fadd float %a, 0x1.0p-1000000000000\00"
 
 define internal void @check_float_operands(ptr %ir, i32 %expected) nounwind {
 entry:
@@ -1921,6 +1944,11 @@ entry:
   call void @check_float_operands(ptr @ir_fcmp_vector, i32 0)
   call void @check_float_operands(ptr @ir_fcmp_invalid, i32 0)
   call void @check_float_operands(ptr @ir_phi_flags, i32 1)
+  call void @check_float_operands(ptr @ir_ok_nan0, i32 0)
+  call void @check_float_operands(ptr @ir_bad_snan0, i32 1)
+  call void @check_float_operands(ptr @ir_bad_nan_ov, i32 1)
+  call void @check_float_operands(ptr @ir_bad_snan_ov, i32 1)
+  call void @check_float_operands(ptr @ir_bad_c99_huge, i32 1)
   ret void
 }
 

@@ -116,6 +116,8 @@ class Checker(unittest.TestCase):
     def test_bad_attributes(self):
         with self.assertRaisesRegex(ValueError, 'captures'):
             Index.check_effects('fixture', 'ptr captures(none) %x', '', 'ret ptr %x')
+        with self.assertRaisesRegex(ValueError, 'captures'):
+            Index.check_effects('fixture', 'ptr captures(none) %x', '', '  %c = icmp eq ptr %y, %x')
         with self.assertRaisesRegex(ValueError, 'global access'):
             Index.check_effects('fixture', '', 'memory(none)', 'store i32 1, ptr @global')
 

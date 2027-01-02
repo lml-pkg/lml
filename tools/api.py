@@ -152,7 +152,9 @@ class Index:
             require(not re.search(r'\b(?:store|load|atomicrmw|cmpxchg)\b[^\n]*ptr @', body),
                     f'{where}: global access with memory(none)')
         for arg in re.findall(r'captures\(none\)\s+(%[\w.-]+)', args):
-            direct = rf'(?:ret ptr |store ptr |ptrtoint ptr |icmp (?:eq|ne) ptr ){re.escape(arg)}(?![\w.-])'
+            esc = re.escape(arg)
+            direct = (rf'(?:ret ptr |store ptr |ptrtoint ptr |'
+                      rf'icmp (?:eq|ne) ptr (?:[^,\n]+,\s*)?){esc}(?![\w.-])')
             require(not re.search(direct, body), f'{where}: check captures(none) on {arg}')
 
     def snapshot(self):

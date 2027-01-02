@@ -409,13 +409,9 @@ join:
   switch i32 %kind, label %fail [
     i32 1, label %on_file
     i32 2, label %on_dir
-    i32 3, label %on_link
+    i32 3, label %done
     i32 4, label %done
   ]
-on_link:
-  %reg = call i32 @cli_file_exists(ptr %child)
-  %regular = icmp ne i32 %reg, 0
-  br i1 %regular, label %on_file, label %done
 on_dir:
   %do_rec = icmp ne i32 %recursive, 0
   %skd = call i32 @cli_should_skip_dir(ptr %np)

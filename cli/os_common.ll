@@ -807,7 +807,6 @@ entry:
 @oc_dylib = private unnamed_addr constant [7 x i8] c".dylib\00"
 @oc_slash = private unnamed_addr constant [2 x i8] c"/\00"
 @oc_colon = private unnamed_addr constant [2 x i8] c":\00"
-@oc_lazy = private unnamed_addr constant [8 x i8] c"-lazy-l\00"
 @oc_dlls1 = private unnamed_addr constant [11 x i8] c"user32.dll\00"
 @oc_dlls2 = private unnamed_addr constant [13 x i8] c"advapi32.dll\00"
 @oc_dlls3 = private unnamed_addr constant [12 x i8] c"shell32.dll\00"
@@ -880,21 +879,38 @@ entry:
 @oc_err_crt = private unnamed_addr constant [55 x i8] c"lml: ERROR: binary imports forbidden CRT/libc! Found: \00", align 1
 @oc_err_crt_parse = private unnamed_addr constant [58 x i8] c"lml: ERROR: zero-CRT verifier produced unexpected output\0A\00", align 1
 
-@oc_darwin0 = private unnamed_addr constant [14 x i8] c"-lazy_library\00"
-@oc_darwin1 = private unnamed_addr constant [16 x i8] c"-lazy_framework\00"
-@oc_darwin2 = private unnamed_addr constant [13 x i8] c"-load_hidden\00"
-@oc_darwin3 = private unnamed_addr constant [13 x i8] c"-lto_library\00"
-@oc_darwin4 = private unnamed_addr constant [12 x i8] c"-ld_classic\00"
-@oc_darwin5 = private unnamed_addr constant [8 x i8] c"-ld_new\00"
+@oc_darwin0 = private unnamed_addr constant [8 x i8] c"-lazy-l\00"
+@oc_darwin1 = private unnamed_addr constant [7 x i8] c"-lazy_\00"
+@oc_darwin2 = private unnamed_addr constant [7 x i8] c"-load_\00"
+@oc_darwin3 = private unnamed_addr constant [6 x i8] c"-lto_\00"
+@oc_darwin4 = private unnamed_addr constant [6 x i8] c"-lto-\00"
+@oc_darwin5 = private unnamed_addr constant [5 x i8] c"-ld_\00"
 @oc_darwin6 = private unnamed_addr constant [6 x i8] c"-ld64\00"
-@oc_darwin7 = private unnamed_addr constant [15 x i8] c"-linker_option\00"
-@oc_darwin8 = private unnamed_addr constant [9 x i8] c"-lto-CGO\00"
-@oc_darwin9 = private unnamed_addr constant [7 x i8] c"-lto-O\00"
-@oc_darwin = private constant [11 x ptr] [
-  ptr @oc_darwin0, ptr @oc_darwin1, ptr @oc_darwin2, ptr @oc_darwin3, ptr @oc_darwin4,
-  ptr @oc_darwin5, ptr @oc_darwin6, ptr @oc_darwin7, ptr @oc_darwin8, ptr @oc_darwin9,
+@oc_darwin7 = private unnamed_addr constant [9 x i8] c"-linker_\00"
+@oc_darwin_pfx = private constant [9 x ptr] [
+  ptr @oc_darwin0, ptr @oc_darwin1, ptr @oc_darwin2, ptr @oc_darwin3,
+  ptr @oc_darwin4, ptr @oc_darwin5, ptr @oc_darwin6, ptr @oc_darwin7,
   ptr null
 ]
+
+define internal i1 @oc_starts_with_any(ptr %s, ptr %table) nounwind memory(read) {
+entry:
+  br label %loop
+loop:
+  %p = phi ptr [ %table, %entry ], [ %next, %check ]
+  %v = load ptr, ptr %p
+  %end = icmp eq ptr %v, null
+  br i1 %end, label %no, label %check
+check:
+  %sw = call i32 @lml_str_starts_with(ptr %s, ptr %v)
+  %match = icmp ne i32 %sw, 0
+  %next = getelementptr ptr, ptr %p, i64 1
+  br i1 %match, label %yes, label %loop
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
 
 define internal i1 @oc_member(ptr %s, ptr %table) nounwind memory(read) {
 entry:
@@ -1323,10 +1339,7 @@ chk_fw_nm:
 chk_m_l:
   %vml = call i32 @oc_is_valid_dash_l(ptr %s)
   %lib = icmp ne i32 %vml, 0
-  %collision = call i1 @oc_member(ptr %s, ptr @oc_darwin)
-  %lazy = call i32 @lml_str_starts_with(ptr %s, ptr @oc_lazy)
-  %lazy_opt = icmp ne i32 %lazy, 0
-  %option = or i1 %collision, %lazy_opt
+  %option = call i1 @oc_starts_with_any(ptr %s, ptr @oc_darwin_pfx)
   %bml = select i1 %option, i1 false, i1 %lib
   %im1 = add i32 %i, 1
   br i1 %bml, label %step_ok, label %bad

@@ -8,10 +8,29 @@ import subprocess as sp
 import tempfile
 
 
+def cli_hash64(data: bytes) -> int:
+    h = 0xcbf29ce484222325
+    mask = 0xffffffffffffffff
+    for b in data:
+        h = ((h ^ b) * 0x100000001b3) & mask
+    h = ((h ^ (h >> 30)) * 0xbf58476d1ce4e5b9) & mask
+    h = ((h ^ (h >> 27)) * 0x94d049bb133111eb) & mask
+    return (h ^ (h >> 31)) & mask
+
+
+def stamp_path(exe: Path) -> Path:
+    suffix = '.link.stamp'
+    leaf = exe.name + suffix
+    raw = leaf.encode()
+    if len(raw) > 224:
+        leaf = f'.lml-{cli_hash64(raw):016X}{suffix}'
+    return exe.with_name(leaf)
+
+
 def inputs(exe):
     # Only consume the ordered objects of this link. A cache glob would also
     # pick up unrelated tests, dependencies, architectures and older builds.
-    data = exe.with_name(exe.name + '.link.stamp').read_bytes()
+    data = stamp_path(exe).read_bytes()
     header, _, rest = data[16:].partition(b'bcs:\n')
     objects, _, digest = rest.partition(b'libs:\n')
     fields = header.split(b'\0')

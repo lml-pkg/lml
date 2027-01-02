@@ -2838,7 +2838,11 @@ chk_eof:
   call void @lml_json_skip_ws(ptr %jc)
   %eof_pk = call i32 @lml_json_peek_byte(ptr %jc)
   %at_eof = icmp slt i32 %eof_pk, 0
-  br i1 %at_eof, label %ret_ok, label %fail_free
+  %got_v = load i1, ptr %had_version
+  %got_p = load i1, ptr %had_packages
+  %has_req = and i1 %got_v, %got_p
+  %all_ok = and i1 %at_eof, %has_req
+  br i1 %all_ok, label %ret_ok, label %fail_free
 ret_ok:
   call void @lml_buf_free(ptr %buf)
   ret i32 1
@@ -4470,6 +4474,13 @@ unsupported:
   call void @cli_err(ptr %manifest)
   call void @cli_err(ptr @e_bad_plat2)
   call void @cli_err(ptr %target_os)
+  %has_ta = icmp ne ptr %target_arch, null
+  br i1 %has_ta, label %unsupported_arch, label %unsupported_nl
+unsupported_arch:
+  call void @cli_err(ptr @s_dash)
+  call void @cli_err(ptr %target_arch)
+  br label %unsupported_nl
+unsupported_nl:
   call void @cli_err(ptr @j_nl)
   br label %fail
 init_root:

@@ -133,6 +133,10 @@ class Analysis(unittest.TestCase):
             ('void @f(ptr addrspace(1))', 'void @f(ptr addrspace(2))', 1),
             ('void @f([04 x i032], <02 x i8>)', 'void @f([4 x i32], <2 x i8>)', 0),
             ('void @f([04 x i032])', 'void @f([4 x i64])', 1),
+            ('void @f(ptr writable dead_on_unwind dead_on_return(8) allocptr, i64 allocalign)',
+             'void @f(ptr dead_on_return, i64)', 0),
+            ('avr_intrcc void @f()', 'cc 84 void @f()', 0),
+            ('avr_signalcc void @f()', 'cc 85 void @f()', 0),
         ]:
             with self.subTest(left=left, right=right):
                 self.app.write_text('declare ' + left + '\n')

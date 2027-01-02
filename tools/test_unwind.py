@@ -50,6 +50,13 @@ define void @_start() nounwind alignstack(16) {
                                                     text=True).count(' FDE '), 2)
             sp.run([*command, 'thin'], cwd=root, check=True)
             self.assertNotEqual(sp.run(tool, cwd=root).returncode, 0)
+            long_name = 'a' * 220
+            long_exe = root / 'build' / long_name
+            sp.run([ROOT / 'build/lml', 'build', '--opt', 'O3', '-o', f'build/{long_name}',
+                    '--lto', 'full'], cwd=root, check=True)
+            self.assertFalse(long_exe.with_name(long_name + '.link.stamp').exists())
+            sp.run([sys.executable, ROOT / 'tools/unwind.py', long_exe], cwd=root, check=True)
+            sp.run([root / 'build/unwind' / long_name], check=True, timeout=5)
 
 
 if __name__ == '__main__':

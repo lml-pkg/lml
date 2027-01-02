@@ -226,8 +226,8 @@ expand:
 ; Open the final component itself unless the caller requests target metadata.
 define internal ptr @win_open(ptr %path, i32 %access, i32 %flags) nounwind {
 entry:
-  %wide = alloca [1024 x i16], align 2
-  %n = call i32 @win_path(ptr %path, ptr %wide, i32 1024)
+  %wide = alloca [1056 x i16], align 2
+  %n = call i32 @win_path(ptr %path, ptr %wide, i32 1056)
   %ok = icmp sgt i32 %n, 0
   br i1 %ok, label %open, label %fail
 open:
@@ -776,6 +776,9 @@ rec_call:
   %sub = call i1 @cli_scan_files_ext_depth(ptr %child, ptr %ext_u8, i32 1, ptr %out_slist, i32 %depth1)
   br i1 %sub, label %next, label %abort
 on_file:
+  ; Never follow file reparse points / symlinks
+  br i1 %is_rep, label %next, label %chk_file_ext
+chk_file_ext:
   %ew = call i32 @lml_str_ends_with(ptr %name, ptr %ext_u8)
   %match = icmp ne i32 %ew, 0
   br i1 %match, label %push_f, label %next

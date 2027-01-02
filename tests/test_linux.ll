@@ -20,6 +20,9 @@ declare i32 @cli_write_file_excl(ptr, ptr, i32)
 declare i32 @cli_delete_file(ptr)
 declare i32 @cli_remove_dir_recursive(ptr)
 declare i32 @cli_remove_rel_dir_in_cwd(ptr)
+declare i32 @cli_scan_files_ext_checked(ptr, ptr, i32, ptr)
+declare void @lml_str_list_init(ptr)
+declare void @lml_str_list_free(ptr)
 declare i32 @cli_run_argv_stdout(ptr, ptr, ptr, ptr)
 declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 declare void @lml_test_record(ptr, i32)
@@ -112,6 +115,7 @@ entry:
   call void @test_linux_paths(ptr %dir)
   call void @test_remove_relative(ptr %dir)
   call void @test_remove_symlink_ancestor(ptr %dir)
+  call void @test_scan_skips_file_symlink(ptr %dir)
   call void @test_parallel(ptr @yes, ptr @no, ptr @t_lin_pr)
   call void @test_large_stdout()
   call void @test_launch_status()
@@ -343,5 +347,42 @@ entry:
   %all_i = and i32 %s3, %s2
   %ok = select i1 %all_b, i32 %all_i, i32 0
   call void @lml_test_record(ptr @t_sym_rm, i32 %ok)
+  ret void
+}
+
+@t_scan_sym = private unnamed_addr constant [30 x i8] c"linux/scan_skips_file_symlink\00", align 1
+@scan_dir_s = private unnamed_addr constant [10 x i8] c"/scan_sym\00", align 1
+@scan_real_f = private unnamed_addr constant [18 x i8] c"/scan_sym/real.ll\00", align 1
+@scan_ext_ll = private unnamed_addr constant [4 x i8] c".ll\00", align 1
+@scan_real_rel = private unnamed_addr constant [8 x i8] c"real.ll\00", align 1
+@scan_link_rel = private unnamed_addr constant [9 x i8] c"alias.ll\00", align 1
+@make_file_link_items = private constant [4 x ptr] [ptr @ln, ptr @sym, ptr @scan_real_rel, ptr @scan_link_rel]
+@make_file_link = private constant %struct.LmlStrList { ptr @make_file_link_items, i32 4, i32 4 }
+
+define internal void @test_scan_skips_file_symlink(ptr %dir) nounwind {
+entry:
+  %sdir = alloca [256 x i8], align 1
+  %rfile = alloca [256 x i8], align 1
+  %files = alloca %struct.LmlStrList, align 8
+  %ec = alloca i32, align 4
+  call void @lml_str_list_init(ptr %files)
+  call void @fixture_path(ptr %sdir, ptr %dir, ptr @scan_dir_s)
+  call void @fixture_path(ptr %rfile, ptr %dir, ptr @scan_real_f)
+  %mk = call i32 @cli_mkdir_p(ptr %sdir)
+  %wf = call i32 @cli_write_file_excl(ptr %rfile, ptr @arg1, i32 3)
+  %ln = call i32 @cli_run_argv(ptr @make_file_link, ptr %sdir, ptr null, ptr %ec)
+  %lnc = load i32, ptr %ec, align 4
+  %sc = call i32 @cli_scan_files_ext_checked(ptr %sdir, ptr @scan_ext_ll, i32 1, ptr %files)
+  %lp = getelementptr %struct.LmlStrList, ptr %files, i64 0, i32 1
+  %cnt = load i32, ptr %lp, align 4
+  call void @lml_str_list_free(ptr %files)
+  %c0 = icmp eq i32 %lnc, 0
+  %c1 = icmp eq i32 %cnt, 1
+  %cb = and i1 %c0, %c1
+  %i0 = and i32 %mk, %wf
+  %i1 = and i32 %ln, %sc
+  %ia = and i32 %i0, %i1
+  %ok = select i1 %cb, i32 %ia, i32 0
+  call void @lml_test_record(ptr @t_scan_sym, i32 %ok)
   ret void
 }

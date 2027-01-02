@@ -589,11 +589,11 @@ int_init:
   br label %int_loop
 int_loop:
   %i = phi i32 [ %i0, %int_init ], [ %i1, %int_step ]
-  %idigs = phi i32 [ 0, %int_init ], [ %idigs1, %int_step ]
-  %didx = phi i32 [ 0, %int_init ], [ %didx1, %int_step ]
+  %idigs = phi i64 [ 0, %int_init ], [ %idigs1, %int_step ]
+  %didx = phi i64 [ 0, %int_init ], [ %didx1, %int_step ]
   %snz = phi i32 [ 0, %int_init ], [ %snz_n, %int_step ]
-  %hir = phi i32 [ 0, %int_init ], [ %hir_n, %int_step ]
-  %lor = phi i32 [ 0, %int_init ], [ %lor_n, %int_step ]
+  %hir = phi i64 [ 0, %int_init ], [ %hir_n, %int_step ]
+  %lor = phi i64 [ 0, %int_init ], [ %lor_n, %int_step ]
   %ieof = icmp sge i32 %i, %tlen
   br i1 %ieof, label %ret0, label %int_rd
 int_rd:
@@ -608,33 +608,33 @@ int_step:
   %im8 = icmp sge i32 %in, 8
   %im4 = icmp sge i32 %in, 4
   %im2 = icmp sge i32 %in, 2
-  %imsb0 = select i1 %im2, i32 1, i32 0
-  %imsb1 = select i1 %im4, i32 2, i32 %imsb0
-  %imsb = select i1 %im8, i32 3, i32 %imsb1
+  %imsb0 = select i1 %im2, i64 1, i64 0
+  %imsb1 = select i1 %im4, i64 2, i64 %imsb0
+  %imsb = select i1 %im8, i64 3, i64 %imsb1
   %il1 = and i32 %in, 1
   %il2 = and i32 %in, 2
   %il4 = and i32 %in, 4
   %il1b = icmp ne i32 %il1, 0
   %il2b = icmp ne i32 %il2, 0
   %il4b = icmp ne i32 %il4, 0
-  %ilsb0 = select i1 %il4b, i32 2, i32 3
-  %ilsb1 = select i1 %il2b, i32 1, i32 %ilsb0
-  %ilsb = select i1 %il1b, i32 0, i32 %ilsb1
-  %dsh = shl i32 %didx, 2
-  %base = sub i32 0, %dsh
-  %bhi = add i32 %base, %imsb
-  %blo = add i32 %base, %ilsb
+  %ilsb0 = select i1 %il4b, i64 2, i64 3
+  %ilsb1 = select i1 %il2b, i64 1, i64 %ilsb0
+  %ilsb = select i1 %il1b, i64 0, i64 %ilsb1
+  %dsh = shl i64 %didx, 2
+  %base = sub i64 0, %dsh
+  %bhi = add i64 %base, %imsb
+  %blo = add i64 %base, %ilsb
   %no_nz_yet = icmp eq i32 %snz, 0
   %first_nz = and i1 %inz, %no_nz_yet
-  %hir_n = select i1 %first_nz, i32 %bhi, i32 %hir
-  %lor_n = select i1 %inz, i32 %blo, i32 %lor
+  %hir_n = select i1 %first_nz, i64 %bhi, i64 %hir
+  %lor_n = select i1 %inz, i64 %blo, i64 %lor
   %snz_n = select i1 %inz, i32 1, i32 %snz
-  %idigs1 = add i32 %idigs, 1
-  %didx1 = add i32 %didx, 1
+  %idigs1 = add i64 %idigs, 1
+  %didx1 = add i64 %didx, 1
   %i1 = add i32 %i, 1
   br label %int_loop
 chk_dot:
-  %has_id = icmp sgt i32 %idigs, 0
+  %has_id = icmp sgt i64 %idigs, 0
   %is_dot = icmp eq i8 %ic, 46 ; '.' (required by LLVM 23 C99 hex float)
   %dot_ok = and i1 %has_id, %is_dot
   br i1 %dot_ok, label %frac_init, label %ret0
@@ -643,10 +643,10 @@ frac_init:
   br label %frac_loop
 frac_loop:
   %fi = phi i32 [ %fi0, %frac_init ], [ %fi1, %frac_step ]
-  %fdidx = phi i32 [ %didx, %frac_init ], [ %fdidx1, %frac_step ]
+  %fdidx = phi i64 [ %didx, %frac_init ], [ %fdidx1, %frac_step ]
   %fsnz = phi i32 [ %snz, %frac_init ], [ %fsnz_n, %frac_step ]
-  %fhir = phi i32 [ %hir, %frac_init ], [ %fhir_n, %frac_step ]
-  %flor = phi i32 [ %lor, %frac_init ], [ %flor_n, %frac_step ]
+  %fhir = phi i64 [ %hir, %frac_init ], [ %fhir_n, %frac_step ]
+  %flor = phi i64 [ %lor, %frac_init ], [ %flor_n, %frac_step ]
   %feof = icmp sge i32 %fi, %tlen
   br i1 %feof, label %ret0, label %frac_rd
 frac_rd:
@@ -661,28 +661,28 @@ frac_step:
   %fm8 = icmp sge i32 %fn, 8
   %fm4 = icmp sge i32 %fn, 4
   %fm2 = icmp sge i32 %fn, 2
-  %fmsb0 = select i1 %fm2, i32 1, i32 0
-  %fmsb1 = select i1 %fm4, i32 2, i32 %fmsb0
-  %fmsb = select i1 %fm8, i32 3, i32 %fmsb1
+  %fmsb0 = select i1 %fm2, i64 1, i64 0
+  %fmsb1 = select i1 %fm4, i64 2, i64 %fmsb0
+  %fmsb = select i1 %fm8, i64 3, i64 %fmsb1
   %fl1 = and i32 %fn, 1
   %fl2 = and i32 %fn, 2
   %fl4 = and i32 %fn, 4
   %fl1b = icmp ne i32 %fl1, 0
   %fl2b = icmp ne i32 %fl2, 0
   %fl4b = icmp ne i32 %fl4, 0
-  %flsb0 = select i1 %fl4b, i32 2, i32 3
-  %flsb1 = select i1 %fl2b, i32 1, i32 %flsb0
-  %flsb = select i1 %fl1b, i32 0, i32 %flsb1
-  %fdsh = shl i32 %fdidx, 2
-  %fbase = sub i32 0, %fdsh
-  %fbhi = add i32 %fbase, %fmsb
-  %fblo = add i32 %fbase, %flsb
+  %flsb0 = select i1 %fl4b, i64 2, i64 3
+  %flsb1 = select i1 %fl2b, i64 1, i64 %flsb0
+  %flsb = select i1 %fl1b, i64 0, i64 %flsb1
+  %fdsh = shl i64 %fdidx, 2
+  %fbase = sub i64 0, %fdsh
+  %fbhi = add i64 %fbase, %fmsb
+  %fblo = add i64 %fbase, %flsb
   %fno_nz = icmp eq i32 %fsnz, 0
   %ffirst = and i1 %fnz, %fno_nz
-  %fhir_n = select i1 %ffirst, i32 %fbhi, i32 %fhir
-  %flor_n = select i1 %fnz, i32 %fblo, i32 %flor
+  %fhir_n = select i1 %ffirst, i64 %fbhi, i64 %fhir
+  %flor_n = select i1 %fnz, i64 %fblo, i64 %flor
   %fsnz_n = select i1 %fnz, i32 1, i32 %fsnz
-  %fdidx1 = add i32 %fdidx, 1
+  %fdidx1 = add i64 %fdidx, 1
   %fi1 = add i32 %fi, 1
   br label %frac_loop
 chk_p:
@@ -706,7 +706,7 @@ p_rd_sign:
   br label %eloop
 eloop:
   %ei = phi i32 [ %es, %p_rd_sign ], [ %ei1, %eloop_step ]
-  %ev = phi i32 [ 0, %p_rd_sign ], [ %ev_n, %eloop_step ]
+  %ev = phi i64 [ 0, %p_rd_sign ], [ %ev_n, %eloop_step ]
   %ecnt = phi i32 [ 0, %p_rd_sign ], [ %ecnt1, %eloop_step ]
   %e_end = icmp sge i32 %ei, %tlen
   br i1 %e_end, label %edone, label %erd
@@ -720,11 +720,11 @@ erd:
   br i1 %eis_d, label %eloop_step, label %ret0
 eloop_step:
   %edv = sub i8 %edc, 48
-  %edv32 = zext i8 %edv to i32
-  %ev_ok = icmp slt i32 %ev, 100000
-  %ev10 = mul i32 %ev, 10
-  %ev_add = add i32 %ev10, %edv32
-  %ev_n = select i1 %ev_ok, i32 %ev_add, i32 100000
+  %edv64 = zext i8 %edv to i64
+  %ev_ok = icmp slt i64 %ev, 100000000000
+  %ev10 = mul i64 %ev, 10
+  %ev_add = add i64 %ev10, %edv64
+  %ev_n = select i1 %ev_ok, i64 %ev_add, i64 100000000000
   %ecnt1 = add i32 %ecnt, 1
   %ei1 = add i32 %ei, 1
   br label %eloop
@@ -735,17 +735,17 @@ chk_zero:
   %is_z = icmp eq i32 %fsnz, 0
   br i1 %is_z, label %ret1, label %chk_f32
 chk_f32:
-  %ev_neg = sub i32 0, %ev
-  %pexp = select i1 %eneg, i32 %ev_neg, i32 %ev
-  %idm1 = sub i32 %idigs, 1
-  %ish = shl i32 %idm1, 2
-  %shift = add i32 %ish, %pexp
-  %hi = add i32 %fhir, %shift
-  %lo = add i32 %flor, %shift
-  %span = sub i32 %hi, %lo
-  %ok_hi = icmp sle i32 %hi, 127
-  %ok_lo = icmp sge i32 %lo, -149
-  %ok_sp = icmp sle i32 %span, 23
+  %ev_neg = sub i64 0, %ev
+  %pexp = select i1 %eneg, i64 %ev_neg, i64 %ev
+  %idm1 = sub i64 %idigs, 1
+  %ish = shl i64 %idm1, 2
+  %shift = add i64 %ish, %pexp
+  %hi = add i64 %fhir, %shift
+  %lo = add i64 %flor, %shift
+  %span = sub i64 %hi, %lo
+  %ok_hi = icmp sle i64 %hi, 127
+  %ok_lo = icmp sge i64 %lo, -149
+  %ok_sp = icmp sle i64 %span, 23
   %ok12 = and i1 %ok_hi, %ok_lo
   %ok_all = and i1 %ok12, %ok_sp
   %res = zext i1 %ok_all to i32
@@ -761,8 +761,8 @@ ret0:
 ; Returns:
 ;   0 = not a special float candidate
 ;   1 = valid LLVM 23 special float literal
-;   2 = invalid special float literal (e.g. Inf, NaN, +Inf, +nan, +nan(), +snan(0x))
-define internal i32 @check_special_float(ptr captures(none) %tp, i32 %tlen) nounwind memory(read) {
+;   2 = invalid special float literal (e.g. Inf, NaN, +Inf, +nan, +nan(), +snan(0x), +snan(0x0), >22-bit payload)
+define internal i32 @check_special_float(ptr captures(address_is_null) %tp, i32 %tlen) nounwind memory(read) {
 entry:
   %emp = icmp sle i32 %tlen, 0
   br i1 %emp, label %ret0, label %chk_sign
@@ -804,6 +804,7 @@ pay_scan_s:
   br label %pay_verify
 pay_verify:
   %pstart = phi i32 [ 6, %pay_scan_n ], [ 7, %pay_scan_s ]
+  %is_snan = phi i1 [ false, %pay_scan_n ], [ true, %pay_scan_s ]
   %pend = sub i32 %rlen, 1
   %has_dig = icmp slt i32 %pstart, %pend
   br i1 %has_dig, label %chk_rp, label %ret2
@@ -815,8 +816,9 @@ chk_rp:
   br i1 %is_rp, label %pay_loop, label %ret2
 pay_loop:
   %pi = phi i32 [ %pstart, %chk_rp ], [ %pi1, %pay_step ]
+  %pay = phi i32 [ 0, %chk_rp ], [ %pay_n, %pay_step ]
   %pdone = icmp sge i32 %pi, %pend
-  br i1 %pdone, label %ret1, label %pay_rd
+  br i1 %pdone, label %pay_check, label %pay_rd
 pay_rd:
   %pi64 = zext i32 %pi to i64
   %pip = getelementptr i8, ptr %rest, i64 %pi64
@@ -825,8 +827,17 @@ pay_rd:
   %pbad = icmp slt i32 %pn, 0
   br i1 %pbad, label %ret2, label %pay_step
 pay_step:
+  ; IEEE-754 binary32 NaN payload is 22 bits (0x0..0x3fffff).
+  %will_ov = icmp ugt i32 %pay, 262143
+  %pay_sh = shl i32 %pay, 4
+  %pay_n = or i32 %pay_sh, %pn
   %pi1 = add i32 %pi, 1
-  br label %pay_loop
+  br i1 %will_ov, label %ret2, label %pay_loop
+pay_check:
+  ; Signaling NaN requires a non-zero payload (zero payload encodes infinity).
+  %zero_pay = icmp eq i32 %pay, 0
+  %bad_snan = and i1 %is_snan, %zero_pay
+  br i1 %bad_snan, label %ret2, label %ret1
 
 unsigned_chk:
   %u1 = call i32 @lml_slice_eq_cstr(ptr %tp, i32 %tlen, ptr @kw_inf, i32 1)
@@ -854,7 +865,7 @@ ret0:
 ; Supports LLVM 23: exact decimals, 0x<16 hex> double-encoded, f0x<8 hex>,
 ; exact C99 hex floats [+-]?0x<h>.<h>*p[+-]?<d>, and +inf/-inf/+qnan/-qnan/+nan(0x...)/+snan(0x...).
 ; Returns 1 if an error was found, 0 if valid or not a float literal.
-define internal i32 @lint_check_float_tok(ptr %filename, i32 %line_no, ptr captures(none) %tp, i32 %tlen, i32 %quiet) nounwind {
+define internal i32 @lint_check_float_tok(ptr %filename, i32 %line_no, ptr captures(address_is_null) %tp, i32 %tlen, i32 %quiet) nounwind {
 entry:
   %dval = alloca i32, align 8
   %tok = alloca [128 x i8], align 1
@@ -3585,7 +3596,8 @@ cleanup:
 ; Optional project-wide passes. Use the same lexer and declaration merger as decls.
 @abi_ok = private unnamed_addr constant [29 x i8] c"lml lint: ABI checks passed\0A\00", align 1
 @dups_ok = private unnamed_addr constant [35 x i8] c"lml lint: duplicate scan complete\0A\00", align 1
-@abi_ignore = private unnamed_addr constant [90 x i8] c"ccc\00nocapture\00noalias\00noundef\00nonnull\00readonly\00readnone\00writeonly\00returned\00nofree\00immarg\00\00", align 1
+@abi_ignore = private unnamed_addr constant [149 x i8] c"ccc\00nocapture\00noalias\00noundef\00nonnull\00readonly\00readnone\00writeonly\00returned\00nofree\00immarg\00writable\00dead_on_unwind\00dead_on_return\00allocalign\00allocptr\00\00", align 1
+@abi_dead_on_return = private unnamed_addr constant [15 x i8] c"dead_on_return\00", align 1
 @abi_param = private unnamed_addr constant [78 x i8] c"captures\00dereferenceable\00dereferenceable_or_null\00range\00initializes\00nofpclass\00\00", align 1
 @abi_zero = private unnamed_addr constant [2 x i8] c"0\00", align 1
 @abi_padded_int = private unnamed_addr constant [3 x i8] c"i0\00", align 1
@@ -3594,7 +3606,7 @@ cleanup:
 @abi_flags = private unnamed_addr constant [66 x i8] c"signext\00zeroext\00inreg\00nest\00swiftself\00swifterror\00swiftasync\00noext\00\00", align 1
 ; LLVM 23 canonical spelling by numeric calling convention. Empty entries
 ; stay numeric; only ccN / cc N requires walking the table.
-@abi_conventions = private unnamed_addr constant [1093 x i8] c"ccc\00\00\00\00\00\00\00\00fastcc\00coldcc\00ghccc\00\00\00anyregcc\00preserve_mostcc\00preserve_allcc\00swiftcc\00cxx_fast_tlscc\00tailcc\00cfguard_checkcc\00swifttailcc\00preserve_nonecc\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00x86_stdcallcc\00x86_fastcallcc\00arm_apcscc\00arm_aapcscc\00arm_aapcs_vfpcc\00msp430_intrcc\00x86_thiscallcc\00ptx_kernel\00ptx_device\00\00\00spir_func\00spir_kernel\00intel_ocl_bicc\00x86_64_sysvcc\00win64cc\00x86_vectorcallcc\00hhvmcc\00hhvm_ccc\00x86_intrcc\00avr_intrcc \00avr_signalcc \00\00amdgpu_vs\00amdgpu_gs\00amdgpu_ps\00amdgpu_cs\00amdgpu_kernel\00x86_regcallcc\00amdgpu_hs\00\00amdgpu_ls\00amdgpu_es\00aarch64_vector_pcs\00aarch64_sve_vector_pcs\00\00amdgpu_gfx\00\00aarch64_sme_preservemost_from_x0\00aarch64_sme_preservemost_from_x2\00amdgpu_cs_chain\00amdgpu_cs_chain_preserve\00m68k_rtdcc\00graalcc\00\00\00riscv_vector_cc\00aarch64_sme_preservemost_from_x1\00riscv_vls_cc(32)\00riscv_vls_cc(64)\00riscv_vls_cc(128)\00riscv_vls_cc(256)\00riscv_vls_cc(512)\00riscv_vls_cc(1024)\00riscv_vls_cc(2048)\00riscv_vls_cc(4096)\00riscv_vls_cc(8192)\00riscv_vls_cc(16384)\00riscv_vls_cc(32768)\00riscv_vls_cc(65536)\00amdgpu_gfx_whole_wave\00cheriot_compartmentcallcc\00cheriot_compartmentcalleecc\00cheriot_librarycallcc\00", align 1
+@abi_conventions = private unnamed_addr constant [1091 x i8] c"ccc\00\00\00\00\00\00\00\00fastcc\00coldcc\00ghccc\00\00\00anyregcc\00preserve_mostcc\00preserve_allcc\00swiftcc\00cxx_fast_tlscc\00tailcc\00cfguard_checkcc\00swifttailcc\00preserve_nonecc\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00x86_stdcallcc\00x86_fastcallcc\00arm_apcscc\00arm_aapcscc\00arm_aapcs_vfpcc\00msp430_intrcc\00x86_thiscallcc\00ptx_kernel\00ptx_device\00\00\00spir_func\00spir_kernel\00intel_ocl_bicc\00x86_64_sysvcc\00win64cc\00x86_vectorcallcc\00hhvmcc\00hhvm_ccc\00x86_intrcc\00avr_intrcc\00avr_signalcc\00\00amdgpu_vs\00amdgpu_gs\00amdgpu_ps\00amdgpu_cs\00amdgpu_kernel\00x86_regcallcc\00amdgpu_hs\00\00amdgpu_ls\00amdgpu_es\00aarch64_vector_pcs\00aarch64_sve_vector_pcs\00\00amdgpu_gfx\00\00aarch64_sme_preservemost_from_x0\00aarch64_sme_preservemost_from_x2\00amdgpu_cs_chain\00amdgpu_cs_chain_preserve\00m68k_rtdcc\00graalcc\00\00\00riscv_vector_cc\00aarch64_sme_preservemost_from_x1\00riscv_vls_cc(32)\00riscv_vls_cc(64)\00riscv_vls_cc(128)\00riscv_vls_cc(256)\00riscv_vls_cc(512)\00riscv_vls_cc(1024)\00riscv_vls_cc(2048)\00riscv_vls_cc(4096)\00riscv_vls_cc(8192)\00riscv_vls_cc(16384)\00riscv_vls_cc(32768)\00riscv_vls_cc(65536)\00amdgpu_gfx_whole_wave\00cheriot_compartmentcallcc\00cheriot_compartmentcalleecc\00cheriot_librarycallcc\00", align 1
 @dup_msg = private unnamed_addr constant [19 x i8] c": duplicate body: \00", align 1
 @shared_name = private unnamed_addr constant [14 x i8] c"lml.shared.ll\00", align 1
 @shared_begin = private unnamed_addr constant [19 x i8] c"; lml:begin shared\00", align 1
@@ -4105,7 +4117,21 @@ classify:
   br i1 %word, label %attr, label %plain
 attr:
   %ignored = call i1 @tok_in(%Tok %t, ptr @abi_ignore)
-  br i1 %ignored, label %advance, label %check_arg
+  br i1 %ignored, label %attr_ignored, label %check_arg
+attr_ignored:
+  %is_dor = call i1 @tok_eq(%Tok %t, ptr @abi_dead_on_return)
+  br i1 %is_dor, label %dor_peek, label %attr_done
+dor_peek:
+  %dor_next = call %Tok @next(%Tok %t, ptr %limit)
+  %dor_k = extractvalue %Tok %dor_next, 3
+  %dor_paren = icmp eq i8 %dor_k, 40
+  br i1 %dor_paren, label %dor_group, label %attr_done
+dor_group:
+  %dor_end = call %Tok @group_end(%Tok %dor_next, ptr %limit)
+  br label %attr_done
+attr_done:
+  %attr_prev = phi %Tok [ %t, %attr_ignored ], [ %t, %dor_peek ], [ %dor_end, %dor_group ]
+  br label %advance
 check_arg:
   %group = call i1 @tok_in(%Tok %t, ptr @abi_param)
   %align = call i1 @tok_eq(%Tok %t, ptr @kw_align)
@@ -4147,9 +4173,9 @@ copy:
   %wrote = icmp ugt i8 %tag, 1
   br i1 %wrote, label %advance, label %fail
 advance:
-  %prev = phi %Tok [ %t, %attr ], [ %consumed, %copy ], [ %last, %argument ], [ %t, %flag ], [ %digits, %map_cc ]
-  %mask = phi i32 [ %flags, %attr ], [ %flags, %copy ], [ %flags, %argument ], [ %set, %flag ], [ %flags, %map_cc ]
-  %al = phi %Tok [ %alignment, %attr ], [ %alignment, %copy ], [ %pending, %argument ], [ %alignment, %flag ], [ %alignment, %map_cc ]
+  %prev = phi %Tok [ %attr_prev, %attr_done ], [ %consumed, %copy ], [ %last, %argument ], [ %t, %flag ], [ %digits, %map_cc ]
+  %mask = phi i32 [ %flags, %attr_done ], [ %flags, %copy ], [ %flags, %argument ], [ %set, %flag ], [ %flags, %map_cc ]
+  %al = phi %Tok [ %alignment, %attr_done ], [ %alignment, %copy ], [ %pending, %argument ], [ %alignment, %flag ], [ %alignment, %map_cc ]
   %close = call i8 @closer(i8 %k)
   %opens = icmp ne i8 %close, 0
   %r1 = icmp eq i8 %k, 41

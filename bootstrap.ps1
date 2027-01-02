@@ -85,10 +85,19 @@ function Resolve-StdDir([string]$Root, [string]$Explicit) {
     if (-not (Test-Path (Join-Path $cloneDir ".git") -PathType Container)) {
         git clone --no-checkout https://github.com/lml-pkg/lml-std.git $cloneDir
         if ($LASTEXITCODE -ne 0) { throw "git clone lml-std failed" }
+    } else {
+        $dirty = git -C $cloneDir status --porcelain
+        if ($LASTEXITCODE -ne 0 -or $dirty) { throw "Expected a clean build\std checkout" }
     }
-    $head = git -C $cloneDir rev-parse HEAD
-    if ($LASTEXITCODE -ne 0) { throw "Cannot inspect lml-std HEAD" }
-    if ($head -ne $pin) {
+    $prevNative = $PSNativeCommandUseErrorActionPreference
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        git -C $cloneDir cat-file -e "$pin^{commit}" 2>$null
+        $hasCommit = ($LASTEXITCODE -eq 0)
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNative
+    }
+    if (-not $hasCommit) {
         git -C $cloneDir fetch --depth 1 origin $pin
         if ($LASTEXITCODE -ne 0) { throw "Failed to fetch pinned lml-std" }
     }

@@ -104,6 +104,12 @@ PYTHON
   if [ ! -d "$STD_DIR/.git" ]; then
     mkdir -p "$ROOT_DIR/build"
     git clone --no-checkout https://github.com/lml-pkg/lml-std.git "$STD_DIR"
+  else
+    CHANGES=$(git -C "$STD_DIR" status --porcelain)
+    if [ -n "$CHANGES" ]; then
+      echo "bootstrap: expected a clean build/std checkout" >&2
+      exit 1
+    fi
   fi
   if ! git -C "$STD_DIR" cat-file -e "$PIN^{commit}" 2>/dev/null; then
     git -C "$STD_DIR" fetch --depth 1 origin "$PIN"
