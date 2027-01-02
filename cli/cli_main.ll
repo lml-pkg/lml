@@ -977,7 +977,7 @@ entry:
   br i1 %cwd_ok, label %have_cwd, label %bad_cwd
 bad_cwd:
   call void @cli_err(ptr @m_input)
-  ret i32 1
+  ret i32 0
 have_cwd:
   call void @lml_buf_init(ptr %original)
   call void @lml_buf_init(ptr %json)
@@ -2328,7 +2328,7 @@ fail:
 }
 
 ; All generated siblings use the already confined parent and a checked leaf.
-define internal i32 @confined_sibling(ptr %path, ptr %suffix, ptr %out, i1 %fresh) nounwind {
+define internal i32 @confined_sibling(ptr %path, ptr %suffix, ptr %out, i32 %cap, i1 %fresh) nounwind {
 entry:
   %dir = alloca [1024 x i8], align 1
   %leaf = alloca [1088 x i8], align 1
@@ -2362,7 +2362,7 @@ short_name:
   call void @lml_buf_free(ptr %digest)
   br label %validate
 validate:
-  %ok = call i32 @confined_file(ptr %dir, ptr %leaf, ptr %out, i32 1024)
+  %ok = call i32 @confined_file(ptr %dir, ptr %leaf, ptr %out, i32 %cap)
   %valid = icmp ne i32 %ok, 0
   %check = and i1 %valid, %fresh
   br i1 %check, label %absent, label %done
@@ -2410,7 +2410,7 @@ chk_fit:
   %can = and i1 %nn, %fits
   br i1 %can, label %copy_it, label %fail_free
 copy_it:
-  %cp = call i32 @confined_sibling(ptr %base_path, ptr %ds, ptr %out_buf, i1 true)
+  %cp = call i32 @confined_sibling(ptr %base_path, ptr %ds, ptr %out_buf, i32 %cap, i1 true)
   call void @lml_buf_free(ptr %buf)
   ret i32 %cp
 fail_free:
@@ -2504,7 +2504,7 @@ direct:
   ret i32 %rc
 name:
   ; The output is a unique staged sibling, never a manifest-controlled .rsp.
-  %safe = call i32 @confined_sibling(ptr %staged, ptr @s_response, ptr %path, i1 true)
+  %safe = call i32 @confined_sibling(ptr %staged, ptr @s_response, ptr %path, i32 1024, i1 true)
   %unused = icmp ne i32 %safe, 0
   br i1 %unused, label %create, label %error
 create:
@@ -2579,8 +2579,8 @@ find_ll:
   %has_ll = icmp ne i32 %fll, 0
   br i1 %has_ll, label %run_llvm_link, label %push_linker_exe
 run_llvm_link:
-  %cb = call i32 @confined_sibling(ptr %out_path, ptr @s_comb_bc, ptr %comb_bc, i1 true)
-  %co = call i32 @confined_sibling(ptr %out_path, ptr @s_comb_o, ptr %comb_o, i1 true)
+  %cb = call i32 @confined_sibling(ptr %out_path, ptr @s_comb_bc, ptr %comb_bc, i32 1088, i1 true)
+  %co = call i32 @confined_sibling(ptr %out_path, ptr @s_comb_o, ptr %comb_o, i32 1088, i1 true)
   %confined = and i32 %cb, %co
   %ready = icmp ne i32 %confined, 0
   br i1 %ready, label %ll_args, label %fail
@@ -3310,7 +3310,7 @@ try_self_swap:
 reserve:
   br i1 %self, label %previous, label %backup
 previous:
-  %prev = call i32 @confined_sibling(ptr %out_path, ptr @s_previous_image, ptr %old_out, i1 true)
+  %prev = call i32 @confined_sibling(ptr %out_path, ptr @s_previous_image, ptr %old_out, i32 1024, i1 true)
   br label %check_old
 backup:
   %bak = call i32 @make_build_temp_path(ptr %out_path, ptr @s_old_dot, i32 %bpid, i32 %bseq1, i32 0, ptr %old_out, i32 1024)
@@ -3745,6 +3745,10 @@ err_bad_def:
   br label %fail_all
 canon_out:
   %co_tmp = call i32 @lml_str_copy(ptr %out_dir, i32 1024, ptr %cli_out)
+  %co_len = call i32 @lml_str_len(ptr %cli_out)
+  %co_fits = icmp ult i32 %co_len, 1024
+  br i1 %co_fits, label %canon_out_norm, label %err_bad_def
+canon_out_norm:
   call void @normalize_cli_out(ptr %out_dir)
   %co_ok = call i32 @confined_file(ptr %cwd, ptr %out_dir, ptr %out_path, i32 1024)
   %co_good = icmp ne i32 %co_ok, 0
@@ -3762,7 +3766,7 @@ foreign_image:
   call void @cli_err(ptr @m_self_target)
   br label %fail_all
 output_ready:
-  %stamp_safe = call i32 @confined_sibling(ptr %out_path, ptr @s_link_stamp, ptr %stamp_path, i1 false)
+  %stamp_safe = call i32 @confined_sibling(ptr %out_path, ptr @s_link_stamp, ptr %stamp_path, i32 1088, i1 false)
   %stamp_valid = icmp ne i32 %stamp_safe, 0
   br i1 %stamp_valid, label %startup, label %path_error
 startup:

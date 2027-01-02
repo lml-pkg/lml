@@ -17,6 +17,8 @@ declare void @lml_buf_free(ptr)
 declare i32 @cli_mkdir_p(ptr)
 declare i32 @cli_path_kind_nofollow(ptr)
 declare i32 @cli_write_file_excl(ptr, ptr, i32)
+declare i32 @cli_delete_file(ptr)
+declare i32 @cli_remove_dir_recursive(ptr)
 declare i32 @cli_remove_rel_dir_in_cwd(ptr)
 declare i32 @cli_run_argv_stdout(ptr, ptr, ptr, ptr)
 declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
@@ -109,6 +111,7 @@ entry:
   call void @lml_test_record(ptr @t_lin_av, i32 %args)
   call void @test_linux_paths(ptr %dir)
   call void @test_remove_relative(ptr %dir)
+  call void @test_remove_symlink_ancestor(ptr %dir)
   call void @test_parallel(ptr @yes, ptr @no, ptr @t_lin_pr)
   call void @test_large_stdout()
   call void @test_launch_status()
@@ -262,5 +265,83 @@ entry:
   %both = and i32 %run, %sig
   %ok = select i1 %codes, i32 %both, i32 0
   call void @lml_test_record(ptr @t_status, i32 %ok)
+  ret void
+}
+
+@t_sym_rm = private unnamed_addr constant [30 x i8] c"linux/remove_symlink_ancestor\00", align 1
+@sym_real_sub = private unnamed_addr constant [14 x i8] c"/real_dir/sub\00", align 1
+@sym_real_keep = private unnamed_addr constant [19 x i8] c"/real_dir/keep.txt\00", align 1
+@sym_real_nest = private unnamed_addr constant [23 x i8] c"/real_dir/sub/nest.txt\00", align 1
+@sym_real_dir = private unnamed_addr constant [10 x i8] c"/real_dir\00", align 1
+@sym_link_root = private unnamed_addr constant [9 x i8] c"/sym_dir\00", align 1
+@sym_via_keep_slash = private unnamed_addr constant [19 x i8] c"/sym_dir/keep.txt/\00", align 1
+@sym_via_keep = private unnamed_addr constant [18 x i8] c"/sym_dir/keep.txt\00", align 1
+@sym_via_sub = private unnamed_addr constant [13 x i8] c"/sym_dir/sub\00", align 1
+@sym_target_rel = private unnamed_addr constant [9 x i8] c"real_dir\00", align 1
+@sym_name_rel = private unnamed_addr constant [8 x i8] c"sym_dir\00", align 1
+@make_dir_link_items = private constant [4 x ptr] [ptr @ln, ptr @sym, ptr @sym_target_rel, ptr @sym_name_rel]
+@make_dir_link = private constant %struct.LmlStrList { ptr @make_dir_link_items, i32 4, i32 4 }
+
+define internal void @test_remove_symlink_ancestor(ptr %dir) nounwind {
+entry:
+  %sub = alloca [256 x i8], align 1
+  %keep = alloca [256 x i8], align 1
+  %nest = alloca [256 x i8], align 1
+  %real_dir = alloca [256 x i8], align 1
+  %sym_root = alloca [256 x i8], align 1
+  %via_keep_slash = alloca [256 x i8], align 1
+  %via_keep = alloca [256 x i8], align 1
+  %via_sub = alloca [256 x i8], align 1
+  %ec = alloca i32, align 4
+
+  call void @fixture_path(ptr %sub, ptr %dir, ptr @sym_real_sub)
+  call void @fixture_path(ptr %keep, ptr %dir, ptr @sym_real_keep)
+  call void @fixture_path(ptr %nest, ptr %dir, ptr @sym_real_nest)
+  call void @fixture_path(ptr %real_dir, ptr %dir, ptr @sym_real_dir)
+  call void @fixture_path(ptr %sym_root, ptr %dir, ptr @sym_link_root)
+  call void @fixture_path(ptr %via_keep_slash, ptr %dir, ptr @sym_via_keep_slash)
+  call void @fixture_path(ptr %via_keep, ptr %dir, ptr @sym_via_keep)
+  call void @fixture_path(ptr %via_sub, ptr %dir, ptr @sym_via_sub)
+
+  %mk = call i32 @cli_mkdir_p(ptr %sub)
+  %w1 = call i32 @cli_write_file_excl(ptr %keep, ptr @arg1, i32 3)
+  %w2 = call i32 @cli_write_file_excl(ptr %nest, ptr @arg1, i32 3)
+  %ln_run = call i32 @cli_run_argv(ptr @make_dir_link, ptr %dir, ptr null, ptr %ec)
+  %ln_code = load i32, ptr %ec, align 4
+
+  ; Trailing slash on a regular file must fail and leave the file intact.
+  %bad_tr = call i32 @cli_delete_file(ptr %via_keep_slash)
+  %k_still = call i32 @cli_path_kind_nofollow(ptr %keep)
+
+  ; Deletion through a symlinked ancestor must succeed for files and subdirs.
+  %del_f = call i32 @cli_delete_file(ptr %via_keep)
+  %k_gone = call i32 @cli_path_kind_nofollow(ptr %keep)
+  %del_d = call i32 @cli_remove_dir_recursive(ptr %via_sub)
+  %s_gone = call i32 @cli_path_kind_nofollow(ptr %sub)
+
+  ; Recursive removal on a symlink leaf itself must still be refused (O_NOFOLLOW).
+  %bad_leaf = call i32 @cli_remove_dir_recursive(ptr %sym_root)
+  %r_still = call i32 @cli_path_kind_nofollow(ptr %real_dir)
+
+  %c0 = icmp eq i32 %ln_code, 0
+  %c1 = icmp eq i32 %bad_tr, 0
+  %c2 = icmp eq i32 %k_still, 1
+  %c3 = icmp eq i32 %k_gone, 0
+  %c4 = icmp eq i32 %s_gone, 0
+  %c5 = icmp eq i32 %bad_leaf, 0
+  %c6 = icmp eq i32 %r_still, 2
+  %p0 = and i1 %c0, %c1
+  %p1 = and i1 %c2, %c3
+  %p2 = and i1 %c4, %c5
+  %p3 = and i1 %p0, %p1
+  %p4 = and i1 %p2, %c6
+  %all_b = and i1 %p3, %p4
+  %s0 = and i32 %mk, %w1
+  %s1 = and i32 %w2, %ln_run
+  %s2 = and i32 %del_f, %del_d
+  %s3 = and i32 %s0, %s1
+  %all_i = and i32 %s3, %s2
+  %ok = select i1 %all_b, i32 %all_i, i32 0
+  call void @lml_test_record(ptr @t_sym_rm, i32 %ok)
   ret void
 }

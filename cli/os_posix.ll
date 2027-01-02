@@ -469,18 +469,29 @@ entry:
   br i1 %fits, label %copy, label %fail
 copy:
   %n = call i32 @lml_str_copy(ptr %buf, i32 4096, ptr %path)
+  %not_dir = xor i1 %directory, true
+  %has_len = icmp sgt i32 %n, 0
+  %chk_tr = and i1 %not_dir, %has_len
+  br i1 %chk_tr, label %check_trailing, label %norm
+check_trailing:
+  %last_i = sub i32 %n, 1
+  %last_p = getelementptr i8, ptr %buf, i32 %last_i
+  %last_c = load i8, ptr %last_p
+  %ends_slash = icmp eq i8 %last_c, 47
+  br i1 %ends_slash, label %fail, label %norm
+norm:
   call void @cli_path_norm_slashes(ptr %buf)
   %c = load i8, ptr %buf
   %abs = icmp eq i8 %c, 47
   br i1 %abs, label %root, label %begin
 root:
-  %rootfd = call i32 @cli_posix_open_dir_at(i32 %cwd, ptr @s_slash, i1 true)
+  %rootfd = call i32 @cli_posix_open_dir_at(i32 %cwd, ptr @s_slash, i1 false)
   %valid = icmp sge i32 %rootfd, 0
   %after = getelementptr i8, ptr %buf, i64 1
   br i1 %valid, label %begin, label %fail
 begin:
-  %parent = phi i32 [ %cwd, %copy ], [ %rootfd, %root ], [ %fd, %advance ]
-  %name = phi ptr [ %buf, %copy ], [ %after, %root ], [ %next, %advance ]
+  %parent = phi i32 [ %cwd, %norm ], [ %rootfd, %root ], [ %fd, %advance ]
+  %name = phi ptr [ %buf, %norm ], [ %after, %root ], [ %next, %advance ]
   br label %scan
 scan:
   %p = phi ptr [ %name, %begin ], [ %next, %scan ]
@@ -492,7 +503,7 @@ scan:
   ]
 ancestor:
   store i8 0, ptr %p
-  %fd = call i32 @cli_posix_open_dir_at(i32 %parent, ptr %name, i1 true)
+  %fd = call i32 @cli_posix_open_dir_at(i32 %parent, ptr %name, i1 false)
   %owned = icmp sge i32 %parent, 0
   br i1 %owned, label %drop, label %advance
 drop:
