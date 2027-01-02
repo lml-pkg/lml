@@ -47,8 +47,15 @@ function Find-WinSdkLibDir([string]$ArchSubdir) {
     }
     $base = Join-Path $sdk 'Lib'
     if (-not (Test-Path -LiteralPath $base)) { throw "Windows 10/11 SDK not found at $base" }
-    $dirs = Get-ChildItem -Directory -LiteralPath $base |
-        Where-Object { $_.Name -match '^[0-9]' } | Sort-Object Name -Descending
+    $dirs = @(Get-ChildItem -Directory -LiteralPath $base |
+        ForEach-Object {
+            $v = $null
+            if ($_.Name -match '^\d+(\.\d+){1,3}$' -and [version]::TryParse($_.Name, [ref]$v)) {
+                [pscustomobject]@{ Dir = $_; Version = $v }
+            }
+        } |
+        Sort-Object -Property Version -Descending |
+        ForEach-Object { $_.Dir })
     foreach ($d in $dirs) {
         $um = Join-Path $d.FullName "um\$ArchSubdir"
         if (Test-Path -LiteralPath (Join-Path $um "kernel32.lib")) { return $um }

@@ -180,6 +180,8 @@ declare i32 @cli_find_tool(ptr, ptr, i32)
 @ga_bare = private unnamed_addr constant [7 x i8] c"--bare\00", align 1
 @ga_c = private unnamed_addr constant [3 x i8] c"-c\00", align 1
 @ga_no_ext = private unnamed_addr constant [25 x i8] c"protocol.ext.allow=never\00", align 1
+@ga_no_sym = private unnamed_addr constant [20 x i8] c"core.symlinks=false\00", align 1
+@ga_no_hooks = private unnamed_addr constant [25 x i8] c"core.hooksPath=/dev/null\00", align 1
 @ga_dashdash = private unnamed_addr constant [3 x i8] c"--\00", align 1
 @ga_C = private unnamed_addr constant [3 x i8] c"-C\00", align 1
 @ga_fetch = private unnamed_addr constant [6 x i8] c"fetch\00", align 1
@@ -786,25 +788,44 @@ scp_chk_parts:
   %any_bad = or i1 %hbad, %pbad
   br i1 %any_bad, label %ret0, label %scp_chk_user_sl
 scp_chk_user_sl:
-  ; User and host portions must not contain '/' or duplicate '@'
+  ; User portion must not contain '/'
   br label %usl_loop
 usl_loop:
   %ui = phi i32 [ 0, %scp_chk_user_sl ], [ %ui1, %usl_step ]
-  %udone = icmp sge i32 %ui, %col_pos
-  br i1 %udone, label %ret1, label %usl_rd
+  %udone = icmp sge i32 %ui, %at_pos
+  br i1 %udone, label %scp_chk_host, label %usl_rd
 usl_rd:
   %ui64 = zext i32 %ui to i64
   %up = getelementptr i8, ptr %url, i64 %ui64
   %uc = load i8, ptr %up, align 1
   %is_usl = icmp eq i8 %uc, 47
-  %is_uat = icmp eq i8 %uc, 64
-  %not_first_at = icmp ne i32 %ui, %at_pos
-  %dup_uat = and i1 %is_uat, %not_first_at
-  %bad_u = or i1 %is_usl, %dup_uat
-  br i1 %bad_u, label %ret0, label %usl_step
+  br i1 %is_usl, label %ret0, label %usl_step
 usl_step:
   %ui1 = add i32 %ui, 1
   br label %usl_loop
+scp_chk_host:
+  ; Host portion must consist strictly of [A-Za-z0-9._-]
+  br label %scp_host_loop
+scp_host_loop:
+  %shi = phi i32 [ %at_p1, %scp_chk_host ], [ %shi1, %scp_host_step ]
+  %hdone = icmp sge i32 %shi, %col_pos
+  br i1 %hdone, label %ret1, label %scp_host_rd
+scp_host_rd:
+  %shi64 = zext i32 %shi to i64
+  %shp = getelementptr i8, ptr %url, i64 %shi64
+  %shc = load i8, ptr %shp, align 1
+  %shan = call i32 @is_ascii_alnum(i8 %shc)
+  %sh_an = icmp ne i32 %shan, 0
+  %sh_dot = icmp eq i8 %shc, 46
+  %sh_ds = icmp eq i8 %shc, 45
+  %sh_us = icmp eq i8 %shc, 95
+  %shx1 = or i1 %sh_an, %sh_dot
+  %shx2 = or i1 %sh_ds, %sh_us
+  %shok = or i1 %shx1, %shx2
+  br i1 %shok, label %scp_host_step, label %ret0
+scp_host_step:
+  %shi1 = add i32 %shi, 1
+  br label %scp_host_loop
 ret1:
   ret i32 1
 ret0:
@@ -3803,6 +3824,12 @@ run_co:
   %k0 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %git_exe)
   %k1 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %gitdir_arg)
   %k2 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %wt_arg)
+  %kc0 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_c)
+  %kc1 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_no_sym)
+  %kc2 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_c)
+  %kc3 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_no_hooks)
+  %kc4 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_c)
+  %kc5 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_no_ext)
   %k3 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_restore)
   %k4 = call i32 @lml_str_list_push_dup(ptr %argv, ptr @ga_source)
   %k5 = call i32 @lml_str_list_push_dup(ptr %argv, ptr %out_commit)
@@ -3813,10 +3840,16 @@ run_co:
   %ka2 = and i32 %k2, %k3
   %ka3 = and i32 %k4, %k5
   %ka4 = and i32 %k6, %k7
+  %kb1 = and i32 %kc0, %kc1
+  %kb2 = and i32 %kc2, %kc3
+  %kb3 = and i32 %kc4, %kc5
+  %kb4 = and i32 %kb1, %kb2
+  %kb_ok = and i32 %kb4, %kb3
   %ka5 = and i32 %ka1, %ka2
   %ka6 = and i32 %ka3, %ka4
   %ka7 = and i32 %ka5, %ka6
-  %ka_ok = and i32 %ka7, %k8
+  %ka8 = and i32 %ka7, %k8
+  %ka_ok = and i32 %ka8, %kb_ok
   %k_aok = icmp ne i32 %ka_ok, 0
   br i1 %k_aok, label %exec_co, label %co_oom
 co_oom:

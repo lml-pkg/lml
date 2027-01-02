@@ -65,6 +65,8 @@ declare i32 @cli_parse_opt_mode(ptr)
 declare i32 @cli_parse_lto_mode(ptr)
 declare i32 @cli_parse_pos_int(ptr)
 declare i32 @cli_verify_zero_crt_output(ptr, i32, i32, i32, i32)
+declare hidden i1 @cli_is_dotted_version(ptr) nounwind memory(read)
+declare hidden i32 @cli_cmp_dotted_version(ptr, ptr) nounwind memory(read)
 
 ; cli/os_*.ll
 declare i32 @cli_write_file_excl(ptr, ptr, i32)
@@ -155,9 +157,15 @@ declare void @test_platform_extra(ptr)
 @d_gh_bad2 = private unnamed_addr constant [14 x i8] c"org/repo\22;id;\00", align 1
 @d_gu_ok1 = private unnamed_addr constant [32 x i8] c"https://github.com/org/repo.git\00", align 1
 @d_gu_ok2 = private unnamed_addr constant [24 x i8] c"git@github.com:org/repo\00", align 1
+@d_gu_ok3 = private unnamed_addr constant [39 x i8] c"git@my_host-1.example.com:org/repo.git\00", align 1
 @d_gu_bad1 = private unnamed_addr constant [17 x i8] c"file:///etc/pass\00", align 1
 @d_gu_bad2 = private unnamed_addr constant [12 x i8] c"ext::sh -c \00", align 1
 @d_gu_bad3 = private unnamed_addr constant [15 x i8] c"--config=a=b/x\00", align 1
+@d_gu_bad4 = private unnamed_addr constant [23 x i8] c"git@host!evil:org/repo\00", align 1
+@d_gu_bad5 = private unnamed_addr constant [21 x i8] c"git@host(1):org/repo\00", align 1
+@d_gu_bad6 = private unnamed_addr constant [20 x i8] c"git@host)1:org/repo\00", align 1
+@d_gu_bad7 = private unnamed_addr constant [17 x i8] c"git@a@b:org/repo\00", align 1
+@d_gu_bad8 = private unnamed_addr constant [20 x i8] c"git@host+1:org/repo\00", align 1
 @d_gr_ok = private unnamed_addr constant [12 x i8] c"release/1.0\00", align 1
 @d_gr_bad1 = private unnamed_addr constant [12 x i8] c"--git-dir=x\00", align 1
 @d_gr_bad2 = private unnamed_addr constant [9 x i8] c"main foo\00", align 1
@@ -584,6 +592,12 @@ entry:
   %v16 = call i32 @cli_is_safe_rel_subpath(ptr @d_sub_bad1)
   %v17 = call i32 @cli_is_safe_rel_subpath(ptr @d_sub_bad2)
   %v18 = call i32 @cli_is_safe_rel_subpath(ptr @d_sub_bad3)
+  %v19 = call i32 @cli_validate_git_url(ptr @d_gu_ok3)
+  %v20 = call i32 @cli_validate_git_url(ptr @d_gu_bad4)
+  %v21 = call i32 @cli_validate_git_url(ptr @d_gu_bad5)
+  %v22 = call i32 @cli_validate_git_url(ptr @d_gu_bad6)
+  %v23 = call i32 @cli_validate_git_url(ptr @d_gu_bad7)
+  %v24 = call i32 @cli_validate_git_url(ptr @d_gu_bad8)
   %b1 = icmp ne i32 %v1, 0
   %b2 = icmp eq i32 %v2, 0
   %b3 = icmp eq i32 %v3, 0
@@ -602,6 +616,12 @@ entry:
   %b16 = icmp eq i32 %v16, 0
   %b17 = icmp eq i32 %v17, 0
   %b18 = icmp eq i32 %v18, 0
+  %b19 = icmp ne i32 %v19, 0
+  %b20 = icmp eq i32 %v20, 0
+  %b21 = icmp eq i32 %v21, 0
+  %b22 = icmp eq i32 %v22, 0
+  %b23 = icmp eq i32 %v23, 0
+  %b24 = icmp eq i32 %v24, 0
   %g1 = and i1 %b1, %b2
   %g2 = and i1 %b3, %b4
   %g3 = and i1 %b5, %b6
@@ -611,14 +631,20 @@ entry:
   %g7 = and i1 %b13, %b14
   %g8 = and i1 %b15, %b16
   %g9 = and i1 %b17, %b18
+  %g10 = and i1 %b19, %b20
+  %g11 = and i1 %b21, %b22
+  %g12 = and i1 %b23, %b24
   %ga = and i1 %g1, %g2
   %gb = and i1 %g3, %g4
   %gc = and i1 %g5, %g6
   %gd = and i1 %g7, %g8
+  %ge = and i1 %g10, %g11
+  %gf = and i1 %ge, %g12
   %gab = and i1 %ga, %gb
   %gcd = and i1 %gc, %gd
   %g0 = and i1 %gab, %gcd
-  %gok = and i1 %g0, %g9
+  %g0b = and i1 %g0, %g9
+  %gok = and i1 %g0b, %gf
   %goki = zext i1 %gok to i32
   call void @lml_test_record(ptr @t_cli_git, i32 %goki)
 
@@ -2289,6 +2315,7 @@ define dso_local i32 @lml_entry() nounwind {
 entry:
   call void @lml_test_reset()
   call void @test_path_and_quoting()
+  call void @test_dotted_version()
   call void @test_git_and_spec()
   call void @test_command_options()
   call void @test_build_validators()
@@ -2350,5 +2377,84 @@ done:
   %result = phi i32 [ 0, %entry ], [ 0, %size ], [ %all, %check ]
   call void @cli_manifest_free(ptr %m)
   call void @lml_test_record(ptr @t_dep_order, i32 %result)
+  ret void
+}
+
+@t_dver = private unnamed_addr constant [19 x i8] c"cli/dotted_version\00", align 1
+@dv_26100 = private unnamed_addr constant [13 x i8] c"10.0.26100.0\00", align 1
+@dv_9999 = private unnamed_addr constant [12 x i8] c"10.0.9999.0\00", align 1
+@dv_19041 = private unnamed_addr constant [13 x i8] c"10.0.19041.0\00", align 1
+@dv_22621 = private unnamed_addr constant [13 x i8] c"10.0.22621.0\00", align 1
+@dv_lead0 = private unnamed_addr constant [14 x i8] c"10.0.026100.0\00", align 1
+@dv_short = private unnamed_addr constant [11 x i8] c"10.0.26100\00", align 1
+@dv_rev1 = private unnamed_addr constant [13 x i8] c"10.0.26100.1\00", align 1
+@dv_100k = private unnamed_addr constant [14 x i8] c"10.0.100000.0\00", align 1
+@dv_two = private unnamed_addr constant [5 x i8] c"10.0\00", align 1
+@dv_one = private unnamed_addr constant [3 x i8] c"10\00", align 1
+@dv_bak = private unnamed_addr constant [17 x i8] c"10.0.26100.0.bak\00", align 1
+@dv_rc = private unnamed_addr constant [16 x i8] c"10.0.26100.0-rc\00", align 1
+@dv_ddot = private unnamed_addr constant [6 x i8] c"10..0\00", align 1
+@dv_wdf = private unnamed_addr constant [4 x i8] c"wdf\00", align 1
+
+define internal void @test_dotted_version() nounwind {
+entry:
+  %c1 = call i32 @cli_cmp_dotted_version(ptr @dv_26100, ptr @dv_9999)
+  %c2 = call i32 @cli_cmp_dotted_version(ptr @dv_9999, ptr @dv_26100)
+  %c3 = call i32 @cli_cmp_dotted_version(ptr @dv_19041, ptr @dv_22621)
+  %c4 = call i32 @cli_cmp_dotted_version(ptr @dv_26100, ptr @dv_26100)
+  %c5 = call i32 @cli_cmp_dotted_version(ptr @dv_lead0, ptr @dv_26100)
+  %c6 = call i32 @cli_cmp_dotted_version(ptr @dv_rev1, ptr @dv_short)
+  %c7 = call i32 @cli_cmp_dotted_version(ptr @dv_100k, ptr @dv_26100)
+  %c8 = call i32 @cli_cmp_dotted_version(ptr @dv_26100, ptr @empty)
+  %c9 = call i32 @cli_cmp_dotted_version(ptr @empty, ptr @empty)
+  %c10 = call i32 @cli_cmp_dotted_version(ptr @empty, ptr @dv_9999)
+
+  %v1 = call i1 @cli_is_dotted_version(ptr @dv_26100)
+  %v2 = call i1 @cli_is_dotted_version(ptr @dv_9999)
+  %v3 = call i1 @cli_is_dotted_version(ptr @dv_two)
+  %v4 = call i1 @cli_is_dotted_version(ptr @dv_one)
+  %v5 = call i1 @cli_is_dotted_version(ptr @dv_bak)
+  %v6 = call i1 @cli_is_dotted_version(ptr @dv_rc)
+  %v7 = call i1 @cli_is_dotted_version(ptr @dv_ddot)
+  %v8 = call i1 @cli_is_dotted_version(ptr @dv_wdf)
+  %v9 = call i1 @cli_is_dotted_version(ptr @empty)
+
+  %p1 = icmp sgt i32 %c1, 0
+  %p2 = icmp slt i32 %c2, 0
+  %p3 = icmp slt i32 %c3, 0
+  %p4 = icmp eq i32 %c4, 0
+  %p5 = icmp eq i32 %c5, 0
+  %p6 = icmp sgt i32 %c6, 0
+  %p7 = icmp sgt i32 %c7, 0
+  %p8 = icmp sgt i32 %c8, 0
+  %p9 = icmp eq i32 %c9, 0
+  %p10 = icmp slt i32 %c10, 0
+  %q4 = xor i1 %v4, true
+  %q5 = xor i1 %v5, true
+  %q6 = xor i1 %v6, true
+  %q7 = xor i1 %v7, true
+  %q8 = xor i1 %v8, true
+  %q9 = xor i1 %v9, true
+
+  %a0 = and i1 %p1, %p2
+  %a1 = and i1 %p3, %p4
+  %a2 = and i1 %p5, %p6
+  %a3 = and i1 %p7, %p8
+  %a4 = and i1 %p9, %p10
+  %a5 = and i1 %v1, %v2
+  %a6 = and i1 %v3, %q4
+  %a7 = and i1 %q5, %q6
+  %a8 = and i1 %q7, %q8
+  %b0 = and i1 %a0, %a1
+  %b1 = and i1 %a2, %a3
+  %b2 = and i1 %a4, %a5
+  %b3 = and i1 %a6, %a7
+  %b4 = and i1 %a8, %q9
+  %d0 = and i1 %b0, %b1
+  %d1 = and i1 %b2, %b3
+  %d2 = and i1 %d0, %d1
+  %ok = and i1 %d2, %b4
+  %oki = zext i1 %ok to i32
+  call void @lml_test_record(ptr @t_dver, i32 %oki)
   ret void
 }

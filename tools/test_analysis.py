@@ -628,6 +628,62 @@ define i32 @three(i32 %v) {
         for line in reports:
             self.assertIn('lib.ll:1 @base', line)
 
+    def test_duplicate_ignores_trivial_stubs(self):
+        self.app.write_text('''
+define hidden i1 @stub_a(ptr %p) nounwind memory(none) {
+entry:
+  ret i1 false
+}
+define hidden i1 @stub_b(ptr %q) nounwind memory(none) {
+entry:
+  ret i1 false
+}
+define void @noop_a(ptr %p) {
+entry:
+  ret void
+}
+define void @noop_b(ptr %q) {
+entry:
+  ret void
+}
+define i32 @zero_a() { ret i32 0 }
+define i32 @zero_b() { ret i32 0 }
+define i32 @wrap_a(i32 %x) { ret i32 %x }
+define i32 @wrap_b(i32 %y) { ret i32 %y }
+define i32 @real_a(i32 %x) {
+entry:
+  %v = add i32 %x, 7
+  ret i32 %v
+}
+define i32 @real_b(i32 %y) {
+entry:
+  %r = add i32 %y, 7
+  ret i32 %r
+}
+''')
+        output = self.cli('lint', '--duplicates')
+        self.assertEqual(output.count('duplicate body'), 2, output)
+        for stub in ('@stub_a', '@stub_b', '@noop_a', '@noop_b', '@zero_a', '@zero_b'):
+            self.assertNotIn(stub, output)
+        for real in ('@wrap_a', '@wrap_b', '@real_a', '@real_b'):
+            self.assertIn(real, output)
+
+    def test_analysis_path_normalization(self):
+        self.dep.write_text(
+            'define i32 @make(ptr captures(none) %p, i32 %mode) {\n'
+            'entry:\n  %v = add i32 %mode, 1\n  ret i32 %v\n}\n'
+        )
+        self.app.write_text(
+            'declare i32 @make(ptr, i32)\n'
+            'define i32 @app_fn(i32 %x) {\n'
+            'entry:\n  %v = add i32 %x, 2\n  ret i32 %v\n}\n'
+        )
+        self.manifest['sources'] = ['app.ll', './app.ll', 'pkg/lib.ll']
+        (self.root / 'lml.json').write_text(json.dumps(self.manifest))
+        self.cli('lint', '--abi')
+        output = self.cli('lint', '--duplicates')
+        self.assertNotIn('duplicate body', output)
+
     def test_sync(self):
         canonical = b'%Pair = type { i32, i64 }'
         (self.root / 'lml.shared.ll').write_bytes(canonical)

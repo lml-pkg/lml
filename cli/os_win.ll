@@ -12,7 +12,6 @@ declare void @lml_buf_free(ptr)
 declare i32 @lml_path_is_absolute(ptr)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_eq(ptr, ptr)
-declare i32 @lml_str_cmp(ptr, ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
 declare i32 @lml_str_copy(ptr, i32, ptr)
 declare i32 @lml_str_append(ptr, i32, ptr)
@@ -40,6 +39,8 @@ declare i32 @cli_should_skip_dir(ptr)
 declare i32 @cli_split_cmdline_checked(ptr, ptr)
 declare void @lml_str_list_truncate(ptr, i32)
 declare hidden i1 @cli_join_child(ptr, ptr, ptr)
+declare hidden i1 @cli_is_dotted_version(ptr) nounwind memory(read)
+declare hidden i32 @cli_cmp_dotted_version(ptr, ptr) nounwind memory(read)
 
 ; Entry point implemented by cli/cli_main.ll or tests/test_all.ll
 declare i32 @lml_entry()
@@ -67,6 +68,7 @@ declare dllimport ptr @FindFirstFileW(ptr, ptr)
 declare dllimport i32 @FindNextFileW(ptr, ptr)
 declare dllimport i32 @FindClose(ptr)
 declare dllimport i32 @GetEnvironmentVariableW(ptr, ptr, i32)
+declare dllimport i32 @GetCurrentDirectoryW(i32, ptr)
 
 ; Host identity constants
 @s_host_os = private unnamed_addr constant [8 x i8] c"windows\00", align 1
@@ -205,22 +207,71 @@ entry:
 ; File & Directory Operations
 ; ============================================================================
 
-; Preserve short Win32 paths and UTF-8 validation. Only long paths need the
-; absolute extended namespace; the original path remains the diagnostic name.
+; Preserve short Win32 paths and UTF-8 validation. Only long paths (including
+; relative paths whose CWD + length can exceed MAX_PATH) need the absolute
+; extended namespace; the original path remains the diagnostic name.
 define internal i32 @win_path(ptr %path, ptr %out, i32 %cap) nounwind {
 entry:
   %buf = alloca [1056 x i16], align 2
   %n = call i32 @MultiByteToWideChar(i32 65001, i32 8, ptr %path, i32 -1, ptr %out, i32 %cap)
+  %ok = icmp sgt i32 %n, 0
+  br i1 %ok, label %chk_long, label %short
+chk_long:
   %long = icmp ugt i32 %n, 240
-  br i1 %long, label %expand, label %short
+  br i1 %long, label %expand, label %chk_rel
+chk_rel:
+  %len = sub i32 %n, 1
+  %empty = icmp eq i32 %len, 0
+  br i1 %empty, label %short, label %chk_abs0
+chk_abs0:
+  %c0 = load i16, ptr %out, align 2
+  %bs0 = icmp eq i16 %c0, 92
+  %fs0 = icmp eq i16 %c0, 47
+  %starts_sep = or i1 %bs0, %fs0
+  %ge2 = icmp uge i32 %len, 2
+  br i1 %ge2, label %chk_abs1, label %chk_cwd_len
+chk_abs1:
+  %p1 = getelementptr i16, ptr %out, i64 1
+  %c1 = load i16, ptr %p1, align 2
+  %bs1 = icmp eq i16 %c1, 92
+  %fs1 = icmp eq i16 %c1, 47
+  %sep1 = or i1 %bs1, %fs1
+  %is_unc = and i1 %starts_sep, %sep1
+  br i1 %is_unc, label %short, label %chk_drv0
+chk_drv0:
+  %lo0 = or i16 %c0, 32
+  %alpha0 = sub i16 %lo0, 97
+  %is_drv_ltr = icmp ult i16 %alpha0, 26
+  %has_colon = icmp eq i16 %c1, 58
+  %ge3 = icmp uge i32 %len, 3
+  %drv_a = and i1 %is_drv_ltr, %has_colon
+  %chk_drv = and i1 %drv_a, %ge3
+  br i1 %chk_drv, label %chk_drv_sep, label %chk_cwd_len
+chk_drv_sep:
+  %p2 = getelementptr i16, ptr %out, i64 2
+  %c2 = load i16, ptr %p2, align 2
+  %bs2 = icmp eq i16 %c2, 92
+  %fs2 = icmp eq i16 %c2, 47
+  %is_abs_drv = or i1 %bs2, %fs2
+  br i1 %is_abs_drv, label %short, label %chk_cwd_len
+chk_cwd_len:
+  %cwd_n = call i32 @GetCurrentDirectoryW(i32 0, ptr null)
+  %est_n = add i32 %cwd_n, %len
+  %rel_long = icmp uge i32 %est_n, 240
+  br i1 %rel_long, label %expand, label %short
 short:
   ret i32 %n
 expand:
+  %fits_buf = icmp ule i32 %n, 1056
+  br i1 %fits_buf, label %do_expand, label %fail_expand
+do_expand:
   %size = zext i32 %n to i64
   %bytes = shl i64 %size, 1
   %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 %bytes)
   %converted = call i32 @lml_win_expand_path(ptr %buf, i32 %n, ptr %out, i32 %cap)
   ret i32 %converted
+fail_expand:
+  ret i32 0
 }
 
 ; Open the final component itself unless the caller requests target metadata.
@@ -1210,11 +1261,8 @@ chk_name:
   %converted = icmp sgt i32 %u, 0
   br i1 %converted, label %numeric, label %next
 numeric:
-  %c0 = load i8, ptr %name, align 1
-  %d1 = icmp uge i8 %c0, 48
-  %d2 = icmp ule i8 %c0, 57
-  %is_num = and i1 %d1, %d2
-  br i1 %is_num, label %chk_k32, label %next
+  %is_ver = call i1 @cli_is_dotted_version(ptr %name)
+  br i1 %is_ver, label %chk_k32, label %next
 chk_k32:
   %p1 = call i32 @lml_str_copy(ptr %probe, i32 512, ptr %lib)
   %p2 = call i32 @lml_str_append(ptr %probe, i32 512, ptr %name)
@@ -1224,7 +1272,7 @@ chk_k32:
   %ok_k = icmp ne i32 %ex, 0
   br i1 %ok_k, label %cmp_best, label %next
 cmp_best:
-  %cmp = call i32 @lml_str_cmp(ptr %name, ptr %best)
+  %cmp = call i32 @cli_cmp_dotted_version(ptr %name, ptr %best)
   %gt = icmp sgt i32 %cmp, 0
   br i1 %gt, label %take_best, label %next
 take_best:

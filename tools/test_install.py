@@ -244,6 +244,50 @@ class Install(unittest.TestCase):
         bad_tag = direct_project('direct-tag-oid', tag_oid)
         self.check(self.start(bad_tag), 'git command failed')
 
+    def test_restore_hardening(self):
+        # Commit a symlink entry (mode 120000) directly to the index so this works on all OSes.
+        blob = subprocess.check_output(
+            ['git', 'hash-object', '-w', '--stdin'],
+            cwd=self.source, env=self.env, input='../outside', text=True, timeout=20,
+        ).strip()
+        self.git('update-index', '--add', '--cacheinfo', f'120000,{blob},escape')
+        self.git('commit', '-qm', 'add symlink')
+        sym_sha = self.git('rev-parse', 'HEAD')
+
+        extra_env = {}
+        log_file = self.home / 'git_argv.log'
+        if os.name == 'posix':
+            import shutil
+            real_git = shutil.which('git')
+            self.assertIsNotNone(real_git)
+            shim = self.home / 'git'
+            shim.write_text(
+                '#!/bin/sh\n'
+                'printf "%s\\n" "$*" >> "$LML_GIT_LOG"\n'
+                f'exec "{real_git}" "$@"\n'
+            )
+            shim.chmod(0o755)
+            extra_env = {
+                'PATH': str(self.home) + os.pathsep + os.environ['PATH'],
+                'LML_GIT_LOG': str(log_file),
+            }
+
+        proj = self.project('sym-app', sym_sha)
+        self.check(self.start(proj, **extra_env))
+        self.check_pin(proj, sym_sha, 2)
+        checked_out = self.cache / 'store' / sym_sha / 'escape'
+        self.assertTrue(checked_out.is_file())
+        self.assertFalse(checked_out.is_symlink())
+        self.assertEqual(checked_out.read_text(), '../outside')
+        if os.name == 'posix':
+            restore_lines = [line for line in log_file.read_text().splitlines() if ' restore ' in line]
+            self.assertTrue(restore_lines, log_file.read_text())
+            for line in restore_lines:
+                before_restore = line.split(' restore ', 1)[0]
+                self.assertIn('-c core.symlinks=false', before_restore)
+                self.assertIn('-c core.hooksPath=/dev/null', before_restore)
+                self.assertIn('-c protocol.ext.allow=never', before_restore)
+
 
 if __name__ == '__main__':
     unittest.main()

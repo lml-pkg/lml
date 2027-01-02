@@ -1,7 +1,6 @@
 ; cli/os_common.ll -- CLI policies for tools, paths, file I/O and arguments.
 ; Platform-specific operations stay in the OS backends.
 
-%struct.LmlByteBuf = type { ptr, i32, i32 }
 ; Dynamic list of heap-allocated NUL-terminated UTF-8 strings
 ; 0: items (ptr to ptr*), 1: len (i32), 2: cap (i32)
 %struct.LmlStrList = type { ptr, i32, i32 }
@@ -26,9 +25,6 @@ declare hidden i1 @cli_output_path_ok(ptr)
 
 ; lml/core imports
 declare ptr @lml_arch_name()
-declare void @lml_buf_init(ptr)
-declare void @lml_buf_free(ptr)
-declare i32 @lml_buf_push_u32_dec(ptr, i32)
 declare i32 @lml_str_len(ptr)
 declare i32 @lml_str_ends_with(ptr, ptr)
 declare i32 @lml_str_eq(ptr, ptr)
@@ -322,6 +318,237 @@ done:
   ret i1 %fits
 }
 
+; Finds tool %tool_name alongside %ref_exe first (matching toolchain version),
+; then falls back to @cli_find_tool. Delegates through @cli_find_tool so Windows
+; appends .exe and POSIX enforces X_OK. Returns 1 if found, 0 otherwise.
+define hidden i32 @cli_find_sibling_tool(ptr %ref_exe, ptr %tool_name, ptr %out_path, i32 %cap) nounwind {
+entry:
+  %dir = alloca [1024 x i8], align 1
+  %cand = alloca [1024 x i8], align 1
+  %has_ref = icmp ne ptr %ref_exe, null
+  br i1 %has_ref, label %chk_sep_init, label %fallback
+chk_sep_init:
+  %sep = call i8 @cli_path_sep()
+  br label %chk_sep
+chk_sep:
+  %i = phi i64 [ 0, %chk_sep_init ], [ %i1, %chk_sep_next ]
+  %p = getelementptr i8, ptr %ref_exe, i64 %i
+  %c = load i8, ptr %p, align 1
+  %end = icmp eq i8 %c, 0
+  br i1 %end, label %fallback, label %chk_sep_ch
+chk_sep_ch:
+  %is_fs = icmp eq i8 %c, 47
+  %is_nat = icmp eq i8 %c, %sep
+  %is_sep = or i1 %is_fs, %is_nat
+  br i1 %is_sep, label %try_sib, label %chk_sep_next
+chk_sep_next:
+  %i1 = add nuw i64 %i, 1
+  br label %chk_sep
+try_sib:
+  call void @cli_path_dirname(ptr %ref_exe, ptr %dir, i32 1024)
+  %d0 = load i8, ptr %dir, align 1
+  %has_d = icmp ne i8 %d0, 0
+  br i1 %has_d, label %join_sib, label %fallback
+join_sib:
+  %jok = call i32 @cli_path_join(ptr %dir, ptr %tool_name, ptr %cand, i32 1024)
+  %j_good = icmp ne i32 %jok, 0
+  br i1 %j_good, label %find_sib, label %fallback
+find_sib:
+  %sib = call i32 @cli_find_tool(ptr %cand, ptr %out_path, i32 %cap)
+  %sib_ok = icmp ne i32 %sib, 0
+  br i1 %sib_ok, label %ret1, label %fallback
+fallback:
+  %ft = call i32 @cli_find_tool(ptr %tool_name, ptr %out_path, i32 %cap)
+  ret i32 %ft
+ret1:
+  ret i32 1
+}
+
+; Returns true for 2..4 dot-separated decimal segments (matching Windows SDK / .NET [version]).
+define hidden i1 @cli_is_dotted_version(ptr captures(address_is_null) %s) nounwind memory(read) {
+entry:
+  %nonnull = icmp ne ptr %s, null
+  br i1 %nonnull, label %loop, label %fail
+loop:
+  %p = phi ptr [ %s, %entry ], [ %next, %step ]
+  %segs = phi i32 [ 1, %entry ], [ %segs_n, %step ]
+  %has_d = phi i1 [ false, %entry ], [ %has_d_n, %step ]
+  %c = load i8, ptr %p, align 1
+  %end = icmp eq i8 %c, 0
+  br i1 %end, label %finish, label %chk
+chk:
+  %d = sub i8 %c, 48
+  %is_d = icmp ult i8 %d, 10
+  br i1 %is_d, label %digit, label %chk_dot
+digit:
+  br label %step
+chk_dot:
+  %is_dot = icmp eq i8 %c, 46
+  %under_max = icmp slt i32 %segs, 4
+  %dot_a = and i1 %is_dot, %has_d
+  %dot_ok = and i1 %dot_a, %under_max
+  br i1 %dot_ok, label %dot, label %fail
+dot:
+  %segs1 = add i32 %segs, 1
+  br label %step
+step:
+  %segs_n = phi i32 [ %segs, %digit ], [ %segs1, %dot ]
+  %has_d_n = phi i1 [ true, %digit ], [ false, %dot ]
+  %next = getelementptr i8, ptr %p, i64 1
+  br label %loop
+finish:
+  %ge2 = icmp sge i32 %segs, 2
+  %ok = and i1 %has_d, %ge2
+  ret i1 %ok
+fail:
+  ret i1 false
+}
+
+; Overflow-free numeric comparison for dotted version strings (e.g. Windows SDK versions).
+; Returns >0 if a > b, <0 if a < b, 0 if equal. Non-empty beats empty/null.
+define hidden i32 @cli_cmp_dotted_version(ptr captures(address_is_null) %a, ptr captures(address_is_null) %b) nounwind memory(read) {
+entry:
+  %a_nn = icmp ne ptr %a, null
+  br i1 %a_nn, label %chk_a0, label %a_empty_set
+chk_a0:
+  %ac0 = load i8, ptr %a, align 1
+  %a_z = icmp eq i8 %ac0, 0
+  br label %chk_b
+a_empty_set:
+  br label %chk_b
+chk_b:
+  %a_emp = phi i1 [ %a_z, %chk_a0 ], [ true, %a_empty_set ]
+  %b_nn = icmp ne ptr %b, null
+  br i1 %b_nn, label %chk_b0, label %b_empty_set
+chk_b0:
+  %bc0 = load i8, ptr %b, align 1
+  %b_z = icmp eq i8 %bc0, 0
+  br label %chk_both
+b_empty_set:
+  br label %chk_both
+chk_both:
+  %b_emp = phi i1 [ %b_z, %chk_b0 ], [ true, %b_empty_set ]
+  %both_emp = and i1 %a_emp, %b_emp
+  br i1 %both_emp, label %ret0, label %chk_one
+chk_one:
+  br i1 %a_emp, label %ret_lt, label %chk_b_emp
+chk_b_emp:
+  br i1 %b_emp, label %ret_gt, label %seg_loop
+
+seg_loop:
+  %pa = phi ptr [ %a, %chk_b_emp ], [ %pa_next, %seg_next ]
+  %pb = phi ptr [ %b, %chk_b_emp ], [ %pb_next, %seg_next ]
+  br label %a_zero
+a_zero:
+  %az = phi ptr [ %pa, %seg_loop ], [ %az_n, %a_zero_step ]
+  %azc = load i8, ptr %az, align 1
+  %is_az = icmp eq i8 %azc, 48
+  br i1 %is_az, label %a_zero_step, label %a_dig
+a_zero_step:
+  %az_n = getelementptr i8, ptr %az, i64 1
+  br label %a_zero
+a_dig:
+  %ae = phi ptr [ %az, %a_zero ], [ %ae_n, %a_dig_step ]
+  %alen = phi i64 [ 0, %a_zero ], [ %alen1, %a_dig_step ]
+  %aec = load i8, ptr %ae, align 1
+  %aed = sub i8 %aec, 48
+  %ae_is_d = icmp ult i8 %aed, 10
+  br i1 %ae_is_d, label %a_dig_step, label %b_zero
+a_dig_step:
+  %ae_n = getelementptr i8, ptr %ae, i64 1
+  %alen1 = add nuw i64 %alen, 1
+  br label %a_dig
+
+b_zero:
+  %bz = phi ptr [ %pb, %a_dig ], [ %bz_n, %b_zero_step ]
+  %bzc = load i8, ptr %bz, align 1
+  %is_bz = icmp eq i8 %bzc, 48
+  br i1 %is_bz, label %b_zero_step, label %b_dig
+b_zero_step:
+  %bz_n = getelementptr i8, ptr %bz, i64 1
+  br label %b_zero
+b_dig:
+  %be = phi ptr [ %bz, %b_zero ], [ %be_n, %b_dig_step ]
+  %blen = phi i64 [ 0, %b_zero ], [ %blen1, %b_dig_step ]
+  %bec = load i8, ptr %be, align 1
+  %bed = sub i8 %bec, 48
+  %be_is_d = icmp ult i8 %bed, 10
+  br i1 %be_is_d, label %b_dig_step, label %cmp_len
+b_dig_step:
+  %be_n = getelementptr i8, ptr %be, i64 1
+  %blen1 = add nuw i64 %blen, 1
+  br label %b_dig
+
+cmp_len:
+  %gt_l = icmp ugt i64 %alen, %blen
+  br i1 %gt_l, label %ret_gt, label %chk_lt_l
+chk_lt_l:
+  %lt_l = icmp ult i64 %alen, %blen
+  br i1 %lt_l, label %ret_lt, label %cmp_digs
+
+cmp_digs:
+  %k = phi i64 [ 0, %chk_lt_l ], [ %k1, %cmp_dig_eq ]
+  %k_done = icmp eq i64 %k, %alen
+  br i1 %k_done, label %chk_delim, label %cmp_dig_rd
+cmp_dig_rd:
+  %kap = getelementptr i8, ptr %az, i64 %k
+  %kbp = getelementptr i8, ptr %bz, i64 %k
+  %kac = load i8, ptr %kap, align 1
+  %kbc = load i8, ptr %kbp, align 1
+  %k_eq = icmp eq i8 %kac, %kbc
+  br i1 %k_eq, label %cmp_dig_eq, label %cmp_dig_diff
+cmp_dig_diff:
+  %k_gt = icmp ugt i8 %kac, %kbc
+  br i1 %k_gt, label %ret_gt, label %ret_lt
+cmp_dig_eq:
+  %k1 = add nuw i64 %k, 1
+  br label %cmp_digs
+
+chk_delim:
+  %a_nul = icmp eq i8 %aec, 0
+  %b_nul = icmp eq i8 %bec, 0
+  %both_nul = and i1 %a_nul, %b_nul
+  br i1 %both_nul, label %ret0, label %chk_dot_delim
+chk_dot_delim:
+  %a_dot = icmp eq i8 %aec, 46
+  %b_dot = icmp eq i8 %bec, 46
+  %a_ok = or i1 %a_dot, %a_nul
+  %b_ok = or i1 %b_dot, %b_nul
+  %both_ok = and i1 %a_ok, %b_ok
+  br i1 %both_ok, label %seg_next, label %tail_cmp
+seg_next:
+  %ae_p1 = getelementptr i8, ptr %ae, i64 1
+  %be_p1 = getelementptr i8, ptr %be, i64 1
+  %pa_next = select i1 %a_dot, ptr %ae_p1, ptr %ae
+  %pb_next = select i1 %b_dot, ptr %be_p1, ptr %be
+  br label %seg_loop
+
+tail_cmp:
+  %ta = phi ptr [ %ae, %chk_dot_delim ], [ %ta_n, %tail_step ]
+  %tb = phi ptr [ %be, %chk_dot_delim ], [ %tb_n, %tail_step ]
+  %tac = load i8, ptr %ta, align 1
+  %tbc = load i8, ptr %tb, align 1
+  %t_eq = icmp eq i8 %tac, %tbc
+  br i1 %t_eq, label %tail_eq, label %tail_diff
+tail_eq:
+  %t_end = icmp eq i8 %tac, 0
+  br i1 %t_end, label %ret0, label %tail_step
+tail_step:
+  %ta_n = getelementptr i8, ptr %ta, i64 1
+  %tb_n = getelementptr i8, ptr %tb, i64 1
+  br label %tail_cmp
+tail_diff:
+  %t_gt = icmp ugt i8 %tac, %tbc
+  br i1 %t_gt, label %ret_gt, label %ret_lt
+
+ret_gt:
+  ret i32 1
+ret_lt:
+  ret i32 -1
+ret0:
+  ret i32 0
+}
+
 ; ============================================================================
 ; Resolve tools in the CLI. lml/process owns launch, pipes and child lifetime.
 ; ============================================================================
@@ -478,15 +705,8 @@ entry:
 
 define dso_local void @cli_out_u32(i32 %v) nounwind {
 entry:
-  %buf = alloca %struct.LmlByteBuf, align 8
-  call void @lml_buf_init(ptr %buf)
-  %ok = call i32 @lml_buf_push_u32_dec(ptr %buf, i32 %v)
-  %dp = getelementptr %struct.LmlByteBuf, ptr %buf, i64 0, i32 0
-  %lp = getelementptr %struct.LmlByteBuf, ptr %buf, i64 0, i32 1
-  %d = load ptr, ptr %dp, align 8
-  %l = load i32, ptr %lp, align 4
-  call void @lml_stdout_write(ptr %d, i32 %l)
-  call void @lml_buf_free(ptr %buf)
+  %w = zext i32 %v to i64
+  call void @cli_out_u64(i64 %w)
   ret void
 }
 

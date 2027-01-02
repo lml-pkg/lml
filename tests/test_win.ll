@@ -7,6 +7,10 @@
 declare hidden void @test_parallel(ptr, ptr, ptr)
 declare hidden void @test_backend_files(ptr, ptr)
 declare hidden i32 @test_child_output(ptr, ptr)
+declare hidden void @fixture_path(ptr, ptr, ptr)
+declare i32 @cli_write_file_excl(ptr, ptr, i32)
+declare hidden i32 @cli_find_sibling_tool(ptr, ptr, ptr, i32)
+declare i32 @lml_str_ends_with(ptr, ptr)
 declare dllimport i32 @CreateDirectoryW(ptr, ptr)
 declare dllimport i32 @MultiByteToWideChar(i32, i32, ptr, i32, ptr, i32)
 declare hidden i1 @cli_native_path_ok(ptr)
@@ -115,6 +119,7 @@ entry:
   call void @lml_test_record(ptr @t_win_utf8, i32 %strict)
   call void @test_parallel(ptr @yes, ptr @no, ptr @t_win_pr)
   call void @test_quotes()
+  call void @test_win_sibling_tool(ptr %dir)
   ; cmd's built-in echo prints the literal quotation marks and CRLF.
   %child = call i32 @test_child_output(ptr @cmdline, ptr @expected)
   call void @lml_test_record(ptr @t_win_child, i32 %child)
@@ -164,5 +169,34 @@ finish:
   %passed = phi i32 [ 0, %entry ], [ %ok, %decode ]
   call void @lml_buf_free(ptr %buf)
   call void @lml_test_record(ptr @t_win_argv, i32 %passed)
+  ret void
+}
+
+@t_win_sib = private unnamed_addr constant [22 x i8] c"win/find_sibling_tool\00", align 1
+@w_sib_ref = private unnamed_addr constant [9 x i8] c"/ref.exe\00", align 1
+@w_sib_exe = private unnamed_addr constant [13 x i8] c"/sibtool.exe\00", align 1
+@w_sib_name = private unnamed_addr constant [8 x i8] c"sibtool\00", align 1
+@w_sib_sfx = private unnamed_addr constant [12 x i8] c"sibtool.exe\00", align 1
+@w_cmd_bare = private unnamed_addr constant [4 x i8] c"cmd\00", align 1
+
+define internal void @test_win_sibling_tool(ptr %dir) nounwind {
+entry:
+  %ref = alloca [256 x i8], align 1
+  %sib = alloca [256 x i8], align 1
+  %out = alloca [256 x i8], align 1
+  call void @fixture_path(ptr %ref, ptr %dir, ptr @w_sib_ref)
+  call void @fixture_path(ptr %sib, ptr %dir, ptr @w_sib_exe)
+  %w1 = call i32 @cli_write_file_excl(ptr %ref, ptr @words, i32 3)
+  %w2 = call i32 @cli_write_file_excl(ptr %sib, ptr @words, i32 3)
+  ; Bare tool name "sibtool" must match sibling "sibtool.exe".
+  %found = call i32 @cli_find_sibling_tool(ptr %ref, ptr @w_sib_name, ptr %out, i32 256)
+  %match = call i32 @lml_str_ends_with(ptr %out, ptr @w_sib_sfx)
+  ; Absent sibling "cmd" must fall back to PATH and find cmd.exe.
+  %fb = call i32 @cli_find_sibling_tool(ptr %ref, ptr @w_cmd_bare, ptr %out, i32 256)
+  %a = and i32 %w1, %w2
+  %b = and i32 %found, %match
+  %c = and i32 %a, %b
+  %ok = and i32 %c, %fb
+  call void @lml_test_record(ptr @t_win_sib, i32 %ok)
   ret void
 }

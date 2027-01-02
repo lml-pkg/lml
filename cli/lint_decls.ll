@@ -3380,7 +3380,7 @@ balance:
 body_mode:
   br i1 %duplicates, label %fingerprint, label %visibility
 fingerprint:
-  %tracked = call i1 @track_body(ptr %index, ptr %seen, ptr %type_index, ptr %type_names, ptr %file, %Tok %name, %Tok %word, %Tok %close)
+  %tracked = call i1 @track_body(ptr %index, ptr %seen, ptr %type_index, ptr %type_names, ptr %file, %Tok %name, %Tok %word, %Tok %open, %Tok %close)
   br i1 %tracked, label %advance, label %fail
 visibility:
   br i1 %private, label %advance, label %emit_fn
@@ -4474,14 +4474,82 @@ no:
   ret i1 false
 }
 
+; Ignore trivial single-terminator constant/void/unreachable platform stubs
+; (e.g. `entry: ret i1 false`, `ret void`, `ret i32 0`, `unreachable`) while
+; still tracking parameter/global references and multi-instruction bodies.
+define internal i1 @is_trivial_stub(%Tok %open, %Tok %close) nounwind memory(read) {
+entry:
+  %end = extractvalue %Tok %close, 0
+  %t0 = call %Tok @next(%Tok %open, ptr %end)
+  %k0 = extractvalue %Tok %t0, 3
+  switch i8 %k0, label %chk_label [
+    i8 0, label %yes
+    i8 1, label %no
+  ]
+chk_label:
+  %t1 = call %Tok @next(%Tok %t0, ptr %end)
+  %k1 = extractvalue %Tok %t1, 3
+  %has_lbl = icmp eq i8 %k1, 58
+  br i1 %has_lbl, label %after_label, label %chk_inst
+after_label:
+  %t2 = call %Tok @next(%Tok %t1, ptr %end)
+  br label %chk_inst
+chk_inst:
+  %inst = phi %Tok [ %t0, %chk_label ], [ %t2, %after_label ]
+  %is_unreach = call i1 @tok_eq(%Tok %inst, ptr @kw_unreachable)
+  br i1 %is_unreach, label %chk_unreach_end, label %chk_ret
+chk_unreach_end:
+  %au = call %Tok @next(%Tok %inst, ptr %end)
+  %auk = extractvalue %Tok %au, 3
+  %u_only = icmp eq i8 %auk, 0
+  ret i1 %u_only
+chk_ret:
+  %is_ret = call i1 @tok_eq(%Tok %inst, ptr @kw_ret)
+  br i1 %is_ret, label %ret_init, label %no
+ret_init:
+  %r0 = call %Tok @next(%Tok %inst, ptr %end)
+  br label %ret_loop
+ret_loop:
+  %cur = phi %Tok [ %r0, %ret_init ], [ %rn, %ret_step ]
+  %cnt = phi i32 [ 0, %ret_init ], [ %cnt1, %ret_step ]
+  %rk = extractvalue %Tok %cur, 3
+  switch i8 %rk, label %ret_chk [
+    i8 0, label %yes
+    i8 1, label %no
+    i8 37, label %no
+    i8 58, label %no
+    i8 61, label %no
+    i8 64, label %no
+  ]
+ret_chk:
+  %too_many = icmp sge i32 %cnt, 6
+  br i1 %too_many, label %no, label %ret_kw
+ret_kw:
+  %more_inst = call i1 @tok_in(%Tok %cur, ptr @dup_after_operand)
+  br i1 %more_inst, label %no, label %ret_step
+ret_step:
+  %cnt1 = add i32 %cnt, 1
+  %rn = call %Tok @next(%Tok %cur, ptr %end)
+  br label %ret_loop
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+
 ; Entries in seen are pairs: complete token key and printable origin.
 ; Keys use length-prefixed raw tokens and a separate tag for local indices.
-define internal i1 @track_body(ptr %index, ptr %seen, ptr %type_index, ptr %type_names, ptr %file, %Tok %name, %Tok %word, %Tok %close) nounwind {
+define internal i1 @track_body(ptr %index, ptr %seen, ptr %type_index, ptr %type_names, ptr %file, %Tok %name, %Tok %word, %Tok %open, %Tok %close) nounwind {
 entry:
   %key = alloca %struct.LmlByteBuf, align 8
   %tmp = alloca %struct.LmlByteBuf, align 8
   %local_index = alloca %NameIndex, align 8
   %names = alloca %struct.LmlStrList, align 8
+  %stub = call i1 @is_trivial_stub(%Tok %open, %Tok %close)
+  br i1 %stub, label %skip_stub, label %init
+skip_stub:
+  ret i1 true
+init:
   call void @lml_buf_init(ptr %key)
   call void @lml_buf_init(ptr %tmp)
   store %NameIndex zeroinitializer, ptr %local_index
@@ -4490,9 +4558,9 @@ entry:
   %limit = extractvalue %Tok %close, 1
   br label %loop
 loop:
-  %prior_token = phi %Tok [ zeroinitializer, %entry ], [ %t, %step ]
-  %depth = phi i32 [ 0, %entry ], [ %new_depth, %step ]
-  %t = phi %Tok [ %word, %entry ], [ %next, %step ]
+  %prior_token = phi %Tok [ zeroinitializer, %init ], [ %t, %step ]
+  %depth = phi i32 [ 0, %init ], [ %new_depth, %step ]
+  %t = phi %Tok [ %word, %init ], [ %next, %step ]
   %k = extractvalue %Tok %t, 3
   %p = extractvalue %Tok %t, 0
   switch i8 %k, label %process [ i8 0, label %origin

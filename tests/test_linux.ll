@@ -27,6 +27,8 @@ declare i32 @cli_run_argv_stdout(ptr, ptr, ptr, ptr)
 declare i32 @cli_run_argv(ptr, ptr, ptr, ptr)
 declare void @lml_test_record(ptr, i32)
 declare i32 @lml_str_eq(ptr, ptr)
+declare i32 @lml_str_ends_with(ptr, ptr)
+declare hidden i32 @cli_find_sibling_tool(ptr, ptr, ptr, i32)
 
 declare ptr @cli_host_os()
 declare i32 @lml_os_pid()
@@ -116,6 +118,7 @@ entry:
   call void @test_remove_relative(ptr %dir)
   call void @test_remove_symlink_ancestor(ptr %dir)
   call void @test_scan_skips_file_symlink(ptr %dir)
+  call void @test_find_sibling_tool(ptr %dir)
   call void @test_parallel(ptr @yes, ptr @no, ptr @t_lin_pr)
   call void @test_large_stdout()
   call void @test_launch_status()
@@ -384,5 +387,72 @@ entry:
   %ia = and i32 %i0, %i1
   %ok = select i1 %cb, i32 %ia, i32 0
   call void @lml_test_record(ptr @t_scan_sym, i32 %ok)
+  ret void
+}
+
+@t_sib_tool = private unnamed_addr constant [24 x i8] c"linux/find_sibling_tool\00", align 1
+@sib_dir_s = private unnamed_addr constant [10 x i8] c"/sib_test\00", align 1
+@sib_ref_f = private unnamed_addr constant [14 x i8] c"/sib_test/ref\00", align 1
+@sib_noex_f = private unnamed_addr constant [17 x i8] c"/sib_test/noexec\00", align 1
+@sib_exec_f = private unnamed_addr constant [20 x i8] c"/sib_test/exec_tool\00", align 1
+@sib_noex_n = private unnamed_addr constant [7 x i8] c"noexec\00", align 1
+@sib_exec_n = private unnamed_addr constant [10 x i8] c"exec_tool\00", align 1
+@sib_bare = private unnamed_addr constant [9 x i8] c"ref_bare\00", align 1
+@chmod_cmd = private unnamed_addr constant [6 x i8] c"chmod\00", align 1
+@chmod_px = private unnamed_addr constant [3 x i8] c"+x\00", align 1
+@chmod_items = private constant [3 x ptr] [ptr @chmod_cmd, ptr @chmod_px, ptr @sib_exec_n]
+@chmod_args = private constant %struct.LmlStrList { ptr @chmod_items, i32 3, i32 3 }
+
+define internal void @test_find_sibling_tool(ptr %dir) nounwind {
+entry:
+  %sdir = alloca [256 x i8], align 1
+  %ref = alloca [256 x i8], align 1
+  %noex = alloca [256 x i8], align 1
+  %exf = alloca [256 x i8], align 1
+  %out = alloca [256 x i8], align 1
+  %ec = alloca i32, align 4
+
+  call void @fixture_path(ptr %sdir, ptr %dir, ptr @sib_dir_s)
+  call void @fixture_path(ptr %ref, ptr %dir, ptr @sib_ref_f)
+  call void @fixture_path(ptr %noex, ptr %dir, ptr @sib_noex_f)
+  call void @fixture_path(ptr %exf, ptr %dir, ptr @sib_exec_f)
+
+  %mk = call i32 @cli_mkdir_p(ptr %sdir)
+  %w1 = call i32 @cli_write_file_excl(ptr %ref, ptr @arg1, i32 3)
+  %w2 = call i32 @cli_write_file_excl(ptr %noex, ptr @arg1, i32 3)
+  %w3 = call i32 @cli_write_file_excl(ptr %exf, ptr @arg1, i32 3)
+  %ch = call i32 @cli_run_argv(ptr @chmod_args, ptr %sdir, ptr null, ptr %ec)
+  %chc = load i32, ptr %ec, align 4
+
+  ; Non-executable sibling must be rejected (X_OK enforced).
+  %r_noex = call i32 @cli_find_sibling_tool(ptr %ref, ptr @sib_noex_n, ptr %out, i32 256)
+  ; Executable sibling alongside ref must be found and returned.
+  %r_ex = call i32 @cli_find_sibling_tool(ptr %ref, ptr @sib_exec_n, ptr %out, i32 256)
+  %ex_match = call i32 @lml_str_ends_with(ptr %out, ptr @sib_exec_f)
+  ; Missing sibling must fall back to PATH lookup.
+  %r_fb = call i32 @cli_find_sibling_tool(ptr %ref, ptr @true_cmd, ptr %out, i32 256)
+  ; Bare ref without directory separator must not probe CWD, only fallback PATH.
+  %r_bare_miss = call i32 @cli_find_sibling_tool(ptr @sib_bare, ptr @sib_exec_n, ptr %out, i32 256)
+  %r_bare_hit = call i32 @cli_find_sibling_tool(ptr @sib_bare, ptr @true_cmd, ptr %out, i32 256)
+
+  %c0 = icmp eq i32 %chc, 0
+  %c1 = icmp eq i32 %r_noex, 0
+  %c2 = icmp ne i32 %r_ex, 0
+  %c3 = icmp ne i32 %ex_match, 0
+  %c4 = icmp ne i32 %r_fb, 0
+  %c5 = icmp eq i32 %r_bare_miss, 0
+  %c6 = icmp ne i32 %r_bare_hit, 0
+  %p0 = and i1 %c0, %c1
+  %p1 = and i1 %c2, %c3
+  %p2 = and i1 %c4, %c5
+  %p3 = and i1 %p0, %p1
+  %p4 = and i1 %p2, %c6
+  %all_b = and i1 %p3, %p4
+  %s0 = and i32 %mk, %w1
+  %s1 = and i32 %w2, %w3
+  %s2 = and i32 %s0, %s1
+  %all_i = and i32 %s2, %ch
+  %ok = select i1 %all_b, i32 %all_i, i32 0
+  call void @lml_test_record(ptr @t_sib_tool, i32 %ok)
   ret void
 }
