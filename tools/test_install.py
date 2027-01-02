@@ -193,6 +193,57 @@ class Install(unittest.TestCase):
             release.touch()
         self.check(self.start(project))
 
+    def test_direct_sha_pin_unadvertised_commit(self):
+        # Allow fetching arbitrary reachable commit OIDs by SHA (like GitHub / upload-pack).
+        self.git('config', 'uploadpack.allowAnySHA1InWant', 'true')
+        self.git('config', 'uploadpack.allowTipSHA1InWant', 'true')
+        tip = self.git('rev-parse', 'HEAD')
+
+        def make_unadvertised(n, ref_name):
+            sha = self.revision(n)
+            self.git('update-ref', ref_name, sha)
+            self.git('reset', '--hard', tip)
+            return sha
+
+        hidden_a = make_unadvertised(99, 'refs/hidden/pin_a')
+        hidden_b = make_unadvertised(100, 'refs/hidden/pin_b')
+        hidden_c = make_unadvertised(101, 'refs/hidden/pin_c')
+        self.git('tag', '-a', '-m', 'annotated', 'v-ann', self.first)
+        tag_oid = self.git('rev-parse', 'v-ann')
+        self.assertNotEqual(tag_oid, self.first)
+
+        def direct_project(name, ref):
+            path = self.home / name
+            path.mkdir()
+            spec = f'git:{URL}@{ref}'
+            (path / 'lml.json').write_text(json.dumps(
+                {'name': name, 'version': '1.0.0', 'dependencies': {'pkg': spec}}))
+            return path
+
+        # Initial install (no lml.lock, cold cache) on a direct unadvertised commit SHA.
+        init_proj = direct_project('direct-init', hidden_a)
+        self.check(self.start(init_proj))
+        self.check_pin(init_proj, hidden_a, 99)
+
+        # Warm bare cache does not yet have hidden_b; initial install with uppercase SHA must fetch it.
+        bare = next((self.cache / 'cache').iterdir())
+        probe = subprocess.run(['git', '-C', str(bare), 'cat-file', '-e', f'{hidden_b}^{{commit}}'],
+                               env=self.env, capture_output=True)
+        self.assertNotEqual(probe.returncode, 0)
+        upper_proj = direct_project('direct-upper', hidden_b.upper())
+        self.check(self.start(upper_proj))
+        self.check_pin(upper_proj, hidden_b, 100)
+
+        # lml install --update on a direct unadvertised commit SHA must also fall back to exact fetch.
+        (upper_proj / 'lml.json').write_text(json.dumps(
+            {'name': 'direct-upper', 'version': '1.0.0', 'dependencies': {'pkg': f'git:{URL}@{hidden_c}'}}))
+        self.check(self.start(upper_proj, '--update'))
+        self.check_pin(upper_proj, hidden_c, 101)
+
+        # Direct annotated tag object OID must not silently peel to a different commit SHA.
+        bad_tag = direct_project('direct-tag-oid', tag_oid)
+        self.check(self.start(bad_tag), 'git command failed')
+
 
 if __name__ == '__main__':
     unittest.main()

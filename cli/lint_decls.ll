@@ -1113,7 +1113,7 @@ entry:
   ret i32 %n
 }
 
-define internal i1 @tok_eq(%Tok %t, ptr captures(none) %kw) nounwind memory(read) {
+define internal i1 @tok_eq(%Tok %t, ptr captures(address_is_null) %kw) nounwind memory(read) {
 entry:
   %p = extractvalue %Tok %t, 0
   %n = call i32 @tok_size(%Tok %t)
@@ -1743,7 +1743,7 @@ entry:
 }
 
 ; Each keyword list ends with an empty string.
-define internal i32 @token_position(%Tok %t, ptr captures(none) %list) nounwind memory(read) {
+define internal i32 @token_position(%Tok %t, ptr captures(address_is_null) %list) nounwind memory(read) {
 entry:
   br label %loop
 loop:
@@ -1767,7 +1767,7 @@ missing:
   ret i32 0
 }
 
-define internal i1 @tok_in(%Tok %t, ptr captures(none) %list) nounwind memory(read) {
+define internal i1 @tok_in(%Tok %t, ptr captures(address_is_null) %list) nounwind memory(read) {
 entry:
   %pos = call i32 @token_position(%Tok %t, ptr %list)
   %found = icmp ne i32 %pos, 0

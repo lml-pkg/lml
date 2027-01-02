@@ -15,6 +15,7 @@
 ## Intentional Design Invariants (Do Not Revert Without Approval)
 
 - **`cli/os_macos.ll` `cli_dir_is_case_insensitive` fail-closed `0`**: when `pathconf(dir, _PC_CASE_SENSITIVE)` returns `-1` (error/unsupported), returning `0` (treat as case-sensitive) is an intentional fail-closed invariant matching Windows `os_win.ll` and `manifest_lock.ll` `@same_package_path` so distinct paths on unknown or network filesystems are never conflated.
+- **`bootstrap.ps1` includes `lml-std/cli/input_win.ll`**: `cli/os_win.ll` directly calls `@lml_cli_env_read` (defined only in `lml-std/cli/input_win.ll` on Windows, whereas `cli/os_posix.ll` uses `@lml_fs_get_env`). Do not remove `cli\input_win.ll` from `bootstrap.ps1` even though `bootstrap.sh` does not link `cli/input_posix.ll`.
 
 ## Verification Checklist
 

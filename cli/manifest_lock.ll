@@ -3700,7 +3700,18 @@ resolve_sha:
   %fetched = phi i1 [ false, %promote_cache ], [ %want_default, %exec_fetch ]
   ; C3: When update_lock == 0 and lockfile had a valid pinned commit, NEVER re-resolve %ref!
   %is_pin = icmp ne i32 %has_pinned, 0
-  br i1 %is_pin, label %verify_pinned, label %revparse_ref
+  br i1 %is_pin, label %verify_pinned, label %chk_direct_sha
+chk_direct_sha:
+  ; Direct 40/64-char hex commit SHAs in the manifest use the exact-pin path
+  ; so unadvertised/non-tip commits fall back to fetch_exact_pin and match_pin.
+  %revision = select i1 %fetched, ptr @ga_default, ptr %ref
+  %direct_sha = call i32 @cli_is_valid_hex_sha(ptr %revision)
+  %is_direct_sha = icmp ne i32 %direct_sha, 0
+  br i1 %is_direct_sha, label %copy_direct_sha, label %revparse_ref
+copy_direct_sha:
+  %cp_dsha = call i32 @lml_str_copy(ptr %pinned_cm, i32 68, ptr %revision)
+  call void @lower_sha(ptr %pinned_cm)
+  br label %verify_pinned
 verify_pinned:
   %vp1 = call i32 @git_rev_parse_commit(ptr %git_exe, ptr %cache_dir, ptr %pinned_cm, ptr %out_commit, i32 %commit_cap)
   %vp1_ok = icmp ne i32 %vp1, 0
@@ -3743,7 +3754,6 @@ retry_pin:
   %vp2_ok = icmp ne i32 %vp2, 0
   br i1 %vp2_ok, label %match_pin, label %err_git
 revparse_ref:
-  %revision = select i1 %fetched, ptr @ga_default, ptr %ref
   %rv = call i32 @git_rev_parse_commit(ptr %git_exe, ptr %cache_dir, ptr %revision, ptr %out_commit, i32 %commit_cap)
   %rv_ok = icmp ne i32 %rv, 0
   br i1 %rv_ok, label %have_sha, label %err_git

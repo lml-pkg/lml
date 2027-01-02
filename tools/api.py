@@ -23,6 +23,7 @@ HEADER = re.compile(
     r'\(((?:[^()]|\([^()]*\))*)\)'
     r'(?:\s*(?:(?:local_)?unnamed_addr\s+)?addrspace\s*\(\s*([0-9]+)\s*\))?([^\n{]*)', re.M)
 PUBLIC = re.compile(r'^define\s+(?!internal\b|private\b|hidden\b)[^@;\n]*@(lml_[\w.$-]+)\s*\(', re.M)
+ATTR_GROUP = re.compile(r'^attributes\s+#(\d+)\s*=\s*\{([^}]*)\}', re.M)
 CALL = re.compile(r'\b(?:call|invoke|callbr)\b[^@;\n]*?@(lml_[\w.$-]+)\s*\(')
 TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|;[^\n]*')
 NAME = re.compile(r'lml_[a-z][a-z0-9]*(?:_[a-z0-9]+)*\Z')
@@ -37,6 +38,44 @@ def require(ok, what):
 
 def flat(text):
     return ' '.join(text.split())
+
+
+def split_params(args):
+    parts, cur, depth = [], [], 0
+    for ch in args:
+        if ch in '({[<':
+            depth += 1
+        elif ch in ')}]>':
+            depth -= 1
+        elif ch == ',' and depth == 0:
+            part = ''.join(cur).strip()
+            if part:
+                parts.append(part)
+            cur = []
+            continue
+        cur.append(ch)
+    tail = ''.join(cur).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def expand_attrs(attrs, attr_groups):
+    if not attr_groups or '#' not in attrs:
+        return attrs
+    return re.sub(r'#(\d+)\b', lambda m: attr_groups.get(m.group(1), m.group(0)), attrs)
+
+
+def normalize_memory(attrs):
+    m = re.search(r'\bmemory\(([^)]*)\)', attrs)
+    if not m:
+        return None
+    parts = []
+    for part in m.group(1).split(','):
+        part = flat(part)
+        if part:
+            parts.append(re.sub(r'\s*:\s*', ': ', part))
+    return 'memory(' + ', '.join(sorted(parts)) + ')'
 
 
 def signature(prefix, args):
@@ -60,6 +99,7 @@ class Index:
     def __init__(self):
         self.entries = {}
         self.decls = []
+        self.def_memories = collections.defaultdict(list)
         self.tests = collections.defaultdict(set)
         self.bodies = collections.defaultdict(set)
         self.forwarders = set()
@@ -86,10 +126,16 @@ class Index:
         require(self.entries, 'no public functions found')
         for f in sorted((root / 'tests').glob('*.ll')):
             self.scan(f.relative_to(root).as_posix(), f.read_text(encoding='utf-8'))
-        for name, abi, where in self.decls:
+        for name, abi, where, dmem, dplats in self.decls:
             if name in self.entries:
                 expected = self.entries[name].abi
                 require(abi == expected, f'{where}: {name} declaration {abi} != {expected}')
+            if dmem is not None and name in self.def_memories:
+                for fplats, fmem, fwhere in self.def_memories[name]:
+                    if dplats and fplats and not (dplats & fplats):
+                        continue
+                    require(dmem == fmem,
+                            f'{where}: {name} declaration {dmem} != definition {fmem or "default"} ({fwhere})')
         missing = self.entries.keys() - self.tests.keys()
         require(not missing, 'no direct test call: ' + ', '.join(sorted(missing)))
 
@@ -99,6 +145,7 @@ class Index:
             for call in CALL.finditer(code):
                 self.tests[call[1]].add(f'{path}#L{code.count(chr(10), 0, call.start()) + 1}')
         lines = text.splitlines()
+        attr_groups = dict(ATTR_GROUP.findall(code))
         expected = collections.Counter(PUBLIC.findall(code)) if mod else collections.Counter()
         for m in HEADER.finditer(code):
             kind, prefix, name, args, space, attrs = m.groups()
@@ -109,9 +156,13 @@ class Index:
             space_id = int(space or 0)
             suffix = f' addrspace({space_id})' if space else ''
             abi = signature(prefix, args) + (suffix if space_id else '')
+            expanded_attrs = expand_attrs(attrs, attr_groups)
+            mem = normalize_memory(expanded_attrs)
             if kind == 'declare':
-                self.decls.append((name, abi, where))
+                self.decls.append((name, abi, where, mem, set(platforms)))
                 continue
+            if mod and not re.match(r'(?:internal|private)\b', prefix.strip()):
+                self.def_memories[name].append((set(platforms), mem, where))
             if not mod or name not in expected:
                 continue
             expected[name] -= 1
@@ -132,7 +183,7 @@ class Index:
             end = code.find('\n}', m.end())
             require(end != -1, f'{where}: unterminated definition')
             body = code[m.end():end]
-            self.check_effects(where, args, attrs, body)
+            self.check_effects(where, args, expanded_attrs, body)
             calls = CALL.findall(body)
             if len(calls) == 1 and len(re.findall(r'^\s*%[\w.-]+\s*=', body, re.M)) <= 1:
                 self.forwarders.add((name, calls[0]))
@@ -148,13 +199,21 @@ class Index:
     def check_effects(where, args, attrs, body):
         # Conservative policy for direct violations, not proof of absence of
         # aliasing, capture through callees, or externally observable effects.
-        if 'memory(none)' in attrs:
+        if normalize_memory(attrs) == 'memory(none)':
             require(not re.search(r'\b(?:store|load|atomicrmw|cmpxchg)\b[^\n]*ptr @', body),
                     f'{where}: global access with memory(none)')
-        for arg in re.findall(r'captures\(none\)\s+(%[\w.-]+)', args):
+        ptr_ty = r'ptr(?:\s+addrspace\(\d+\))?'
+        for param in split_params(args):
+            if not re.search(r'\bcaptures\(none\)', param):
+                continue
+            pm = re.search(r'(?<=\s)(%[-\w.]+)\s*$', param)
+            if not pm:
+                continue
+            arg = pm.group(1)
             esc = re.escape(arg)
-            direct = (rf'(?:ret ptr |store ptr |ptrtoint ptr |'
-                      rf'icmp (?:eq|ne) ptr (?:[^,\n]+,\s*)?){esc}(?![\w.-])')
+            direct = (rf'(?:(?:ret|store(?:\s+(?:volatile|atomic))*|ptrtoint)\s+{ptr_ty}\s+|'
+                      rf'icmp\s+(?:eq|ne|ult|ugt|ule|uge|slt|sgt|sle|sge)\s+{ptr_ty}\s+(?:[^,\n]+,\s*)?)'
+                      rf'{esc}(?![-\w.])')
             require(not re.search(direct, body), f'{where}: check captures(none) on {arg}')
 
     def snapshot(self):

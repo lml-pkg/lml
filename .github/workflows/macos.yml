@@ -12,6 +12,8 @@ jobs:
     steps:
       - name: Checkout lml
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install LLVM 23 via Homebrew
         run: |
@@ -92,7 +94,7 @@ jobs:
           "$LML" install
           "$LML" clean
 
-          if "$LML" add lml-ext/win github:lml-pkg/lml-ext@main#win 2>err.txt; then
+          if "$LML" add lml-ext/win github:lml-pkg/lml-ext@f3f3271d1b513bd79ca7989d68c6c43b844dc425#win 2>err.txt; then
             echo "ERROR: expected lml add lml-ext/win to fail on macOS!"
             exit 1
           fi
